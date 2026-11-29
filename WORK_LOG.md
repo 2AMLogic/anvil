@@ -12,6 +12,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - [2026-06](work_log/WORK_LOG_2026-06.md)
 - [2026-05](work_log/WORK_LOG_2026-05.md)
 
+### 2026-11-28
+
+- **PR #1554**: chore: resync installed Loom surfaces
+
 ### 2026-11-24
 
 - **PR #1552**: fix: redact home paths in report figure-adapter FAILED-stub Command line
