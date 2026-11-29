@@ -12,6 +12,12 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - [2026-06](work_log/WORK_LOG_2026-06.md)
 - [2026-05](work_log/WORK_LOG_2026-05.md)
 
+## Entries
+
+### 2026-11-29
+
+- **Issue #1557** (closed): Guide docs tick emits a non-machine-rendered 'WORK_PLAN check:' receipt, costing the docs-only fast path (#15220)
+
 ### 2026-11-28
 
 - **PR #1554**: chore: resync installed Loom surfaces
@@ -244,52 +250,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #1194**: chore(deps-dev): update setuptools requirement from >=68 to >=84.0.0
 - **PR #1196**: chore(deps-dev): update pytest requirement from >=7.4 to >=9.1.1
 - **PR #1191**: chore(deps): bump actions/checkout from 4 to 7 in the github-actions group across 1 directory
-
-### 2026-09-29
-
-- **Issue #1322** (closed): paper-review: audience-irrelevant governance notes and private/relative artifact pointers pass all critics; no operator revise path after READY
-- **PR #1325**: feat(paper): audience-fit pre-flight, artifact link hygiene, and post-READY operator feedback
-- **Issue #1320** (closed): install.sh records the new version while skipping consumer-modified skill files
-- **PR #1324**: fix: surface per-skill install staleness at the two "am I current" read sites (#1320)
-
-### 2026-09-28
-
-- **Issue #1321** (closed): slide-content-overflow measures full-width even on bg right/left slides
-- **PR #1323**: fix: slide-content-overflow measures bg right/left slides by actual text-column width
-
-### 2026-09-16
-
-- **Issue #1270** (closed, not planned): loom-worker-1: peer-coordination DEGRADED flapping ~21x/21h, stuck at 0/3 recovery (checkout 60 commits stale + RAM-throttled-dispatch correlation)
-- **Issue #1318** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-
-### 2026-09-15
-
-- **Issue #1198** (closed): essay-review: cross-version claim ledger so review passes batch inherited-text checks instead of trickling them
-- **PR #1317**: feat(essay): implement cross-version claim ledger for review/revise (#1198)
-- **PR #1316**: docs(essay): resolve claim-ledger design questions for #1198 (decision record)
-- **Issue #888** (closed): review loop has no lookahead and no cross-version claim ledger — each round's fix creates the next round's defect
-
-### 2026-09-14
-
-- **Issue #1315** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-- **Issue #1314** (closed, not planned): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-
-### 2026-09-13
-
-- **Issue #1313** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-- **Issue #1312** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-- **Issue #1311** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-
-### 2026-09-12
-
-- **Issue #1310** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-- **Issue #1309** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-- **Issue #1308** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-
-### 2026-09-11
-
-- **Issue #1307** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
-- **Issue #1306** (closed, not planned): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
 
 ### 2026-06-15 (epic close)
 

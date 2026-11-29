@@ -2,6 +2,52 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-09-29
+
+- **Issue #1322** (closed): paper-review: audience-irrelevant governance notes and private/relative artifact pointers pass all critics; no operator revise path after READY
+- **PR #1325**: feat(paper): audience-fit pre-flight, artifact link hygiene, and post-READY operator feedback
+- **Issue #1320** (closed): install.sh records the new version while skipping consumer-modified skill files
+- **PR #1324**: fix: surface per-skill install staleness at the two "am I current" read sites (#1320)
+
+### 2026-09-28
+
+- **Issue #1321** (closed): slide-content-overflow measures full-width even on bg right/left slides
+- **PR #1323**: fix: slide-content-overflow measures bg right/left slides by actual text-column width
+
+### 2026-09-16
+
+- **Issue #1270** (closed, not planned): loom-worker-1: peer-coordination DEGRADED flapping ~21x/21h, stuck at 0/3 recovery (checkout 60 commits stale + RAM-throttled-dispatch correlation)
+- **Issue #1318** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+
+### 2026-09-15
+
+- **Issue #1198** (closed): essay-review: cross-version claim ledger so review passes batch inherited-text checks instead of trickling them
+- **PR #1317**: feat(essay): implement cross-version claim ledger for review/revise (#1198)
+- **PR #1316**: docs(essay): resolve claim-ledger design questions for #1198 (decision record)
+- **Issue #888** (closed): review loop has no lookahead and no cross-version claim ledger — each round's fix creates the next round's defect
+
+### 2026-09-14
+
+- **Issue #1315** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+- **Issue #1314** (closed, not planned): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+
+### 2026-09-13
+
+- **Issue #1313** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+- **Issue #1312** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+- **Issue #1311** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+
+### 2026-09-12
+
+- **Issue #1310** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+- **Issue #1309** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+- **Issue #1308** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+
+### 2026-09-11
+
+- **Issue #1307** (closed): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+- **Issue #1306** (closed, not planned): peer-claim coordination is DEGRADED on ip-172-31-74-176 (#6157 Layer 3)
+
 ### 2026-09-07
 
 - **Issue #1304** (closed): Champion digest-issue lookup orphans pre-#7020 digest issues without the marker
