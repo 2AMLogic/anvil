@@ -1954,13 +1954,18 @@ host_installed_versions() {
 }
 
 # Comma-separated names of the channels under <root>/anvil that point at $1.
-# Both the relative form this installer writes and an absolute target count.
+# The test is the link's resolved identity, not its text: `-ef` follows every
+# symlink (the channel itself, a channel to a channel, `.`/`..` segments, a
+# link root reached through a symlink) and compares device and inode, so any
+# spelling of the same tree counts. Matching `readlink` output against the one
+# form host_activate writes missed the rest, and --prune then deleted the tree
+# an unrecognised channel pointed at (#1566).
 host_channels_for() {
-  local version="$1" link target out=""
+  local version="$1" link tree out=""
   [[ -d "$HOST_TOOL_DIR" ]] || return 0
+  tree="$HOST_VERSIONS_DIR/$version"
   while IFS= read -r -d '' link; do
-    target="$(readlink "$link")"
-    if [[ "$target" == "versions/$version" || "$target" == "$HOST_VERSIONS_DIR/$version" ]]; then
+    if [[ "$link" -ef "$tree" ]]; then
       out="${out:+$out, }$(basename "$link")"
     fi
   done < <(find "$HOST_TOOL_DIR" -mindepth 1 -maxdepth 1 -type l -print0 | LC_ALL=C sort -z)
@@ -2018,9 +2023,12 @@ host_list() {
   done < <(host_installed_versions)
   # A channel left pointing at a tree that is no longer installed cannot
   # resolve; name it instead of silently omitting it from every version's row.
+  # `-d` follows the link itself, so a relative and an absolute target are
+  # tested the same way (joining an absolute one onto $HOST_TOOL_DIR is how a
+  # resolving channel came to be reported missing, #1566).
   while IFS= read -r -d '' link; do
     target="$(readlink "$link")"
-    if [[ ! -d "$HOST_TOOL_DIR/$target" ]]; then
+    if [[ ! -d "$link" ]]; then
       warn "channel $(basename "$link") points at a version that is not installed: $target"
     fi
   done < <(find "$HOST_TOOL_DIR" -mindepth 1 -maxdepth 1 -type l -print0 | LC_ALL=C sort -z)
