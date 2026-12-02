@@ -553,6 +553,8 @@ def test_link_refuses_a_lib_override_edit_naming_the_file(
 
 def test_link_refuses_foreign_files_naming_them(link_root: Path, copy_consumer: Path) -> None:
     foreign = (
+        ".anvil/anvil/my_override.py",
+        ".anvil/anvil/lib/custom/thing.py",
         ".anvil/roles/anvil-my-role.md",
         ".anvil/scripts/my-tool.sh",
         ".claude/skills/anvil-memo/NOTES.md",
@@ -582,9 +584,10 @@ def test_link_refuses_foreign_files_naming_them(link_root: Path, copy_consumer: 
 def test_link_ignores_bytecode_cruft_in_a_copied_tree(
     link_root: Path, copy_consumer: Path
 ) -> None:
-    pycache = copy_consumer / ".anvil" / "roles" / "__pycache__"
-    pycache.mkdir()
-    (pycache / "x.cpython-311.pyc").write_bytes(b"\x00")
+    for parent in (copy_consumer / ".anvil" / "roles", copy_consumer / ".anvil" / "anvil" / "lib"):
+        pycache = parent / "__pycache__"
+        pycache.mkdir()
+        (pycache / "x.cpython-311.pyc").write_bytes(b"\x00")
 
     assert_ok(_link(link_root, copy_consumer))
 
@@ -624,6 +627,7 @@ def test_link_drops_registrations_of_skills_removed_upstream(
     manifest.write_text(json.dumps(data))
     leftovers = (
         Path(".anvil/skills/zz-gone/SKILL.md"),
+        Path(".anvil/anvil/skills/zz-gone/lib/stale.py"),
         Path(".claude/skills/anvil-zz-gone/SKILL.md"),
         Path(".agents/skills/anvil-zz-gone/SKILL.md"),
         Path(".claude/agents/anvil-zz-gone-drafter.md"),
@@ -929,6 +933,78 @@ def test_copy_switches_back_to_a_pure_copy_tree_without_touching_the_link_root(
     assert _newer_than(link_root, marker) == []
     assert tree_hash(_tree(link_root)) == before_root
     assert _channels(link_root) == {CHANNEL: f"versions/{VERSION}"}
+
+
+def test_copy_with_skills_subset_removes_all_linked_symlinks_and_allows_plain_reinstall(
+    link_root: Path, linked_consumer: Path
+) -> None:
+    before = _snapshot(linked_consumer)
+    before_root = tree_hash(_tree(link_root))
+    marker = _mark(link_root)
+
+    # --dry-run plans removal of every layout symlink, not just the subset.
+    dry = _run("--copy", "--dry-run", "--no-sync", "--skills=memo", str(linked_consumer))
+    assert_ok(dry)
+    for rel, target in _expected_links(link_root).items():
+        assert f"remove linked symlink {rel} -> {target}" in dry.stdout, rel
+    assert _snapshot(linked_consumer) == before
+
+    # Real switch with --skills=memo leaves zero layout/channel symlinks and only memo copied.
+    result = _copy(linked_consumer, "--skills=memo")
+    assert_ok(result)
+    assert not (set(_links(linked_consumer)) & set(_expected_links(link_root)))
+    assert not any(str(link_root) in t for t in _links(linked_consumer).values())
+    assert sorted(p.name for p in (linked_consumer / ".claude" / "skills").iterdir()) == [
+        "anvil-help",
+        "anvil-memo",
+    ]
+    assert all(not p.is_symlink() for p in (linked_consumer / ".claude" / "skills").iterdir())
+    assert not (linked_consumer / ".agents" / "skills" / "anvil").exists()
+    assert not (linked_consumer / ".claude" / "agents" / "anvil").exists()
+    metadata = _metadata(linked_consumer)
+    assert "mode" not in metadata and set(metadata["installed_skills"]) == {"memo", "help"}
+    assert _newer_than(link_root, marker) == []
+    assert tree_hash(_tree(link_root)) == before_root
+
+    # Subsequent plain copy install succeeds cleanly without hitting stray links.
+    assert_ok(_copy_install(linked_consumer))
+    assert not any(str(link_root) in t for t in _links(linked_consumer).values())
+
+
+def test_copy_removes_channel_link_for_skill_removed_upstream_while_refusing_stray(
+    link_root: Path, tmp_path: Path
+) -> None:
+    # A channel that shipped a skill this checkout no longer carries leaves a
+    # `.claude/skills/anvil-<old>` link pointing into that channel's
+    # claude-skills/ dir; --copy removes it cleanly using the linked manifest.
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    assert_ok(_link(link_root, consumer))
+    removed_link = consumer / ".claude" / "skills" / "anvil-zz-gone"
+    removed_link.symlink_to(
+        link_root / "anvil" / CHANNEL / "claude-skills" / "anvil-zz-gone",
+        target_is_directory=True,
+    )
+    assert_ok(_copy(consumer))
+    assert not removed_link.exists() and not removed_link.is_symlink()
+    assert not (set(_links(consumer)) & set(_expected_links(link_root)))
+    assert not any(str(link_root) in t for t in _links(consumer).values())
+
+    # A stray `.claude/skills/anvil-*` symlink pointing outside the channel is
+    # NOT part of the linked layout and still refuses cleanly.
+    consumer2 = tmp_path / "consumer2"
+    consumer2.mkdir()
+    assert_ok(_link(link_root, consumer2))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    stray = consumer2 / ".claude" / "skills" / "anvil-my-custom"
+    stray.symlink_to(elsewhere, target_is_directory=True)
+    before = _snapshot(consumer2)
+
+    result = _copy(consumer2)
+    assert result.returncode != 0, result.stdout
+    assert str(stray) in result.stderr
+    assert _snapshot(consumer2) == before
 
 
 def test_copy_still_refuses_a_symlink_that_is_not_part_of_the_linked_layout(

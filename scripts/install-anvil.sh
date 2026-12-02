@@ -368,17 +368,41 @@ refuse_symlinked_destinations() {
   fi
 }
 
+link_manifest_is_linked() {
+  [[ -f "$1" ]] && grep -qE '"mode"[[:space:]]*:[[:space:]]*"linked"' "$1"
+}
+
+# Read a quoted string scalar ($2) from a linked install-metadata.json ($1).
+# Pure-bash tr/grep/sed (no jq dependency), mirroring read_recorded_lib_hash.
+read_linked_manifest_field() {
+  local manifest="$1" key="$2"
+  [[ -f "$manifest" ]] || { echo ""; return; }
+  tr '\n' ' ' < "$manifest" \
+    | grep -oE "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]+\"" \
+    | head -n1 \
+    | sed -E "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"([^\"]+)\".*/\1/" \
+    || true
+}
+
 # True when $1 (a path relative to $TARGET) is one of the directory symlinks
-# --link writes for this checkout's skills: the fixed links plus one Claude
-# shim per shipped skill. COPY_SWITCH removes exactly these and nothing else.
+# --link writes: the fixed links, one Claude shim per skill shipped by this
+# checkout, or -- for a channel that ships a skill this checkout no longer
+# carries -- a depth-1 `.claude/skills/anvil-*` symlink pointing directly into
+# the linked manifest's `<link_root>/anvil/<channel>/claude-skills/` directory.
+# COPY_SWITCH removes exactly these and nothing else.
 copy_switch_is_linked_link() {
-  local rel="$1" entry skill
+  local rel="$1" entry skill shim link_target
   for entry in "${LINK_FIXED_DIRS[@]}"; do
     [[ "$rel" == "${entry%%:*}" ]] && return 0
   done
   for skill in "${ALL_SKILLS[@]}"; do
     [[ "$rel" == ".claude/skills/anvil-$skill" ]] && return 0
   done
+  if [[ -n "${COPY_SWITCH_CHANNEL_DIR:-}" && "$rel" == .claude/skills/anvil-* && "$rel" != .claude/skills/*/* ]]; then
+    shim="${rel#.claude/skills/}"
+    link_target="$(readlink "$TARGET/$rel" 2>/dev/null || true)"
+    [[ "$link_target" == "$COPY_SWITCH_CHANNEL_DIR/claude-skills/$shim" ]] && return 0
+  fi
   return 1
 }
 
@@ -883,6 +907,26 @@ if [[ "$HOST_MODE" != true && "$LINK_MODE" != true ]]; then
       if [[ -e "$entry" || -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
     done
   fi
+  # Under --copy, switching a linked consumer back to copy mode must discover
+  # EVERY linked Claude skill shim -- even when --skills=<subset> narrows
+  # SELECTED_SKILLS or the channel shipped a skill this checkout no longer
+  # carries -- so no payload symlink survives to leave a mixed tree. Non-layout
+  # symlinks still fail refuse_symlinked_destinations.
+  COPY_SWITCH_CHANNEL_DIR=""
+  if [[ "$COPY_SWITCH" == true ]]; then
+    if link_manifest_is_linked "$TARGET/.anvil/install-metadata.json"; then
+      _cs_root="$(read_linked_manifest_field "$TARGET/.anvil/install-metadata.json" "link_root")"
+      _cs_chan="$(read_linked_manifest_field "$TARGET/.anvil/install-metadata.json" "channel")"
+      if [[ -n "$_cs_root" && -n "$_cs_chan" ]]; then
+        COPY_SWITCH_CHANNEL_DIR="${_cs_root%/}/anvil/$_cs_chan"
+      fi
+    fi
+    if [[ -d "$TARGET/.claude/skills" && ! -L "$TARGET/.claude/skills" ]]; then
+      for entry in "$TARGET"/.claude/skills/anvil-*; do
+        if [[ -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
+      done
+    fi
+  fi
   refuse_symlinked_destinations "${SYMLINK_PREFLIGHT_PATHS[@]}"
   # Under --copy the only symlinks found were the linked layout's own (now
   # queued in COPY_SWITCH_LINKS), so the clean-tree line would not be true.
@@ -927,8 +971,7 @@ do_action() {
 if [[ "$COPY_SWITCH" == true && ${#COPY_SWITCH_LINKS[@]} -gt 0 ]]; then
   info "--copy: switching $TARGET from a linked install to a copied one"
   linked_manifest_seen=false
-  if [[ -f "$TARGET/.anvil/install-metadata.json" ]] \
-    && grep -qE '"mode"[[:space:]]*:[[:space:]]*"linked"' "$TARGET/.anvil/install-metadata.json"; then
+  if link_manifest_is_linked "$TARGET/.anvil/install-metadata.json"; then
     linked_manifest_seen=true
   fi
   for link in "${COPY_SWITCH_LINKS[@]}"; do
@@ -2558,10 +2601,6 @@ link_in_list() {
   return 1
 }
 
-link_manifest_is_linked() {
-  [[ -f "$1" ]] && grep -qE '"mode"[[:space:]]*:[[:space:]]*"linked"' "$1"
-}
-
 # Refuse (exit 1, error on stderr) when $1 -- a consumer-owned path --link
 # writes itself -- or an ancestor of it below $TARGET is a symlink: the
 # --link counterpart of copy mode's Stage 4.5, for the paths that are files.
@@ -2792,7 +2831,18 @@ link_preflight_consumer() {
     sub="${target##*/}"
     case "$rel" in
       .anvil/skills) link_check_skill_bodies ;;
-      .anvil/anvil) link_check_lib_overrides ;;
+      .anvil/anvil)
+        link_check_lib_overrides
+        refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/anvil")
+        while IFS= read -r f; do
+          if [[ "$f" == skills/*/* ]]; then
+            skill="${f#skills/}"
+            skill="${skill%%/*}"
+            link_in_list "$skill" ${LINK_REMOVED_SKILLS[@]+"${LINK_REMOVED_SKILLS[@]}"} && continue
+          fi
+          link_problem "$rel/$f (a file Anvil did not ship)"
+        done < <(link_foreign_files "$path" "${refs[@]}")
+        ;;
       .anvil/.venv) ;;
       .anvil/roles)
         refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/anvil/roles")
