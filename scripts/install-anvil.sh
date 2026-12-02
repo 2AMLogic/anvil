@@ -16,6 +16,27 @@
 #                     .anvil/.gitignore existed (issue #684). Never commits —
 #                     the staged index change is left for you to commit. Without
 #                     this flag the installer only prints a remediation hint.
+#   --host            Linked-install host mode (issue #1561; INSTALLER-CONTRACT
+#                     L1/L2): install this checkout's consumer-independent
+#                     payload ONCE PER MACHINE into <root>/anvil/versions/
+#                     <version>/ instead of into a consumer repo, and manage
+#                     the channel pointers a linked consumer resolves through.
+#                     Takes NO <target-repo>; --skills=, --force and
+#                     --fix-tracked are refused. Never calls sudo: the link
+#                     root must already exist and be writable (the exact
+#                     one-time command is printed when it is not). -y alone
+#                     never implies --host (C3).
+#       --root <dir>        Link root (default /opt/agent-tools)
+#       --channel <name>    Also activate <version> on <name> after installing
+#                           (or verifying) it. Default none: installing a
+#                           version never activates it by itself.
+#       --activate <ver>    Repoint --channel <name> at an ALREADY-installed
+#                           X.Y.Z version, atomically (rename(2)); installs
+#                           nothing. The same command rolls back.
+#       --list              Print each installed version and its channel(s)
+#       --prune             Remove every version tree no channel points at
+#     --dry-run prints the planned tree / channel move / prune list and
+#     writes nothing; --no-sync skips the host .venv (pydantic + pyyaml via uv).
 #   -y, --yes         Non-interactive (skip confirmation prompts; also
 #                     auto-enabled when stdin is not a TTY, e.g. CI pipelines
 #                     or `install-anvil.sh . </dev/null`)
@@ -27,6 +48,9 @@
 #   ./scripts/install-anvil.sh --dry-run --skills=memo /tmp/test-repo
 #   ./scripts/install-anvil.sh --force /tmp/test-repo
 #   ./scripts/install-anvil.sh --no-sync /tmp/test-repo
+#   ./scripts/install-anvil.sh --host --root /opt/agent-tools --channel stable
+#   ./scripts/install-anvil.sh --host --root /opt/agent-tools --activate 0.11.58 --channel canary
+#   ./scripts/install-anvil.sh --host --root /opt/agent-tools --list
 #
 # Layout produced in <target-repo> (issue #230 — uv-runnable consumer install):
 #   .anvil/anvil/                      Importable Python package mirror.
@@ -132,6 +156,31 @@
 # The pre-#230 `.anvil/lib/` location is detected on upgrade and a one-line
 # migration warning surfaces (we don't auto-delete to avoid surprising
 # consumers who hand-edited override files there).
+#
+# Host (linked) mode layout, `--host` (issue #1561): copy mode stays the
+# default. Linked mode installs the payload once per machine and lets
+# consumers point at it through a channel; this installer implements its host
+# half (`L1` host install, `L2` channels, `L4` consumer-independent payload of
+# 2AMLogic/repo's INSTALLER-CONTRACT.md; the consumer half, `--link`, is
+# #1562). Produced under the link root:
+#   <root>/anvil/versions/<version>/   One immutable install of one release:
+#                                      VERSION, layout_version (3), CLAUDE.md
+#                                      (date-free), pyproject.toml, the
+#                                      importable `anvil/` mirror (copy mode's
+#                                      Stage 5 + 7 shape), `skills/<name>/`
+#                                      for every shipped skill with its
+#                                      `lib/` (the #743 direct-invocation
+#                                      path), `roles/`, `scripts/`, the
+#                                      pre-rendered `claude-skills/` and
+#                                      `codex-skills/` shims, `agents/`, and
+#                                      (unless --no-sync) a relocatable
+#                                      `.venv/` whose `anvil.pth` names this
+#                                      tree's final path.
+#   <root>/anvil/<channel>             Symlink to versions/<version>; swapped
+#                                      with rename(2) so it is never missing.
+# A version tree is never rewritten in place: a re-run either verifies it
+# byte-identical (staging under ${TMPDIR:-/tmp}, never under <root>) or
+# refuses. Nothing under it is rendered for one consumer.
 
 set -euo pipefail
 
@@ -216,8 +265,16 @@ find_symlink_below() {
 # Refuse (exit 1, error on stderr naming the symlink) when `$path` or an
 # ancestor of it below `$root` is a symlink. The per-call guard for every
 # write site under $TARGET.
+#
+# Copy mode only. The helpers that carry it (copy_tree, write_shim, ...) are
+# shared with --host (issue #1561), which has no $TARGET: it writes to its own
+# staging tree and the link root, and either may legitimately sit behind a
+# symlink (macOS routes $TMPDIR through the /var symlink). Under --host the
+# walk would run with an empty root -- inspecting every ancestor up to / --
+# and refuse the install for a symlink that is not a managed destination.
 assert_no_symlink_target() {
   local root="$1" path="$2" found
+  [[ "$HOST_MODE" == true ]] && return 0
   if found="$(find_symlink_below "$root" "$path")"; then
     error "symlinked destination refused: $found -> $(readlink "$found" 2>/dev/null || echo '?') (copy mode never replaces, deletes, or writes through a symlinked destination; issue #1560)"
   fi
@@ -257,7 +314,7 @@ usage() {
   # range covers through the "Layout produced" header line so --help shows
   # the operator-facing surface (flags + examples + brief layout summary)
   # without dumping the long architectural notes that follow.
-  sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,84p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -287,6 +344,13 @@ NON_INTERACTIVE=false
 NO_SYNC=false
 FIX_TRACKED=false
 TARGET=""
+# --host (linked-install host mode, issue #1561) and its sub-flags.
+HOST_MODE=false
+HOST_ROOT=""
+HOST_CHANNEL=""
+HOST_ACTIVATE=""
+HOST_LIST=false
+HOST_PRUNE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -297,6 +361,15 @@ while [[ $# -gt 0 ]]; do
     --check-deps) CHECK_DEPS_ONLY=true; shift ;;
     --no-sync)  NO_SYNC=true; shift ;;
     --fix-tracked) FIX_TRACKED=true; shift ;;
+    --host)     HOST_MODE=true; shift ;;
+    --root)     shift; HOST_ROOT="${1:-}"; [[ -z "$HOST_ROOT" ]] && error "--root requires a directory"; shift ;;
+    --root=*)   HOST_ROOT="${1#--root=}"; [[ -z "$HOST_ROOT" ]] && error "--root requires a directory"; shift ;;
+    --channel)  shift; HOST_CHANNEL="${1:-}"; [[ -z "$HOST_CHANNEL" ]] && error "--channel requires a name (e.g. stable, canary)"; shift ;;
+    --channel=*) HOST_CHANNEL="${1#--channel=}"; [[ -z "$HOST_CHANNEL" ]] && error "--channel requires a name (e.g. stable, canary)"; shift ;;
+    --activate) shift; HOST_ACTIVATE="${1:-}"; [[ -z "$HOST_ACTIVATE" ]] && error "--activate requires an X.Y.Z version"; shift ;;
+    --activate=*) HOST_ACTIVATE="${1#--activate=}"; [[ -z "$HOST_ACTIVATE" ]] && error "--activate requires an X.Y.Z version"; shift ;;
+    --list)     HOST_LIST=true; shift ;;
+    --prune)    HOST_PRUNE=true; shift ;;
     -y|--yes)   NON_INTERACTIVE=true; shift ;;
     -h|--help)  usage ;;
     --*)        error "unknown option: $1 (run with --help to see usage)" ;;
@@ -309,6 +382,55 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# ----- --host flag validation -------------------------------------------------
+# Runs before anything else so a misused invocation is refused before a single
+# line of install output, let alone a write. `--host` writes outside any
+# consumer, so by C3 it is its own explicit flag: -y never implies it, and the
+# host sub-flags are meaningless (and refused) without it. Consumer-scoped
+# flags are refused under it: the version tree carries every shipped skill,
+# knows no consumer overrides, and is immutable, so --skills=, --force and
+# --fix-tracked have nothing to act on.
+host_validate_channel_name() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$1" != "versions" ]] \
+    || error "invalid channel name: '$1' (letters, digits, '.', '_' or '-' only, and not 'versions'; e.g. stable, canary)"
+}
+
+host_validate_flags() {
+  local actions=0
+  if [[ "$HOST_MODE" != true ]]; then
+    [[ -n "$HOST_ROOT" ]] && error "--root requires --host"
+    [[ -n "$HOST_CHANNEL" ]] && error "--channel requires --host"
+    [[ -n "$HOST_ACTIVATE" ]] && error "--activate requires --host"
+    [[ "$HOST_LIST" == true ]] && error "--list requires --host"
+    [[ "$HOST_PRUNE" == true ]] && error "--prune requires --host"
+    return 0
+  fi
+  [[ -n "$TARGET" ]] \
+    && error "--host takes no consumer repository argument (got: $TARGET); it installs into <root>/anvil/versions/<version>/ -- relocate it with --root <dir>"
+  [[ -n "$SKILLS_FILTER" ]] \
+    && error "--skills= is a copy-mode flag and is not valid with --host: a version tree always carries every shipped skill (INSTALLER-CONTRACT L4)"
+  [[ "$FORCE" == true ]] \
+    && error "--force is a copy-mode flag and is not valid with --host: a version tree is immutable once published (L1); install the new version and --prune the old one"
+  [[ "$FIX_TRACKED" == true ]] \
+    && error "--fix-tracked is a copy-mode flag and is not valid with --host"
+  [[ "$HOST_LIST" == true ]] && actions=$((actions + 1))
+  [[ "$HOST_PRUNE" == true ]] && actions=$((actions + 1))
+  [[ -n "$HOST_ACTIVATE" ]] && actions=$((actions + 1))
+  [[ "$actions" -le 1 ]] || error "--list, --prune and --activate are mutually exclusive"
+  if [[ -n "$HOST_ACTIVATE" ]]; then
+    [[ -n "$HOST_CHANNEL" ]] || error "--activate requires --channel <name>"
+    [[ "$HOST_ACTIVATE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+      || error "--activate requires an installed X.Y.Z version (got: '$HOST_ACTIVATE')"
+  fi
+  if [[ -n "$HOST_CHANNEL" ]]; then
+    [[ "$HOST_LIST" == true || "$HOST_PRUNE" == true ]] \
+      && error "--channel is not valid with --list or --prune (channels are only moved by an install or --activate)"
+    host_validate_channel_name "$HOST_CHANNEL"
+  fi
+  return 0
+}
+host_validate_flags
 
 # Auto-detect non-interactive mode when stdin is not a TTY (agent shells,
 # CI pipelines, `install-anvil.sh . </dev/null`). Without this, the
@@ -388,7 +510,12 @@ if [[ "$CHECK_DEPS_ONLY" == true ]]; then
   exit 0
 fi
 
-[[ -z "$TARGET" ]] && error "target repository path required (run with --help to see usage)"
+# --host installs into the link root, not a consumer, so it takes no target;
+# its dispatch sits after the shared helpers are defined (search "Host (linked)
+# mode"). Copy mode requires the target.
+if [[ "$HOST_MODE" != true ]]; then
+  [[ -z "$TARGET" ]] && error "target repository path required (run with --help to see usage)"
+fi
 
 # ----- Stage 1: resolve ANVIL_ROOT ------------------------------------------
 info "Stage 1: resolve ANVIL_ROOT"
@@ -418,29 +545,34 @@ ANVIL_COMMIT="$(git -C "$ANVIL_ROOT" rev-parse --short HEAD 2>/dev/null || echo 
 INSTALL_DATE="$(date +%Y-%m-%d)"
 
 # ----- Stage 2: resolve and validate TARGET ---------------------------------
-info "Stage 2: resolve and validate TARGET"
-# Expand tilde
-TARGET="${TARGET/#\~/$HOME}"
-[[ -d "$TARGET" ]] || error "target directory does not exist: $TARGET"
-TARGET="$(cd "$TARGET" && pwd)"
-ok "TARGET=$TARGET"
+# Stages 2, 3 and the confirmation prompt are consumer-scoped and have no
+# meaning under --host (no TARGET); the source-side Stage 1 and Stage 4
+# enumerations run for both modes.
+if [[ "$HOST_MODE" != true ]]; then
+  info "Stage 2: resolve and validate TARGET"
+  # Expand tilde
+  TARGET="${TARGET/#\~/$HOME}"
+  [[ -d "$TARGET" ]] || error "target directory does not exist: $TARGET"
+  TARGET="$(cd "$TARGET" && pwd)"
+  ok "TARGET=$TARGET"
 
-if [[ "$TARGET" == "$ANVIL_ROOT" ]]; then
-  error "refusing to install anvil into its own source checkout ($ANVIL_ROOT)"
-fi
+  if [[ "$TARGET" == "$ANVIL_ROOT" ]]; then
+    error "refusing to install anvil into its own source checkout ($ANVIL_ROOT)"
+  fi
 
-if ! is_git_worktree; then
-  note "target is not a git repository (anvil is forge-optional; proceeding)"
-fi
+  if ! is_git_worktree; then
+    note "target is not a git repository (anvil is forge-optional; proceeding)"
+  fi
 
-# ----- Stage 3: active-install guard (lightweight) --------------------------
-info "Stage 3: active-install guard"
-if [[ -d "$TARGET/.anvil" ]]; then
-  note "existing .anvil/ detected -- treating as upgrade"
-  UPGRADE=true
-else
-  note "fresh install"
-  UPGRADE=false
+  # ----- Stage 3: active-install guard (lightweight) --------------------------
+  info "Stage 3: active-install guard"
+  if [[ -d "$TARGET/.anvil" ]]; then
+    note "existing .anvil/ detected -- treating as upgrade"
+    UPGRADE=true
+  else
+    note "fresh install"
+    UPGRADE=false
+  fi
 fi
 
 # ----- Stage 4: read source manifest, filter by --skills= -------------------
@@ -545,63 +677,66 @@ ok "selected: ${SELECTED_SKILLS[*]}"
 # .claude, .claude/skills, .agents, ...). Removed-skill paths (Stage 7.6,
 # computed from the prior manifest) are not knowable yet and are guarded in
 # that stage instead.
-info "Stage 4.5: refuse symlinked managed destinations (copy mode)"
-SYMLINK_PREFLIGHT_FIXED=(
-  ".anvil"
-  ".anvil/anvil"
-  ".anvil/skills"
-  ".anvil/roles"
-  ".anvil/scripts"
-  ".anvil/.venv"
-  ".agents/skills/anvil"
-  ".claude/agents/anvil"
-  ".anvil/anvil/lib"
-  ".anvil/anvil/skills"
-  ".anvil/anvil/__init__.py"
-  ".anvil/anvil/skills/__init__.py"
-  ".anvil/anvil/templates/voice/vocab.words.txt"
-  ".anvil/themes/starter"
-  ".anvil/voice/STYLE_GUIDE.md"
-  ".anvil/voice/VOCABULARY.md"
-  ".anvil/voice/VALUES.local.md"
-  ".anvil/voice/VOCABULARY.words.txt"
-  ".anvil/CLAUDE.md"
-  ".anvil/pyproject.toml"
-  ".anvil/.gitignore"
-  ".anvil/install-metadata.json"
-  ".anvil/.install-local.json"
-  ".anvil/scripts/resync-installed.sh"
-)
-SYMLINK_PREFLIGHT_PATHS=()
-for rel in "${SYMLINK_PREFLIGHT_FIXED[@]}"; do
-  SYMLINK_PREFLIGHT_PATHS+=("$TARGET/$rel")
-done
-for skill in "${SELECTED_SKILLS[@]}"; do
-  SYMLINK_PREFLIGHT_PATHS+=(
-    "$TARGET/.anvil/skills/$skill"
-    "$TARGET/.anvil/skills/$skill/lib"
-    "$TARGET/.anvil/anvil/skills/$skill"
-    "$TARGET/.anvil/anvil/skills/$skill/lib"
-    "$TARGET/.anvil/anvil/skills/$skill/__init__.py"
-    "$TARGET/.claude/skills/anvil-$skill"
-    "$TARGET/.claude/skills/anvil-$skill/SKILL.md"
-    "$TARGET/.agents/skills/anvil-$skill"
-    "$TARGET/.agents/skills/anvil-$skill/SKILL.md"
+# Copy mode only: it inspects $TARGET, which --host does not have.
+if [[ "$HOST_MODE" != true ]]; then
+  info "Stage 4.5: refuse symlinked managed destinations (copy mode)"
+  SYMLINK_PREFLIGHT_FIXED=(
+    ".anvil"
+    ".anvil/anvil"
+    ".anvil/skills"
+    ".anvil/roles"
+    ".anvil/scripts"
+    ".anvil/.venv"
+    ".agents/skills/anvil"
+    ".claude/agents/anvil"
+    ".anvil/anvil/lib"
+    ".anvil/anvil/skills"
+    ".anvil/anvil/__init__.py"
+    ".anvil/anvil/skills/__init__.py"
+    ".anvil/anvil/templates/voice/vocab.words.txt"
+    ".anvil/themes/starter"
+    ".anvil/voice/STYLE_GUIDE.md"
+    ".anvil/voice/VOCABULARY.md"
+    ".anvil/voice/VALUES.local.md"
+    ".anvil/voice/VOCABULARY.words.txt"
+    ".anvil/CLAUDE.md"
+    ".anvil/pyproject.toml"
+    ".anvil/.gitignore"
+    ".anvil/install-metadata.json"
+    ".anvil/.install-local.json"
+    ".anvil/scripts/resync-installed.sh"
   )
-done
-# Agent shims are copied and pruned per file under .claude/agents/ (Stage
-# 7.5 / 7.6); guard every anvil-* entry already on disk there. `-e` alone
-# misses a dangling link, hence the `-L` disjunct.
-if [[ -d "$TARGET/.claude/agents" ]]; then
-  for entry in "$TARGET"/.claude/agents/anvil-*; do
-    if [[ -e "$entry" || -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
+  SYMLINK_PREFLIGHT_PATHS=()
+  for rel in "${SYMLINK_PREFLIGHT_FIXED[@]}"; do
+    SYMLINK_PREFLIGHT_PATHS+=("$TARGET/$rel")
   done
+  for skill in "${SELECTED_SKILLS[@]}"; do
+    SYMLINK_PREFLIGHT_PATHS+=(
+      "$TARGET/.anvil/skills/$skill"
+      "$TARGET/.anvil/skills/$skill/lib"
+      "$TARGET/.anvil/anvil/skills/$skill"
+      "$TARGET/.anvil/anvil/skills/$skill/lib"
+      "$TARGET/.anvil/anvil/skills/$skill/__init__.py"
+      "$TARGET/.claude/skills/anvil-$skill"
+      "$TARGET/.claude/skills/anvil-$skill/SKILL.md"
+      "$TARGET/.agents/skills/anvil-$skill"
+      "$TARGET/.agents/skills/anvil-$skill/SKILL.md"
+    )
+  done
+  # Agent shims are copied and pruned per file under .claude/agents/ (Stage
+  # 7.5 / 7.6); guard every anvil-* entry already on disk there. `-e` alone
+  # misses a dangling link, hence the `-L` disjunct.
+  if [[ -d "$TARGET/.claude/agents" ]]; then
+    for entry in "$TARGET"/.claude/agents/anvil-*; do
+      if [[ -e "$entry" || -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
+    done
+  fi
+  refuse_symlinked_destinations "${SYMLINK_PREFLIGHT_PATHS[@]}"
+  ok "no symlinked managed destinations under $TARGET"
 fi
-refuse_symlinked_destinations "${SYMLINK_PREFLIGHT_PATHS[@]}"
-ok "no symlinked managed destinations under $TARGET"
 
 # ----- Confirmation prompt --------------------------------------------------
-if [[ "$NON_INTERACTIVE" != true ]] && [[ "$DRY_RUN" != true ]]; then
+if [[ "$HOST_MODE" != true && "$NON_INTERACTIVE" != true && "$DRY_RUN" != true ]]; then
   echo ""
   echo "About to install Anvil v$ANVIL_VERSION into: $TARGET"
   echo "Skills: ${SELECTED_SKILLS[*]}"
@@ -1090,13 +1225,17 @@ skill_description_json() {
 # read from the *effective installed* $target/.anvil/skills/$skill/SKILL.md --
 # the copied source on the happy path, the preserved consumer file on an
 # override-skip -- and falls back to the generic text if absent or empty.
+# `--host` has no $TARGET: it passes the source checkout's SKILL.md as the
+# optional fourth argument instead (issue #1561), so the pre-rendered shims in
+# a version tree carry the same real descriptions.
 #
 # All substitution happens inside the bash heredoc, so paths containing shell
 # metacharacters are safe (no child-shell re-parse).
 write_codex_shim() {
   local skill="$1" shim_dir="$2" shim_file="$3"
+  local skill_md="${4:-$TARGET/.anvil/skills/$skill/SKILL.md}"
   local desc
-  desc="$(skill_description_json "$TARGET/.anvil/skills/$skill/SKILL.md")"
+  desc="$(skill_description_json "$skill_md")"
   if [[ -z "$desc" ]]; then
     desc="Anvil skill registration for '$skill' (canonical body at .anvil/skills/$skill/SKILL.md)"
   fi
@@ -1390,6 +1529,592 @@ include = ["anvil*"]
 exclude = ["tests*", "*.tests", "*.tests.*", "tests.*"]
 PYPROJECT_EOF
 }
+
+# ----- Host (linked) mode: --host --------------------------------------------
+# Linked install mode, host half (issue #1561, 1 of 4 under #1559). Copy mode
+# copies the payload into every consumer; linked mode installs it once per
+# machine under a link root and lets consumers resolve it through a channel, so
+# an upgrade or a rollback is one pointer move on the machine and nothing in
+# any repo. The consumer half (`--link`) is #1562.
+#
+#   <root>/anvil/versions/<version>/   one immutable install of one release
+#   <root>/anvil/<channel>             symlink -> versions/<version>
+#
+# Requirements implemented here are L1 (host install), L2 (channels) and L4
+# (consumer-independent payload) of 2AMLogic/repo's INSTALLER-CONTRACT.md:
+#
+#   Immutability: a tree is built in <versions>/.tmp-<version>-$$ and published
+#   with a single rename(2). A re-run never writes under an installed tree: it
+#   stages the payload under ${TMPDIR:-/tmp} -- never under <root>, where even
+#   creating and deleting a temp dir moves a directory mtime -- compares it
+#   byte for byte, and either reports the tree unchanged or refuses.
+#
+#   No sudo: <root> is created once by whoever administers the machine. The
+#   installer prints that command and exits non-zero when <root> is missing or
+#   unwritable.
+#
+#   Nothing rendered for one consumer (L4): no install date, no manifest, no
+#   consumer path. Every shipped skill is present; the registration shims are
+#   pre-rendered; the venv resolves `anvil` through a .pth file naming this
+#   tree's final path.
+HOST_LAYOUT_VERSION=3
+HOST_DEFAULT_ROOT="/opt/agent-tools"
+# HOST_ROOT / HOST_CHANNEL / HOST_ACTIVATE come from the argument parser; the
+# derived paths are filled in by host_resolve_root().
+HOST_TOOL_DIR=""
+HOST_VERSIONS_DIR=""
+HOST_VERSION_DIR=""
+# The two scratch locations a host run may own; the EXIT trap removes them, so
+# an interrupted install never leaves a half-built tree behind. HOST_STAGE_DIR
+# is cleared the moment the tree is published.
+HOST_SCRATCH_DIR=""
+HOST_STAGE_DIR=""
+
+host_cleanup() {
+  if [[ -n "$HOST_SCRATCH_DIR" && -d "$HOST_SCRATCH_DIR" ]]; then
+    rm -rf "$HOST_SCRATCH_DIR"
+  fi
+  if [[ -n "$HOST_STAGE_DIR" && "$HOST_STAGE_DIR" == */versions/.tmp-* && -d "$HOST_STAGE_DIR" ]]; then
+    rm -rf "$HOST_STAGE_DIR"
+  fi
+}
+
+# rename(2) through os.replace, portable across Linux and macOS. The obvious
+# alternatives are wrong: `ln -sfn` is unlink + symlink, so a reader can see
+# the channel missing in between (L2 requires atomic); `mv -T` does not exist
+# on BSD mv, and a plain `mv tmp existing-symlink-to-a-directory` moves tmp
+# INSIDE the directory the symlink points at.
+host_atomic_replace() {
+  python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
+}
+
+host_admin_cmd() {
+  echo "sudo mkdir -p $1 && sudo chown $(id -un):$(id -gn) $1"
+}
+
+# Echo the first directory on the <root> -> <root>/anvil -> <root>/anvil/versions
+# chain that is missing or not writable; return 1 when the chain is usable. The
+# tool directories under a writable <root> are created on demand; <root> itself
+# is not (L1) and is reported when missing.
+host_root_problem() {
+  local dir
+  for dir in "$HOST_ROOT" "$HOST_TOOL_DIR" "$HOST_VERSIONS_DIR"; do
+    if [[ "$dir" == "$HOST_ROOT" && ! -d "$dir" ]]; then
+      echo "$dir"
+      return 0
+    fi
+    if [[ -d "$dir" && ( ! -w "$dir" || ! -x "$dir" ) ]]; then
+      echo "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+host_report_root_problem() {
+  local problem="$1"
+  echo "${YELLOW}  warn: $problem is missing or not writable by $(id -un); --host never runs sudo (L1).${NC}" >&2
+  echo "${YELLOW}        Create and own it once, then re-run:${NC}" >&2
+  echo "${YELLOW}          $(host_admin_cmd "$problem")${NC}" >&2
+}
+
+host_require_writable_root() {
+  local problem
+  if problem="$(host_root_problem)"; then
+    echo "${RED}error: $problem is missing or not writable by $(id -un); --host never runs sudo (L1).${NC}" >&2
+    echo "${RED}  Create and own it once, then re-run:${NC}" >&2
+    echo "${RED}    $(host_admin_cmd "$problem")${NC}" >&2
+    exit 1
+  fi
+}
+
+host_warn_root() {
+  local problem
+  if problem="$(host_root_problem)"; then
+    host_report_root_problem "$problem"
+  fi
+}
+
+host_resolve_root() {
+  HOST_ROOT="${HOST_ROOT:-$HOST_DEFAULT_ROOT}"
+  HOST_ROOT="${HOST_ROOT/#\~/$HOME}"
+  # The link root is the same absolute directory on every machine that opens
+  # a linked consumer; a relative one would resolve differently per cwd.
+  [[ "$HOST_ROOT" == /* ]] \
+    || error "--root must be an absolute path (got: '$HOST_ROOT'); e.g. --root $HOST_DEFAULT_ROOT"
+  while [[ "$HOST_ROOT" != "/" && "$HOST_ROOT" == */ ]]; do
+    HOST_ROOT="${HOST_ROOT%/}"
+  done
+  HOST_TOOL_DIR="$HOST_ROOT/anvil"
+  HOST_VERSIONS_DIR="$HOST_TOOL_DIR/versions"
+  HOST_VERSION_DIR="$HOST_VERSIONS_DIR/$ANVIL_VERSION"
+}
+
+# The version tree's guide: same generated-by header and foreign-block
+# stripping as copy mode's write_guide(), minus the install date, which would
+# make the tree differ between two machines installing the same version.
+write_host_guide() {
+  local anvil_version="$1" anvil_src_claude_md="$2" guide_dst="$3"
+  {
+    echo '<!-- Generated by install-anvil.sh -->'
+    echo "<!-- Anvil Version: $anvil_version -->"
+    echo ''
+    strip_foreign_marker_blocks "$anvil_src_claude_md"
+  } > "$guide_dst"
+}
+
+# The version tree's pyproject.toml. Unlike copy mode's, the `anvil` package is
+# NOT installed into the venv: an editable install records the directory it was
+# built in, and that directory is renamed before anyone imports from it. The
+# base deps and the two runtime extras mirror write_consumer_pyproject() (and
+# are held to the source pyproject.toml by the same test); `dev` is omitted for
+# the same reason copy mode omits it.
+write_host_pyproject() {
+  local pyproject_path="$1" anvil_version="$2"
+  cat > "$pyproject_path" <<PYPROJECT_EOF
+# Generated by scripts/install-anvil.sh --host (issue #1561 -- linked install
+# mode, host version tree). A published version tree is immutable
+# (INSTALLER-CONTRACT L1): to change this file, bump VERSION in the source
+# repo and run --host again instead of editing it here.
+#
+# Layout: this file lives at <root>/anvil/versions/<version>/pyproject.toml.
+# \`[tool.uv] package = false\` keeps \`anvil\` out of the venv -- an editable
+# install would bake the staging path into its finder module, breaking
+# \`import anvil\` once the tree is renamed into place. The installer writes
+# \`<site-packages>/anvil.pth\` with this tree's final path instead, so from any
+# directory:
+#
+#     <root>/anvil/versions/<version>/.venv/bin/python -c "from anvil.lib.render_gate import gate"
+
+[project]
+name = "anvil-host"
+version = "$anvil_version"
+description = "AI-orchestrated artifact creation using the filesystem as the coordination layer (host version tree for linked installs)."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+
+dependencies = [
+    "pydantic>=2.14.3",
+    "pyyaml>=6.0.3",
+]
+
+[project.optional-dependencies]
+auto_shrink = [
+    "Pillow>=13.0.0",
+    "numpy>=2.4.6",
+]
+deck_imagegen = [
+    "Pillow>=13.0.0",
+]
+
+[tool.uv]
+package = false
+PYPROJECT_EOF
+}
+
+# Build the consumer-independent payload into $1 (a scratch dir outside the
+# link root). Everything here is a verbatim copy of the source checkout or a
+# deterministic render of it, so two checkouts at the same VERSION produce the
+# same bytes.
+host_build_payload() {
+  local stage="$1" skill src agent_file
+  mkdir -p "$stage"
+  printf '%s\n' "$ANVIL_VERSION" > "$stage/VERSION"
+  printf '%s\n' "$HOST_LAYOUT_VERSION" > "$stage/layout_version"
+  write_host_guide "$ANVIL_VERSION" "$ANVIL_ROOT/CLAUDE.md" "$stage/CLAUDE.md"
+  write_host_pyproject "$stage/pyproject.toml" "$ANVIL_VERSION"
+
+  # Importable `anvil/` package mirror in copy mode's Stage 5 + Stage 7 shape.
+  copy_tree "$ANVIL_ROOT/anvil/lib" "$stage/anvil/lib"
+  if [[ -f "$ANVIL_ROOT/anvil/__init__.py" ]]; then
+    copy_file_with_parents "$ANVIL_ROOT/anvil/__init__.py" "$stage/anvil/__init__.py"
+  fi
+  if [[ -f "$ANVIL_ROOT/anvil/skills/__init__.py" ]]; then
+    copy_file_with_parents "$ANVIL_ROOT/anvil/skills/__init__.py" "$stage/anvil/skills/__init__.py"
+  fi
+  # Package data the shipped default reads (issue #800), as in copy mode.
+  if [[ -f "$ANVIL_ROOT/anvil/templates/voice/vocab.words.txt" ]]; then
+    copy_file_with_parents "$ANVIL_ROOT/anvil/templates/voice/vocab.words.txt" "$stage/anvil/templates/voice/vocab.words.txt"
+  else
+    warn "source vocab default word list not found: $ANVIL_ROOT/anvil/templates/voice/vocab.words.txt (skipping)"
+  fi
+
+  copy_tree "$ANVIL_ROOT/anvil/roles" "$stage/roles"
+
+  if [[ -f "$ANVIL_ROOT/scripts/resync-installed.sh" ]]; then
+    mkdir -p "$stage/scripts"
+    cp "$ANVIL_ROOT/scripts/resync-installed.sh" "$stage/scripts/resync-installed.sh"
+    chmod 0755 "$stage/scripts/resync-installed.sh"
+  else
+    warn "source checkout missing scripts/resync-installed.sh -- skipping scripts/"
+  fi
+
+  mkdir -p "$stage/agents"
+  while IFS= read -r -d '' agent_file; do
+    cp "$agent_file" "$stage/agents/"
+  done < <(find "$ANVIL_ROOT/anvil/agents" -maxdepth 1 -name 'anvil-*.md' -type f -print0 | LC_ALL=C sort -z)
+
+  for skill in "${ALL_SKILLS[@]}"; do
+    src="$ANVIL_ROOT/anvil/skills/$skill"
+    # The whole skill, lib/ included: `skills/<name>/lib/<script>.py` is the
+    # documented direct-invocation path (#743), a linked consumer's
+    # .anvil/skills/<name>/ resolves to this directory.
+    copy_tree "$src" "$stage/skills/$skill"
+    # ... and the importable mirror of the same lib/ (copy mode Stage 7).
+    if [[ -d "$src/lib" ]]; then
+      copy_tree "$src/lib" "$stage/anvil/skills/$skill/lib"
+    fi
+    if [[ -f "$src/__init__.py" ]]; then
+      copy_file_with_parents "$src/__init__.py" "$stage/anvil/skills/$skill/__init__.py"
+    fi
+    # Pre-rendered registration shims. A linked consumer links these directories
+    # into its own tree; the relative .anvil/skills/<name>/ paths they name
+    # still resolve there, so the copy-mode text is reused verbatim.
+    write_shim "$skill" "$stage/claude-skills/anvil-$skill" "$stage/claude-skills/anvil-$skill/SKILL.md"
+    write_codex_shim "$skill" "$stage/codex-skills/anvil-$skill" "$stage/codex-skills/anvil-$skill/SKILL.md" "$src/SKILL.md"
+  done
+  strip_pycache_artifacts "$stage"
+}
+
+# --dry-run plan (C4). Derived from the same constants the real run uses: the
+# skill list, the source tree, and the paths host_resolve_root() computed.
+host_print_plan() {
+  local agent_count
+  agent_count="$(find "$ANVIL_ROOT/anvil/agents" -maxdepth 1 -name 'anvil-*.md' -type f 2>/dev/null | wc -l | tr -d '[:space:]')"
+  echo "  [dry-run] host install: Anvil v$ANVIL_VERSION (layout_version $HOST_LAYOUT_VERSION) from $ANVIL_ROOT"
+  echo "  [dry-run]   version tree:     $HOST_VERSION_DIR"
+  echo "  [dry-run]     VERSION, layout_version, CLAUDE.md, pyproject.toml"
+  echo "  [dry-run]     anvil/                    <- anvil/{__init__.py,lib/,templates/voice/vocab.words.txt,skills/__init__.py,skills/<name>/{__init__.py,lib/}}"
+  echo "  [dry-run]     skills/<name>/ x ${#ALL_SKILLS[@]}       <- anvil/skills/<name>/ (lib/ included)"
+  echo "  [dry-run]     roles/                   <- anvil/roles/"
+  echo "  [dry-run]     scripts/resync-installed.sh (0755)"
+  echo "  [dry-run]     claude-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
+  echo "  [dry-run]     codex-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
+  echo "  [dry-run]     agents/anvil-*.md x $agent_count    <- anvil/agents/"
+  if [[ "$NO_SYNC" == true ]]; then
+    echo "  [dry-run]     .venv/                   skipped (--no-sync)"
+  else
+    echo "  [dry-run]     .venv/                   uv sync in <versions>/.tmp-v$ANVIL_VERSION-<pid>, anvil.pth -> $HOST_VERSION_DIR, compileall"
+  fi
+  echo "  [dry-run]   publish: rename(2) <versions>/.tmp-v$ANVIL_VERSION-<pid> -> $HOST_VERSION_DIR"
+  if [[ -e "$HOST_VERSION_DIR" ]]; then
+    echo "  [dry-run]   $HOST_VERSION_DIR already exists: a real run verifies it byte-identical and writes nothing (L1), or refuses"
+  fi
+}
+
+# Byte comparison of the staged payload against an installed tree. `.venv/`,
+# `uv.lock` and the pre-compiled bytecode are produced after the payload is
+# staged, so they are outside the comparison (and are covered by the .venv
+# presence check in host_verify_existing).
+host_payload_differs() {
+  local staged="$1" installed="$2"
+  diff -r -q --exclude=.venv --exclude=uv.lock --exclude=__pycache__ \
+    --exclude='*.pyc' --exclude=.DS_Store "$staged" "$installed"
+}
+
+host_verify_existing() {
+  local staged="$1" have_venv=false differences
+  if [[ ! -d "$HOST_VERSION_DIR" || -L "$HOST_VERSION_DIR" ]]; then
+    error "$HOST_VERSION_DIR exists but is not a directory; refusing to touch it (L1)"
+  fi
+  [[ -d "$HOST_VERSION_DIR/.venv" ]] && have_venv=true
+  if [[ "$have_venv" == true && "$NO_SYNC" == true ]]; then
+    error "installed tree $HOST_VERSION_DIR carries a .venv but this run passed --no-sync; refusing to rewrite it (L1). Re-run without --no-sync, or install a new version."
+  fi
+  if [[ "$have_venv" != true && "$NO_SYNC" != true ]]; then
+    error "installed tree $HOST_VERSION_DIR was built with --no-sync but this run would build a .venv; refusing to rewrite it (L1). Re-run with --no-sync, or install a new version."
+  fi
+  if differences="$(host_payload_differs "$staged" "$HOST_VERSION_DIR")"; then
+    ok "version tree already installed and byte-identical -- left unchanged: $HOST_VERSION_DIR"
+  else
+    echo "$differences" | head -n 10 | sed 's/^/         /' >&2
+    error "installed tree $HOST_VERSION_DIR differs from what this checkout installs for v$ANVIL_VERSION; refusing to rewrite it (L1). Install from the checkout that produced it, or bump VERSION."
+  fi
+}
+
+# Build the relocatable venv inside the staging tree ($1), for the final path
+# $2. The venv is built at one path and renamed to another, which drives all
+# three steps:
+#   * `package = false` (see write_host_pyproject) plus an `anvil.pth` naming
+#     the FINAL path, so `import anvil` resolves from any working directory.
+#   * one compileall pass over site-packages, anvil/ and skills/, with -s/-p
+#     recording the final path as co_filename: no bytecode file in the tree
+#     mentions the staging dir, and a running session writes no .pyc under
+#     <root> (L4). uv's own --compile-bytecode is not used because it would
+#     record the staging path.
+#   * uv writes the venv's path into its activation scripts; they are rewritten
+#     to the final path. Nothing else under .venv names it (pyvenv.cfg records
+#     the base interpreter; RECORD files are relative).
+host_build_venv() {
+  local stage="$1" final="$2" site
+  if ! UV_PROJECT_ENVIRONMENT="$stage/.venv" uv sync --project "$stage"; then
+    error "uv sync failed while building the host venv; nothing was published"
+  fi
+  site="$("$stage/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+  printf '%s\n' "$final" > "$site/anvil.pth"
+  if ! "$stage/.venv/bin/python" -m compileall -q -s "$stage" -p "$final" "$site" "$stage/anvil" "$stage/skills"; then
+    warn "bytecode pre-compilation failed for some files; they compile at first import instead"
+  fi
+  "$stage/.venv/bin/python" - "$stage" "$final" <<'PYEOF'
+import os
+import sys
+
+stage, final = sys.argv[1], sys.argv[2]
+bin_dir = os.path.join(stage, ".venv", "bin")
+for name in sorted(os.listdir(bin_dir)):
+    path = os.path.join(bin_dir, name)
+    if os.path.islink(path) or not os.path.isfile(path):
+        continue
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if stage.encode() not in data:
+        continue
+    with open(path, "wb") as handle:
+        handle.write(data.replace(stage.encode(), final.encode()))
+PYEOF
+}
+
+host_publish() {
+  local stage="$1" final="$2"
+  if ! host_atomic_replace "$stage" "$final"; then
+    error "could not publish $final (rename failed); the staging tree was removed and nothing else was changed"
+  fi
+  HOST_STAGE_DIR=""
+}
+
+host_install() {
+  local scratch stage versions_phys reply
+  info "host install: Anvil v$ANVIL_VERSION -> $HOST_VERSION_DIR"
+  if [[ "$DRY_RUN" == true ]]; then
+    host_warn_root
+    host_print_plan
+    if [[ -n "$HOST_CHANNEL" ]]; then
+      host_print_channel_plan "$ANVIL_VERSION" "$HOST_CHANNEL"
+    fi
+    return 0
+  fi
+  host_require_writable_root
+  command -v python3 >/dev/null 2>&1 \
+    || error "python3 is required for --host (publishing a tree and moving a channel both use os.replace)"
+  if [[ "$NON_INTERACTIVE" != true ]]; then
+    echo ""
+    echo "About to install Anvil v$ANVIL_VERSION into: $HOST_VERSION_DIR"
+    echo "Mode: host (linked install), venv: $([[ "$NO_SYNC" == true ]] && echo "none (--no-sync)" || echo "built")"
+    echo ""
+    read -r -p "Proceed? [y/N] " -n 1 reply
+    echo ""
+    [[ "$reply" =~ ^[Yy]$ ]] || { info "cancelled"; exit 0; }
+  fi
+
+  # The payload is always staged outside <root>: on a repeat run nothing at all
+  # may be created or deleted under it (L1).
+  scratch="$(mktemp -d "${TMPDIR:-/tmp}/anvil-host-payload.XXXXXX")"
+  HOST_SCRATCH_DIR="$scratch"
+  host_build_payload "$scratch"
+
+  if [[ -e "$HOST_VERSION_DIR" || -L "$HOST_VERSION_DIR" ]]; then
+    host_verify_existing "$scratch"
+    return 0
+  fi
+
+  mkdir -p "$HOST_VERSIONS_DIR"
+  # Bytecode and anvil.pth record the physical path, so a link root reached
+  # through a symlink (macOS /tmp -> /private/tmp) still imports after the
+  # symlink is replaced.
+  versions_phys="$(cd "$HOST_VERSIONS_DIR" && pwd -P)"
+  stage="$HOST_VERSIONS_DIR/.tmp-$ANVIL_VERSION-$$"
+  mkdir "$stage"
+  HOST_STAGE_DIR="$stage"
+  cp -R "$scratch/." "$stage/"
+  if [[ "$NO_SYNC" != true ]]; then
+    # Checked here rather than up front: verifying an installed tree needs no
+    # uv, so a --no-sync state mismatch below is reported as what it is.
+    if ! command -v uv >/dev/null 2>&1; then
+      error "uv is not on PATH, so the host .venv cannot be built; install uv (https://docs.astral.sh/uv/) or pass --no-sync"
+    fi
+    info "building host venv (uv sync + bytecode pre-compilation)"
+    host_build_venv "$stage" "$versions_phys/$ANVIL_VERSION"
+  fi
+  host_publish "$stage" "$HOST_VERSION_DIR"
+  ok "installed v$ANVIL_VERSION -> $HOST_VERSION_DIR ($([[ "$NO_SYNC" == true ]] && echo "no venv (--no-sync)" || echo "with .venv"))"
+}
+
+# One installed X.Y.Z version per line, numeric order. `.tmp-*` staging dirs
+# (another install in flight) are not versions.
+host_installed_versions() {
+  local dir base
+  [[ -d "$HOST_VERSIONS_DIR" ]] || return 0
+  while IFS= read -r -d '' dir; do
+    base="$(basename "$dir")"
+    if [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      printf '%s\n' "$base"
+    fi
+  done < <(find "$HOST_VERSIONS_DIR" -mindepth 1 -maxdepth 1 -type d -print0) \
+    | sort -t . -k 1,1n -k 2,2n -k 3,3n
+}
+
+# Comma-separated names of the channels under <root>/anvil that point at $1.
+# Both the relative form this installer writes and an absolute target count.
+host_channels_for() {
+  local version="$1" link target out=""
+  [[ -d "$HOST_TOOL_DIR" ]] || return 0
+  while IFS= read -r -d '' link; do
+    target="$(readlink "$link")"
+    if [[ "$target" == "versions/$version" || "$target" == "$HOST_VERSIONS_DIR/$version" ]]; then
+      out="${out:+$out, }$(basename "$link")"
+    fi
+  done < <(find "$HOST_TOOL_DIR" -mindepth 1 -maxdepth 1 -type l -print0 | LC_ALL=C sort -z)
+  printf '%s' "$out"
+}
+
+host_print_channel_plan() {
+  local version="$1" channel="$2" current=""
+  if [[ -L "$HOST_TOOL_DIR/$channel" ]]; then
+    current="$(readlink "$HOST_TOOL_DIR/$channel")"
+  fi
+  echo "  [dry-run] channel $channel: ${current:-(none)} -> versions/$version   [$HOST_TOOL_DIR/$channel]"
+}
+
+# Repoint <root>/anvil/$2 at the installed version $1 (L2). The new symlink is
+# created beside the old one and renamed over it, so a reader sees one target
+# or the other, never a missing channel. Verified before anything is created:
+# an unknown version, or a channel path that is not a symlink, changes nothing.
+host_activate() {
+  local version="$1" channel="$2" tree="$HOST_VERSIONS_DIR/$1" link="$HOST_TOOL_DIR/$2" tmp
+  info "channel $channel -> versions/$version"
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! -d "$tree" ]]; then
+    error "version $version is not installed under $HOST_VERSIONS_DIR (installed: $(host_installed_versions | tr '\n' ' ')); no channel was changed"
+  fi
+  if [[ -e "$link" && ! -L "$link" ]]; then
+    error "$link exists and is not a symlink; refusing to replace it (no channel was changed)"
+  fi
+  if [[ "$DRY_RUN" == true ]]; then
+    host_print_channel_plan "$version" "$channel"
+    return 0
+  fi
+  host_require_writable_root
+  command -v python3 >/dev/null 2>&1 \
+    || error "python3 is required for --activate (the channel swap uses os.replace); no channel was changed"
+  tmp="$HOST_TOOL_DIR/.tmp-$channel-$$"
+  rm -f "$tmp"
+  ln -s "versions/$version" "$tmp"
+  if ! host_atomic_replace "$tmp" "$link"; then
+    rm -f "$tmp"
+    error "could not repoint $link; no channel was changed"
+  fi
+  ok "channel $channel -> versions/$version ($link)"
+}
+
+host_list() {
+  local version channels link target
+  info "anvil versions under $HOST_VERSIONS_DIR"
+  if [[ -z "$(host_installed_versions)" ]]; then
+    note "no anvil version is installed"
+    return 0
+  fi
+  while IFS= read -r version; do
+    channels="$(host_channels_for "$version")"
+    printf '  %-12s %s\n' "$version" "${channels:-(no channel)}"
+  done < <(host_installed_versions)
+  # A channel left pointing at a tree that is no longer installed cannot
+  # resolve; name it instead of silently omitting it from every version's row.
+  while IFS= read -r -d '' link; do
+    target="$(readlink "$link")"
+    if [[ ! -d "$HOST_TOOL_DIR/$target" ]]; then
+      warn "channel $(basename "$link") points at a version that is not installed: $target"
+    fi
+  done < <(find "$HOST_TOOL_DIR" -mindepth 1 -maxdepth 1 -type l -print0 | LC_ALL=C sort -z)
+  return 0
+}
+
+# Remove every version tree no channel points at (L2). Trees a channel points
+# at are kept and reported. With no channel at all the run refuses rather than
+# delete the entire install: that is an activation away from being intended,
+# and `rm` is not undoable.
+host_prune() {
+  local version channels remove=() keep=()
+  info "prune: version trees no channel points at ($HOST_VERSIONS_DIR)"
+  if [[ -z "$(host_installed_versions)" ]]; then
+    note "no anvil version is installed; nothing to prune"
+    return 0
+  fi
+  while IFS= read -r version; do
+    channels="$(host_channels_for "$version")"
+    if [[ -n "$channels" ]]; then
+      keep+=("$version ($channels)")
+    else
+      remove+=("$version")
+    fi
+  done < <(host_installed_versions)
+  if [[ ${#keep[@]} -eq 0 ]]; then
+    error "refusing to prune: no channel under $HOST_TOOL_DIR points at any version, so every installed version would be removed; activate one first (--host --activate <version> --channel <name>)"
+  fi
+  for version in "${keep[@]}"; do
+    note "keeping v$version -- a channel points at it"
+  done
+  if [[ ${#remove[@]} -eq 0 ]]; then
+    note "nothing to prune: every installed version is referenced by a channel"
+    return 0
+  fi
+  if [[ "$DRY_RUN" == true ]]; then
+    for version in "${remove[@]}"; do
+      echo "  [dry-run] remove $HOST_VERSIONS_DIR/$version"
+    done
+    return 0
+  fi
+  host_require_writable_root
+  for version in "${remove[@]}"; do
+    rm -rf "${HOST_VERSIONS_DIR:?}/$version"
+    ok "removed $HOST_VERSIONS_DIR/$version"
+  done
+}
+
+host_main() {
+  local channels
+  host_resolve_root
+  trap host_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [[ "$HOST_LIST" == true ]]; then
+    host_list
+    return 0
+  fi
+  if [[ "$HOST_PRUNE" == true ]]; then
+    host_prune
+    return 0
+  fi
+  if [[ -n "$HOST_ACTIVATE" ]]; then
+    host_activate "$HOST_ACTIVATE" "$HOST_CHANNEL"
+    return 0
+  fi
+  host_install
+  # Under --dry-run host_install already printed the channel plan; the real
+  # move is the one write a dry run must not make.
+  if [[ -n "$HOST_CHANNEL" && "$DRY_RUN" != true ]]; then
+    host_activate "$ANVIL_VERSION" "$HOST_CHANNEL"
+  fi
+  if [[ "$DRY_RUN" == true ]]; then
+    warn "DRY-RUN: no files were written"
+    return 0
+  fi
+  channels="$(host_channels_for "$ANVIL_VERSION")"
+  echo ""
+  echo "  version tree:  $HOST_VERSION_DIR"
+  if [[ -d "$HOST_VERSION_DIR/.venv" ]]; then
+    echo "  venv:          $HOST_VERSION_DIR/.venv"
+  else
+    echo "  venv:          none (--no-sync)"
+  fi
+  echo "  channels:      ${channels:-(none)}"
+  echo ""
+  ok "Anvil v$ANVIL_VERSION host install complete"
+  return 0
+}
+
+if [[ "$HOST_MODE" == true ]]; then
+  host_main
+  exit $?
+fi
 
 # Track override decisions for the manifest.
 SKIPPED_OVERRIDES=()
