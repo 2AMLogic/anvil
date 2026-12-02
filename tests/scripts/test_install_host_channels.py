@@ -590,6 +590,36 @@ def test_host_creates_the_tool_directories_under_a_writable_root(tmp_path: Path)
     assert (_tree(root) / "VERSION").read_text().strip() == VERSION
 
 
+def test_host_install_is_not_stopped_by_a_symlinked_scratch_dir_or_root(
+    tmp_path: Path,
+) -> None:
+    """#1560's symlink refusal guards copy mode's managed destinations only.
+
+    A host install writes to its own staging tree and the link root, and
+    either may sit behind a symlink: macOS routes $TMPDIR through the
+    `/var` symlink, and `/opt/agent-tools` may itself be one. The shared
+    copy helpers carry that guard, so it must stand down under --host.
+    """
+
+    real_scratch = tmp_path / "real-scratch"
+    real_scratch.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.symlink_to(real_scratch, target_is_directory=True)
+    real_root = tmp_path / "real-root"
+    real_root.mkdir()
+    root = tmp_path / "link-root"
+    root.symlink_to(real_root, target_is_directory=True)
+    env = dict(os.environ)
+    env["TMPDIR"] = str(scratch)
+
+    result = _install(root, env=env)
+
+    assert_ok(result)
+    assert "symlinked destination" not in result.stdout + result.stderr
+    assert (_tree(real_root) / "VERSION").read_text().strip() == VERSION
+    assert list(real_scratch.iterdir()) == []
+
+
 # ---------------------------------------------------------------------------
 # C4 -- --dry-run
 # ---------------------------------------------------------------------------
@@ -610,6 +640,9 @@ def test_dry_run_prints_the_plan_and_writes_nothing(tmp_path: Path) -> None:
     assert f"skills/<name>/ x {len(_shipped_skills())}" in result.stdout
     assert f"channel stable: (none) -> versions/{VERSION}" in result.stdout
     assert "DRY-RUN: no files were written" in result.stdout
+    # Copy-mode-only stages (the #1560 symlink pre-flight among them) never
+    # run for a host install, which has no consumer to inspect.
+    assert "symlinked managed destination" not in result.stdout + result.stderr
     assert list(root.iterdir()) == []
     assert list(scratch.iterdir()) == []
 

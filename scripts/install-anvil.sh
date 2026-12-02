@@ -265,8 +265,16 @@ find_symlink_below() {
 # Refuse (exit 1, error on stderr naming the symlink) when `$path` or an
 # ancestor of it below `$root` is a symlink. The per-call guard for every
 # write site under $TARGET.
+#
+# Copy mode only. The helpers that carry it (copy_tree, write_shim, ...) are
+# shared with --host (issue #1561), which has no $TARGET: it writes to its own
+# staging tree and the link root, and either may legitimately sit behind a
+# symlink (macOS routes $TMPDIR through the /var symlink). Under --host the
+# walk would run with an empty root -- inspecting every ancestor up to / --
+# and refuse the install for a symlink that is not a managed destination.
 assert_no_symlink_target() {
   local root="$1" path="$2" found
+  [[ "$HOST_MODE" == true ]] && return 0
   if found="$(find_symlink_below "$root" "$path")"; then
     error "symlinked destination refused: $found -> $(readlink "$found" 2>/dev/null || echo '?') (copy mode never replaces, deletes, or writes through a symlinked destination; issue #1560)"
   fi
@@ -669,60 +677,63 @@ ok "selected: ${SELECTED_SKILLS[*]}"
 # .claude, .claude/skills, .agents, ...). Removed-skill paths (Stage 7.6,
 # computed from the prior manifest) are not knowable yet and are guarded in
 # that stage instead.
-info "Stage 4.5: refuse symlinked managed destinations (copy mode)"
-SYMLINK_PREFLIGHT_FIXED=(
-  ".anvil"
-  ".anvil/anvil"
-  ".anvil/skills"
-  ".anvil/roles"
-  ".anvil/scripts"
-  ".anvil/.venv"
-  ".agents/skills/anvil"
-  ".claude/agents/anvil"
-  ".anvil/anvil/lib"
-  ".anvil/anvil/skills"
-  ".anvil/anvil/__init__.py"
-  ".anvil/anvil/skills/__init__.py"
-  ".anvil/anvil/templates/voice/vocab.words.txt"
-  ".anvil/themes/starter"
-  ".anvil/voice/STYLE_GUIDE.md"
-  ".anvil/voice/VOCABULARY.md"
-  ".anvil/voice/VALUES.local.md"
-  ".anvil/voice/VOCABULARY.words.txt"
-  ".anvil/CLAUDE.md"
-  ".anvil/pyproject.toml"
-  ".anvil/.gitignore"
-  ".anvil/install-metadata.json"
-  ".anvil/.install-local.json"
-  ".anvil/scripts/resync-installed.sh"
-)
-SYMLINK_PREFLIGHT_PATHS=()
-for rel in "${SYMLINK_PREFLIGHT_FIXED[@]}"; do
-  SYMLINK_PREFLIGHT_PATHS+=("$TARGET/$rel")
-done
-for skill in "${SELECTED_SKILLS[@]}"; do
-  SYMLINK_PREFLIGHT_PATHS+=(
-    "$TARGET/.anvil/skills/$skill"
-    "$TARGET/.anvil/skills/$skill/lib"
-    "$TARGET/.anvil/anvil/skills/$skill"
-    "$TARGET/.anvil/anvil/skills/$skill/lib"
-    "$TARGET/.anvil/anvil/skills/$skill/__init__.py"
-    "$TARGET/.claude/skills/anvil-$skill"
-    "$TARGET/.claude/skills/anvil-$skill/SKILL.md"
-    "$TARGET/.agents/skills/anvil-$skill"
-    "$TARGET/.agents/skills/anvil-$skill/SKILL.md"
+# Copy mode only: it inspects $TARGET, which --host does not have.
+if [[ "$HOST_MODE" != true ]]; then
+  info "Stage 4.5: refuse symlinked managed destinations (copy mode)"
+  SYMLINK_PREFLIGHT_FIXED=(
+    ".anvil"
+    ".anvil/anvil"
+    ".anvil/skills"
+    ".anvil/roles"
+    ".anvil/scripts"
+    ".anvil/.venv"
+    ".agents/skills/anvil"
+    ".claude/agents/anvil"
+    ".anvil/anvil/lib"
+    ".anvil/anvil/skills"
+    ".anvil/anvil/__init__.py"
+    ".anvil/anvil/skills/__init__.py"
+    ".anvil/anvil/templates/voice/vocab.words.txt"
+    ".anvil/themes/starter"
+    ".anvil/voice/STYLE_GUIDE.md"
+    ".anvil/voice/VOCABULARY.md"
+    ".anvil/voice/VALUES.local.md"
+    ".anvil/voice/VOCABULARY.words.txt"
+    ".anvil/CLAUDE.md"
+    ".anvil/pyproject.toml"
+    ".anvil/.gitignore"
+    ".anvil/install-metadata.json"
+    ".anvil/.install-local.json"
+    ".anvil/scripts/resync-installed.sh"
   )
-done
-# Agent shims are copied and pruned per file under .claude/agents/ (Stage
-# 7.5 / 7.6); guard every anvil-* entry already on disk there. `-e` alone
-# misses a dangling link, hence the `-L` disjunct.
-if [[ -d "$TARGET/.claude/agents" ]]; then
-  for entry in "$TARGET"/.claude/agents/anvil-*; do
-    if [[ -e "$entry" || -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
+  SYMLINK_PREFLIGHT_PATHS=()
+  for rel in "${SYMLINK_PREFLIGHT_FIXED[@]}"; do
+    SYMLINK_PREFLIGHT_PATHS+=("$TARGET/$rel")
   done
+  for skill in "${SELECTED_SKILLS[@]}"; do
+    SYMLINK_PREFLIGHT_PATHS+=(
+      "$TARGET/.anvil/skills/$skill"
+      "$TARGET/.anvil/skills/$skill/lib"
+      "$TARGET/.anvil/anvil/skills/$skill"
+      "$TARGET/.anvil/anvil/skills/$skill/lib"
+      "$TARGET/.anvil/anvil/skills/$skill/__init__.py"
+      "$TARGET/.claude/skills/anvil-$skill"
+      "$TARGET/.claude/skills/anvil-$skill/SKILL.md"
+      "$TARGET/.agents/skills/anvil-$skill"
+      "$TARGET/.agents/skills/anvil-$skill/SKILL.md"
+    )
+  done
+  # Agent shims are copied and pruned per file under .claude/agents/ (Stage
+  # 7.5 / 7.6); guard every anvil-* entry already on disk there. `-e` alone
+  # misses a dangling link, hence the `-L` disjunct.
+  if [[ -d "$TARGET/.claude/agents" ]]; then
+    for entry in "$TARGET"/.claude/agents/anvil-*; do
+      if [[ -e "$entry" || -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
+    done
+  fi
+  refuse_symlinked_destinations "${SYMLINK_PREFLIGHT_PATHS[@]}"
+  ok "no symlinked managed destinations under $TARGET"
 fi
-refuse_symlinked_destinations "${SYMLINK_PREFLIGHT_PATHS[@]}"
-ok "no symlinked managed destinations under $TARGET"
 
 # ----- Confirmation prompt --------------------------------------------------
 if [[ "$HOST_MODE" != true && "$NON_INTERACTIVE" != true && "$DRY_RUN" != true ]]; then
