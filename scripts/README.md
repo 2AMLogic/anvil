@@ -7,7 +7,7 @@ Operational scripts for anvil maintenance and installation.
 | Script | Status | Purpose |
 |---|---|---|
 | `version.sh` | working | Show / check / set the anvil version across all version-bearing files |
-| `install-anvil.sh` | working | Install anvil into a consumer repo (`./install-anvil.sh /path/to/repo`, or the root `install.sh` shim) |
+| `install-anvil.sh` | working | Install anvil into a consumer repo (`./install-anvil.sh /path/to/repo`, or the root `install.sh` shim); linked mode via `--host` / `--link` / `--copy` |
 | `check-changelog-entry.sh` | working | Deterministic pre-flight: does a `feat`/`fix`/`security` PR carry a `CHANGELOG.md` entry, or a stated exemption? (`<pr-number>` live, or `--title/--body-file/--files-file` offline; exit 0/1/2 — issue #1037, contract in `CLAUDE.md` § "Changelog discipline") |
 | `resync-installed.sh` | working | Ships into a consumer at `.anvil/scripts/resync-installed.sh`; refreshes an existing install from its recorded source, non-destructively (issue #894) |
 | `check-surface-version-bump.sh` | working | Deterministic pre-flight: does an installed-surface change carry a `VERSION` bump or a `<!-- loom:no-surface-change -->` marker? (`--base`/`--head`/`--list-paths`; exit 0/1/2 — issue #1152, contract in `CLAUDE.md` § "Installed-surface VERSION discipline") |
@@ -30,6 +30,11 @@ that coexists with Loom in the same consumer repo.
 | `--check-deps` | Check renderer dependencies (marp/pdftoppm/mmdc/pdfjam) and exit. |
 | `--no-sync` | Skip the post-install `uv sync --project .anvil` step. |
 | `--fix-tracked` | Untrack (`git rm -r --cached`, index-only) already-tracked files the installer now ignores. |
+| `--host` | Linked-install **host** mode: install the payload once per machine under `<root>/anvil/versions/<version>/` and manage the channels a linked consumer resolves through. Takes no `<target-repo>`. See [Linked install mode](#linked-install-mode). |
+| `--link[=<channel>]` | Linked-install **consumer** mode: commit a fixed set of directory symlinks into `<target-repo>` that resolve Anvil through `<root>/anvil/<channel>/`. Default channel `stable`. See [Linked install mode](#linked-install-mode). |
+| `--copy` | Switch a linked consumer back to a copied install (removes the linked payload symlinks, then installs a pure copy tree). |
+| `--root <dir>` | Link root for `--host` and `--link` (default `/opt/2amlogic`). Absolute path. |
+| `--channel <name>` / `--activate <ver>` / `--list` / `--prune` | `--host` sub-flags: activate the installed version on a channel; repoint a channel at an installed version; list versions and channels; remove unreferenced version trees. |
 | `-y`, `--yes` | Non-interactive (skip confirmation prompts). |
 | `-h`, `--help` | Show help and exit. |
 
@@ -134,6 +139,107 @@ install target and the override target -- there is no separate "shipped vs. over
 Slash commands surface as `/anvil-<name>:<command>` (e.g. `/anvil-memo:memo-draft`); the
 `anvil-` directory-name prefix matches the frontmatter `name:` field that `write_shim`
 emits, and the depth-1 placement satisfies Claude Code's discovery contract.
+
+### Linked install mode
+
+Copy mode (the default, everything above) copies the payload into every consumer. Linked
+mode (issues #1561 and #1562, the `L1`–`L8` requirements of `2AMLogic/repo`'s
+`INSTALLER-CONTRACT.md`) installs it **once per machine** and lets consumers resolve it
+through a channel, so an upgrade or a rollback is one pointer move on the machine and
+nothing in any repo. Copy mode stays the default: it is the only mode that works with no
+host install.
+
+| Command | What it does |
+|---|---|
+| `install.sh --host [--root <dir>] [--channel <name>]` | Build the payload into `<root>/anvil/versions/<version>/` (immutable once published) and, with `--channel`, point `<root>/anvil/<channel>` at it. |
+| `install.sh --host --activate <version> --channel <name>` | Repoint a channel at an already-installed version, atomically. The same command rolls back. |
+| `install.sh --host --list` / `--host --prune` | List each version with its channels / remove the trees no channel points at. |
+| `install.sh --link[=<channel>] [--root <dir>] <consumer>` | Commit the linked layout into a consumer. Default channel `stable`, default root `/opt/2amlogic` (the same default as `--host`). |
+| `install.sh --copy <consumer>` | Switch a linked consumer back to a copied install. |
+
+The **link root** is the same absolute directory on every machine that will open a linked
+consumer (default `/opt/2amlogic`). `--host` never runs `sudo`: it prints the one-time
+`mkdir`/`chown` command when the root is missing or unwritable. On a hosted CI runner with
+no link root the committed links dangle, which is harmless unless a job walks them.
+
+#### The linked layout (`layout_version = 3`)
+
+`--link` writes **directory symlinks only** — never a per-file symlink, never a copy of the
+payload — with absolute targets through the channel. The set of links *is* the layout:
+adding, renaming or removing a shipped file never changes it; a release that needs a new
+link bumps `layout_version`. As of layout 3 a consumer carries **31 links**: 7 fixed plus
+one per shipped skill (24). The link set is derived from the channel, so a consumer links
+exactly what the channel ships.
+
+| Link in the consumer | Resolves through |
+|---|---|
+| `.anvil/anvil`, `.anvil/skills`, `.anvil/roles`, `.anvil/scripts`, `.anvil/.venv` | `<root>/anvil/<channel>/<same name>` |
+| `.agents/skills/anvil` | `<root>/anvil/<channel>/codex-skills` |
+| `.claude/skills/anvil-<skill>` (one per shipped skill) | `<root>/anvil/<channel>/claude-skills/anvil-<skill>` |
+| `.claude/agents/anvil` | `<root>/anvil/<channel>/agents` |
+
+Why this shape: Claude Code finds a skill only directly under `.claude/skills/`, so every
+shipped skill gets its own linked directory there (the depth-1 discovery copy mode relies
+on); Codex finds skills one level below a linked parent, so `.agents/skills/anvil` is one
+link. The 72 subagent registrations are one linked directory because Claude Code 2.1.334's
+agent loader (`loadMarkdownFilesFromDir` in the shipped binary) collects `*.md` recursively
+and follows a symlinked directory — read from the binary's code, not yet confirmed in a
+live session (tracked in #1570). Git records each link as mode `120000`; commit them.
+
+#### What stays in the consumer (`L8`)
+
+These files are consumer-owned and are written at link time. **None states the Anvil
+version**, so a channel move leaves every one of them byte-identical:
+
+- `.anvil/pyproject.toml` — version-free (`version = "0.0.0"`, `dependencies = []`,
+  `[tool.uv] package = false`). `uv run --project .anvil ...` finds the channel's
+  ready-made `.venv` through the `.anvil/.venv` link, so all documented invocations work
+  unchanged and **write nothing under the link root**, even against a read-only tree. The
+  one file `uv` does write, `uv.lock`, lands in the consumer's own `.anvil/` and is ignored
+  there.
+- `.anvil/.gitignore` — copy mode's template plus `uv.lock`. A `.venv/` directory pattern
+  does not match the `.venv` *symlink*, so the link stays committable.
+- `.anvil/install-metadata.json` — `mode: "linked"`, `link_root`, `channel`,
+  `layout_version` (read from the channel) and `min_version` (the channel's `VERSION`). It
+  records **no `anvil_version`, `version` or `commit`**: the version in force is whatever
+  the channel points at. No `.anvil/.install-local.json` sidecar is written.
+- `.anvil/themes/`, `.anvil/voice/`, the root `.gitignore` additions and the Anvil block
+  in `CLAUDE.md` / `AGENTS.md` — same content and semantics as in copy mode, never
+  overwritten on link or re-link.
+
+#### Mode switching (`L7`)
+
+- **copy → linked:** `--link` replaces the copied payload directories with links and
+  removes the copy-only artifacts (`.anvil/.install-local.json`, `.anvil/CLAUDE.md`,
+  `.anvil/uv.lock`, the flat `.agents/skills/anvil-*` directories and the flat
+  `.claude/agents/anvil-*.md` files), leaving no mix of copied and linked payload.
+- **linked → linked:** `--link` is idempotent and re-links to the requested channel and
+  root without erroring on its own existing links.
+- **linked → copy:** copy mode (with or without `--force`) refuses a linked consumer — the
+  issue #1560 rule; `--force` is about consumer-edited *files*, not the layout — and names
+  `--copy`. `--copy` removes the linked payload symlinks, the linked manifest and the linked
+  `pyproject.toml` (`rm -f` on the link, never through it; the link root is never touched)
+  and installs a pure copy tree. Consumer-owned files are left as they are.
+
+#### Refusals
+
+`--link` checks everything before the first write, so a refusal leaves the consumer
+byte-identical. It refuses, naming every offender, when:
+
+- the channel is not installed under the root, or lacks a readable `VERSION` /
+  `layout_version` or any directory the layout links (a `--no-sync` tree has no `.venv`);
+  the message names the `install.sh --host --channel <name>` command that provides it;
+- a copied skill body was modified after install (recorded as-installed hash differs; a
+  legacy install with no recorded hash must be byte-identical to the channel's copy) or a
+  documented lib override asset (`LIB_OVERRIDE_TARGETS`) differs from the channel's — a
+  linked directory has no place for a fork of a shipped file; the answer is the theme tier
+  (`.anvil/themes/`), not an edited payload file;
+- a directory the layout replaces holds a file Anvil did not ship (consumer-authored files
+  under `.anvil/roles/`, extra files inside a registration shim directory, a foreign
+  `.anvil/skills/<name>/`).
+
+`--dry-run` (C4) runs the same checks, prints every link, removal and write it would make,
+and exits `0` having written nothing — for `--link` and for `--copy`.
 
 ### v0 distribution model
 
