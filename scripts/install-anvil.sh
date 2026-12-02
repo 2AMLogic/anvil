@@ -210,6 +210,97 @@ is_git_worktree() {
     && git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1
 }
 
+# ----- Symlinked-destination refusal (issue #1560, #1559 AC3) ----------------
+# Copy mode never replaces, deletes, or writes through a symlinked managed
+# destination. A consumer that had linked `.anvil/skills`, `.anvil/roles`, a
+# `.claude/skills/anvil-<skill>/` shim, or any other payload path to a shared
+# tree (the linked-mode layout #1559 specifies) and then ran this installer
+# used to get the link silently swapped for a copy -- or, worse, the shared
+# tree written into or deleted through the link. Two layers, both backed by
+# the helpers below:
+#
+#   * Stage 4.5 preflights every managed destination BEFORE the confirmation
+#     prompt and before the first mutating stage, so a refusal leaves the
+#     consumer tree byte-identical instead of half-installed (the late-stage
+#     destinations -- .anvil/scripts at 8.7, the manifest at 9, .venv at
+#     10.5 -- are covered by the same pass as the early ones).
+#   * Every low-level copy / replace / prune helper and every registration
+#     write site (skill shims, agent shims, the resync script) re-asserts on
+#     its own destination, so a symlink the preflight could not foresee (a
+#     removed skill's shim dir, computed from the prior manifest at Stage 7.6)
+#     is still refused at the point of action. The fixed single-file writers
+#     under .anvil/ (write_guide, write_manifest, write_install_local_sidecar,
+#     write_consumer_pyproject, write_anvil_gitignore) carry no per-call
+#     guard: the preflight enumerates their destinations, and write_guide is
+#     sourced in isolation, by name, by the guide-strips-foreign-blocks test
+#     suite -- a cross-helper call there would break it.
+#
+# Scope of a check: `$path` itself and every ancestor STRICTLY between `$path`
+# and `$root`. `$root` and everything above it are never inspected -- $TARGET's
+# own path may legitimately contain symlinks (macOS `/tmp -> /private/tmp`,
+# `/var -> /private/var`, a symlinked repo parent), so a `realpath`-style
+# canonicalisation would refuse honest installs. Only `-L` is consulted, never
+# `-e`/`-d`: a dangling symlink is still a symlink, and `-d` follows links
+# (which is how Stage 3 mistakes one for an upgrade). Interior symlinks INSIDE
+# a managed tree are out of scope -- the shipped memo skill carries a test-
+# fixture symlink that a normal install copies through.
+#
+# Print the first symlink found walking `$2` up to `$1` (exclusive) and return
+# 0; print nothing and return 1 when neither `$2` nor any ancestor strictly
+# below `$1` is a symlink. Pure string path arithmetic (no canonicalisation,
+# no forks), so the path printed is exactly the one the caller built under
+# $TARGET and the error can name it verbatim.
+find_symlink_below() {
+  local root="$1" p="$2"
+  root="${root%/}"
+  p="${p%/}"
+  while [[ -n "$p" && "$p" != "/" && "$p" != "$root" ]]; do
+    if [[ -L "$p" ]]; then printf '%s' "$p"; return 0; fi
+    p="${p%/*}"
+    [[ -n "$p" ]] || p="/"
+  done
+  return 1
+}
+
+# Refuse (exit 1, error on stderr naming the symlink) when `$path` or an
+# ancestor of it below `$root` is a symlink. The per-call guard for every
+# write site under $TARGET.
+assert_no_symlink_target() {
+  local root="$1" path="$2" found
+  if found="$(find_symlink_below "$root" "$path")"; then
+    error "symlinked destination refused: $found -> $(readlink "$found" 2>/dev/null || echo '?') (copy mode never replaces, deletes, or writes through a symlinked destination; issue #1560)"
+  fi
+}
+
+# Refuse (exit 1, error on stderr) when any of the given managed
+# destinations, or an ancestor of one below $TARGET, is a symlink. Every
+# offender is reported -- deduplicated, in argument order -- so a linked-mode
+# consumer sees the whole layout at once instead of one link per re-run.
+refuse_symlinked_destinations() {
+  local p found b seen
+  local -a bad=()
+  for p in "$@"; do
+    if found="$(find_symlink_below "$TARGET" "$p")"; then
+      seen=false
+      for b in ${bad[@]+"${bad[@]}"}; do
+        if [[ "$b" == "$found" ]]; then seen=true; break; fi
+      done
+      $seen || bad+=("$found")
+    fi
+  done
+  if (( ${#bad[@]} > 0 )); then
+    echo "${RED}error: refusing to install: symlinked managed destination(s) under $TARGET${NC}" >&2
+    for b in "${bad[@]}"; do
+      echo "         $b -> $(readlink "$b" 2>/dev/null || echo '?')" >&2
+    done
+    echo "         Copy mode never replaces, deletes, or writes through a symlinked destination" >&2
+    echo "         (issue #1560). A symlink at one of these paths usually means the tree was set" >&2
+    echo "         up as a linked install, which copy mode cannot manage. Remove the symlink(s)" >&2
+    echo "         before re-running the installer." >&2
+    exit 1
+  fi
+}
+
 usage() {
   # The Usage / Options / Examples block lives in the header comment. The
   # range covers through the "Layout produced" header line so --help shows
@@ -562,6 +653,77 @@ done
 
 ok "selected: ${SELECTED_SKILLS[*]}"
 
+# ----- Stage 4.5: refuse symlinked managed destinations (issue #1560) -------
+# Copy mode owns every path below by writing it; none may be a symlink, nor
+# may any ancestor strictly below $TARGET. Checked here -- before the
+# confirmation prompt and before the first mutating stage -- so a refusal
+# leaves the consumer tree byte-identical instead of half-installed: the
+# late-stage destinations (.anvil/scripts at 8.7, the manifest at 9, .venv at
+# 10.5) are covered by the same pass as the early ones. Runs under --dry-run
+# too, so the preview never claims a clean copy install over a linked tree.
+#
+# The destination set is the linked-mode layout of the linked-install epic
+# (#1559: the first eight entries -- its seven directory links plus .anvil/
+# itself) and every leaf this installer writes. Ancestors are walked by
+# find_symlink_below, so listing a leaf also covers its parent chain (.anvil,
+# .claude, .claude/skills, .agents, ...). Removed-skill paths (Stage 7.6,
+# computed from the prior manifest) are not knowable yet and are guarded in
+# that stage instead.
+info "Stage 4.5: refuse symlinked managed destinations (copy mode)"
+SYMLINK_PREFLIGHT_FIXED=(
+  ".anvil"
+  ".anvil/anvil"
+  ".anvil/skills"
+  ".anvil/roles"
+  ".anvil/scripts"
+  ".anvil/.venv"
+  ".agents/skills/anvil"
+  ".claude/agents/anvil"
+  ".anvil/anvil/lib"
+  ".anvil/anvil/skills"
+  ".anvil/anvil/__init__.py"
+  ".anvil/anvil/skills/__init__.py"
+  ".anvil/anvil/templates/voice/vocab.words.txt"
+  ".anvil/themes/starter"
+  ".anvil/voice/STYLE_GUIDE.md"
+  ".anvil/voice/VOCABULARY.md"
+  ".anvil/voice/VALUES.local.md"
+  ".anvil/voice/VOCABULARY.words.txt"
+  ".anvil/CLAUDE.md"
+  ".anvil/pyproject.toml"
+  ".anvil/.gitignore"
+  ".anvil/install-metadata.json"
+  ".anvil/.install-local.json"
+  ".anvil/scripts/resync-installed.sh"
+)
+SYMLINK_PREFLIGHT_PATHS=()
+for rel in "${SYMLINK_PREFLIGHT_FIXED[@]}"; do
+  SYMLINK_PREFLIGHT_PATHS+=("$TARGET/$rel")
+done
+for skill in "${SELECTED_SKILLS[@]}"; do
+  SYMLINK_PREFLIGHT_PATHS+=(
+    "$TARGET/.anvil/skills/$skill"
+    "$TARGET/.anvil/skills/$skill/lib"
+    "$TARGET/.anvil/anvil/skills/$skill"
+    "$TARGET/.anvil/anvil/skills/$skill/lib"
+    "$TARGET/.anvil/anvil/skills/$skill/__init__.py"
+    "$TARGET/.claude/skills/anvil-$skill"
+    "$TARGET/.claude/skills/anvil-$skill/SKILL.md"
+    "$TARGET/.agents/skills/anvil-$skill"
+    "$TARGET/.agents/skills/anvil-$skill/SKILL.md"
+  )
+done
+# Agent shims are copied and pruned per file under .claude/agents/ (Stage
+# 7.5 / 7.6); guard every anvil-* entry already on disk there. `-e` alone
+# misses a dangling link, hence the `-L` disjunct.
+if [[ -d "$TARGET/.claude/agents" ]]; then
+  for entry in "$TARGET"/.claude/agents/anvil-*; do
+    if [[ -e "$entry" || -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
+  done
+fi
+refuse_symlinked_destinations "${SYMLINK_PREFLIGHT_PATHS[@]}"
+ok "no symlinked managed destinations under $TARGET"
+
 # ----- Confirmation prompt --------------------------------------------------
 if [[ "$HOST_MODE" != true && "$NON_INTERACTIVE" != true && "$DRY_RUN" != true ]]; then
   echo ""
@@ -838,6 +1000,7 @@ strip_pycache_artifacts() {
 # re-parse), so paths containing shell metacharacters like ' are safe.
 copy_tree() {
   local src="$1" dst="$2"
+  assert_no_symlink_target "$TARGET" "$dst"
   mkdir -p "$dst" && cp -R "$src/." "$dst/"
   strip_pycache_artifacts "$dst"
 }
@@ -846,6 +1009,7 @@ copy_tree() {
 # install/recopy where we want a clean slate on the destination.
 replace_tree() {
   local src="$1" dst="$2"
+  assert_no_symlink_target "$TARGET" "$dst"
   rm -rf "$dst" && mkdir -p "$dst" && cp -R "$src/." "$dst/"
   strip_pycache_artifacts "$dst"
 }
@@ -857,6 +1021,7 @@ replace_tree() {
 # mirror (anvil/__init__.py, anvil/skills/__init__.py, etc.).
 copy_file_with_parents() {
   local src="$1" dst="$2"
+  assert_no_symlink_target "$TARGET" "$dst"
   mkdir -p "$(dirname "$dst")"
   cp "$src" "$dst"
   chmod 0644 "$dst"
@@ -924,6 +1089,7 @@ append_to_gitignore_idempotent() {
 # the snapshots over the freshly-copied source assets.
 copy_lib_preserving_overrides() {
   local src="$1" dst="$2" t stash
+  assert_no_symlink_target "$TARGET" "$dst"
   stash="$(mktemp -d)"
   # Snapshot any existing dst override files (some may not exist yet).
   for t in "${LIB_OVERRIDE_TARGETS[@]}"; do
@@ -956,6 +1122,7 @@ copy_lib_preserving_overrides() {
 # metacharacters are safe (no child-shell re-parse).
 write_shim() {
   local skill="$1" shim_dir="$2" shim_file="$3"
+  assert_no_symlink_target "$TARGET" "$shim_file"
   mkdir -p "$shim_dir"
   cat > "$shim_file" <<SHIMEOF
 ---
@@ -1061,6 +1228,7 @@ write_codex_shim() {
   if [[ -z "$desc" ]]; then
     desc="Anvil skill registration for '$skill' (canonical body at .anvil/skills/$skill/SKILL.md)"
   fi
+  assert_no_symlink_target "$TARGET" "$shim_file"
   mkdir -p "$shim_dir"
   cat > "$shim_file" <<SHIMEOF
 ---
@@ -2301,6 +2469,7 @@ fi
 # print the planned actions and skip both side effects.
 copy_skill_body_excluding_lib() {
   local src="$1" dst="$2"
+  assert_no_symlink_target "$TARGET" "$dst"
   rm -rf "$dst" && mkdir -p "$dst" && cp -R "$src/." "$dst/" && rm -rf "$dst/lib"
   strip_pycache_artifacts "$dst"
 }
@@ -2616,7 +2785,12 @@ if [[ -d "$SRC_AGENTS" ]]; then
       # agents the consumer has added under .claude/agents/ (e.g., loom-*
       # agents from a sibling Loom install), or anvil agents for skills the
       # consumer selected in a previous (wider) install (see out-of-scope note
-      # above).
+      # above). Refuse before creating anything if the directory or any shim
+      # slot is a symlink (issue #1560): `cp` writes through a linked file.
+      assert_no_symlink_target "$TARGET" "$DST_AGENTS"
+      for agent_file in "${AGENTS_TO_INSTALL[@]}"; do
+        assert_no_symlink_target "$TARGET" "$DST_AGENTS/${agent_file##*/}"
+      done
       mkdir -p "$DST_AGENTS"
       for agent_file in "${AGENTS_TO_INSTALL[@]}"; do
         cp "$agent_file" "$DST_AGENTS/"
@@ -2654,6 +2828,11 @@ if [[ -d "$DST_AGENTS" && ${#SELECTED_SKILLS[@]} -lt ${#ALL_SKILLS[@]} ]]; then
     if [[ "$DRY_RUN" == true ]]; then
       echo "  [dry-run] would remove ${#STALE_AGENTS[@]} stale agent file(s) for unselected skills"
     else
+      # A symlinked shim slot is a linked layout, not a stale copy: refuse
+      # before removing anything (issue #1560).
+      for stale in "${STALE_AGENTS[@]}"; do
+        assert_no_symlink_target "$TARGET" "$stale"
+      done
       for stale in "${STALE_AGENTS[@]}"; do
         rm -f "$stale"
       done
@@ -2731,6 +2910,16 @@ if [[ -f "$MANIFEST" ]]; then
         echo "  [dry-run]   remove .anvil/skills/$removed/, .anvil/anvil/skills/$removed/, .claude/skills/anvil-$removed/, .agents/skills/anvil-$removed/, .claude/agents/anvil-$removed-*.md"
       done
     else
+      # Refuse before removing anything if any family path is a symlink
+      # (issue #1560): a linked destination must never be deleted through.
+      # These names come from the PRIOR manifest, so the Stage 4.5 preflight
+      # cannot have seen them -- this is the defensive layer that backs it up.
+      for removed in "${REMOVED_SKILLS[@]}"; do
+        assert_no_symlink_target "$TARGET" "$TARGET/.anvil/skills/$removed"
+        assert_no_symlink_target "$TARGET" "$TARGET/.anvil/anvil/skills/$removed"
+        assert_no_symlink_target "$TARGET" "$TARGET/.claude/skills/anvil-$removed"
+        assert_no_symlink_target "$TARGET" "$TARGET/.agents/skills/anvil-$removed"
+      done
       for removed in "${REMOVED_SKILLS[@]}"; do
         # Four directory families — blow away each if present. Each is
         # installer-owned (every byte originated from a past anvil source
@@ -2752,9 +2941,12 @@ if [[ -f "$MANIFEST" ]]; then
       # `ip-uspto-drafter` resolves to the removed `ip-uspto` and is pruned.
       # (`agent_skill_for` alone can't be reused verbatim here: it matches only
       # against ALL_SKILLS, and a removed-upstream skill is by definition absent
-      # from ALL_SKILLS.)
+      # from ALL_SKILLS.) Resolved first into a list, THEN symlink-checked as a
+      # whole, THEN removed (issue #1560), so a refusal never leaves the leg
+      # half-done.
       if [[ -d "$DST_AGENTS" ]]; then
         RESOLVE_NAMES=("${ALL_SKILLS[@]}" "${REMOVED_SKILLS[@]}")
+        REMOVED_AGENT_FILES=()
         for existing_file in "$DST_AGENTS"/anvil-*.md; do
           [[ -e "$existing_file" ]] || continue
           ebase="$(basename "$existing_file")"
@@ -2765,12 +2957,18 @@ if [[ -f "$MANIFEST" ]]; then
               if [[ ${#cand} -gt ${#owner} ]]; then owner="$cand"; fi
             fi
           done
-          # Delete only when the resolved owner is one of the removed skills.
+          # Remove only when the resolved owner is one of the removed skills.
           if [[ -n "$owner" ]]; then
             for removed in "${REMOVED_SKILLS[@]}"; do
-              if [[ "$owner" == "$removed" ]]; then rm -f "$existing_file"; break; fi
+              if [[ "$owner" == "$removed" ]]; then REMOVED_AGENT_FILES+=("$existing_file"); break; fi
             done
           fi
+        done
+        for existing_file in ${REMOVED_AGENT_FILES[@]+"${REMOVED_AGENT_FILES[@]}"}; do
+          assert_no_symlink_target "$TARGET" "$existing_file"
+        done
+        for existing_file in ${REMOVED_AGENT_FILES[@]+"${REMOVED_AGENT_FILES[@]}"}; do
+          rm -f "$existing_file"
         done
       fi
       note "pruned ${#REMOVED_SKILLS[@]} skill(s) removed from the registry since the last install: ${REMOVED_SKILLS[*]} (all five path families removed)"
@@ -3302,6 +3500,7 @@ RESYNC_SCRIPT_DST="$TARGET/.anvil/scripts/resync-installed.sh"
 
 install_resync_script() {
   local src="$1" dst="$2"
+  assert_no_symlink_target "$TARGET" "$dst"
   mkdir -p "$(dirname "$dst")"
   cp "$src" "$dst"
   chmod 0755 "$dst"
