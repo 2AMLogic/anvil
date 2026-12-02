@@ -41,7 +41,9 @@ Each skill ships a complete lifecycle (`draft → review → revise → audit �
 
 ## Installation
 
-Anvil installs into a target repository (the consumer repo) where you do the authoring work. The installer copies the framework + selected skills, writes thin Claude Code and Codex CLI skill registrations, generates a consumer-side `pyproject.toml`, and appends an Anvil section to the target's `CLAUDE.md` and `AGENTS.md`.
+Anvil installs into a target repository (the consumer repo) where you do the authoring work. By default, the installer copies the framework + selected skills, writes thin Claude Code and Codex CLI skill registrations, generates a consumer-side `pyproject.toml`, and appends an Anvil section to the target's `CLAUDE.md` and `AGENTS.md`.
+
+To share one installation across repositories on a machine, publish a version with `./install.sh --host --channel stable`, then run `./install.sh --link <consumer-repo>` for each repository. See [Linked install mode](scripts/README.md#linked-install-mode) for setup and how to switch back to a copy.
 
 ```bash
 # Install everything into the current directory
@@ -68,7 +70,7 @@ The research-paper skill was renamed from `anvil:pub` to `anvil:paper`. On your 
 
 ### Installing into an existing monorepo
 
-The installer is designed to coexist with whatever already lives at the consumer root. Its full write footprint is:
+The installer is designed to coexist with whatever already lives at the consumer root. A default copy install writes the following files and directories.
 
 - `.anvil/` — the framework + skills, self-contained, with its own `pyproject.toml`. `uv sync --project .anvil` resolves against that file only, so the anvil venv stays independent of the monorepo's own uv project (root `pyproject.toml` / `uv.lock` are never read or written). It also ships a self-contained `.anvil/.gitignore` (patterns `__pycache__/`, `*.py[cod]`, `.venv/`, `*.egg-info/`) so the Python bytecode caches, the uv venv, and the setuptools egg-info metadata `uv sync`'s editable install materializes never dirty `git status`; that file is written once (skip-if-exists) and your root `.gitignore` is never touched. Re-installing an older install does not rewrite it — a pattern added to the template after you installed is *appended* if missing, leaving your own additions verbatim and never duplicating a pattern you already added yourself.
 - `.claude/skills/anvil-<skill>/` and `.claude/agents/anvil-*.md` — per-skill directories and per-file copies, namespaced so pre-existing skills and agents (e.g. `loom-*` entries from a sibling [Loom](https://github.com/rjwalters/loom) install) are untouched.
