@@ -184,6 +184,16 @@ def _clear_channels(root: Path) -> None:
             link.unlink()
 
 
+def _version_rows(listed: subprocess.CompletedProcess[str]) -> dict[str, str]:
+    """``--list`` output as ``version -> its whole row``."""
+
+    return {
+        line.split()[0]: line
+        for line in listed.stdout.splitlines()
+        if line.strip() and line.strip()[0].isdigit()
+    }
+
+
 # ---------------------------------------------------------------------------
 # Shared installs
 # ---------------------------------------------------------------------------
@@ -837,6 +847,96 @@ def test_prune_refuses_when_no_channel_points_at_any_version(two_version_root: P
         assert "refusing to prune" in result.stderr
         assert second.is_dir()
         assert (_tree(root) / "VERSION").is_file()
+
+
+# ---------------------------------------------------------------------------
+# L2 -- a channel is whatever resolves to the tree, however it is spelled
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("target", "via_symlink"),
+    [
+        pytest.param("versions/./{v}", False, id="dot"),
+        pytest.param("versions/{v}/", False, id="trailing-slash"),
+        pytest.param("versions/../versions/{v}", False, id="dotdot"),
+        pytest.param("{root}/anvil/versions/{v}", False, id="absolute"),
+        pytest.param("{root}/anvil/versions/{v}", True, id="symlinked-root"),
+    ],
+)
+def test_a_channel_counts_however_its_target_is_spelled(
+    two_version_root: Path, tmp_path: Path, target: str, via_symlink: bool
+) -> None:
+    """#1566: --prune deletes every tree no channel resolves to, so the
+    reference scan may not rely on the one spelling ``host_activate`` writes.
+
+    A hand-made channel may spell the same directory with a ``.`` or ``..``
+    segment, a trailing slash, an absolute path, or the physical path of a
+    link root that ``--root`` reaches through a symlink.
+    """
+
+    root = two_version_root
+    _clear_channels(root)
+    second = _ensure_second_tree(root)
+    tool_dir = root / "anvil"
+    (tool_dir / "stable").symlink_to(f"versions/{VERSION}")
+    (tool_dir / "keep").symlink_to(target.format(root=root, v=SECOND_VERSION))
+    assert (tool_dir / "keep").is_dir()
+    before = _channels(root)
+    cli_root = tmp_path / "link-root"
+    if via_symlink:
+        cli_root.symlink_to(root, target_is_directory=True)
+    else:
+        cli_root = root
+
+    listed = _host(f"--root={cli_root}", "--list")
+    assert_ok(listed)
+    rows = _version_rows(listed)
+    assert "keep" in rows[SECOND_VERSION]
+    assert "stable" in rows[VERSION]
+    assert "not installed" not in listed.stdout + listed.stderr
+
+    result = _host(f"--root={cli_root}", "--prune")
+    assert_ok(result)
+    assert f"keeping v{SECOND_VERSION} (keep)" in result.stdout
+    assert f"keeping v{VERSION} (stable)" in result.stdout
+    assert "nothing to prune" in result.stdout
+    assert second.is_dir()
+    assert (_tree(root) / "VERSION").is_file()
+    assert _channels(root) == before
+
+
+def test_channels_resolving_to_no_installed_version_neither_protect_nor_block_prune(
+    two_version_root: Path, tmp_path: Path
+) -> None:
+    # The other direction of #1566: a channel whose target is gone, and one
+    # that resolves to a directory that is no version tree, keep nothing from
+    # --prune and do not stop it.
+    root = two_version_root
+    _clear_channels(root)
+    second = _ensure_second_tree(root)
+    tool_dir = root / "anvil"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tool_dir / "stable").symlink_to(f"versions/{VERSION}")
+    (tool_dir / "dangling").symlink_to(tmp_path / "nowhere")
+    (tool_dir / "outside").symlink_to(elsewhere)
+    before = _channels(root)
+
+    listed = _host(f"--root={root}", "--list")
+    assert_ok(listed)
+    assert "channel dangling points at a version that is not installed" in listed.stdout
+    rows = _version_rows(listed)
+    assert set(rows) == {SECOND_VERSION, VERSION}
+    assert all("dangling" not in row and "outside" not in row for row in rows.values())
+
+    result = _host(f"--root={root}", "--prune")
+    assert_ok(result)
+    assert f"removed {second}" in result.stdout
+    assert not second.exists()
+    assert (_tree(root) / "VERSION").is_file()
+    assert elsewhere.is_dir()
+    assert _channels(root) == before
 
 
 # ---------------------------------------------------------------------------
