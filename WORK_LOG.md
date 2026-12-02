@@ -14,6 +14,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-02
+
+- **PR #1567**: fix: match host channels by resolved tree so --prune keeps every spelling
+- **PR #1565**: feat: add install.sh --host with immutable version trees and atomic channels
+- **PR #1564**: fix: refuse symlinked managed destinations in the copy-mode installer
+- **Issue #1568** (closed): install.sh --host --list: a channel resolving outside versions/ is now entirely silent
+- **Issue #1566** (closed): install.sh --host --prune can delete a version tree a channel points at (non-canonical symlink spelling)
+- **Issue #1561** (closed): Linked install mode (2/4): host version-tree install and atomic channels (install.sh --host, L1/L2)
+- **Issue #1560** (closed): Linked install mode (1/4): refuse symlinked destinations in copy-mode installer
+
 ### 2026-11-29
 
 - **Issue #1557** (closed): Guide docs tick emits a non-machine-rendered 'WORK_PLAN check:' receipt, costing the docs-only fast path (#15220)
