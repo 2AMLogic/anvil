@@ -19,18 +19,36 @@ These tests exercise a REAL install (subprocess against
 script that install wrote at ``.anvil/scripts/resync-installed.sh`` (its
 resolved Anvil source is this checkout, since that's what performed the
 real install). Distinct filename per the #58 packaging convention.
+
+Linked mode (issue #1563, ``L7``): a LINKED consumer holds no copy to
+refresh -- ``install.sh --link`` points it at a channel under a link root --
+so the resync script only checks that the channel still satisfies the repo
+and writes nothing. Those cases build the two things the script reads in
+that mode (the ``L5`` manifest and the channel's ``VERSION`` /
+``layout_version`` files) directly, as ``test_check_install_staleness.py``
+does, so no ``--host`` install is needed; the consumer's ``.anvil/scripts``
+is a real symlink into the channel's ``scripts/`` holding a copy of this
+checkout's resync script, which is how a linked consumer invokes it.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
+import time
 from pathlib import Path
+
+import pytest
 
 from anvil.lib.testing import assert_ok as _assert_ok
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = REPO_ROOT / "scripts" / "install-anvil.sh"
+RESYNC = REPO_ROOT / "scripts" / "resync-installed.sh"
+CHANNEL = "stable"
+CHANNEL_VERSION = "0.11.61"
 
 
 def _install(target: Path, *, skills: str = "memo,help") -> subprocess.CompletedProcess[str]:
@@ -237,3 +255,366 @@ def test_errors_clearly_when_source_unresolvable(tmp_path: Path) -> None:
     assert "could not resolve" in combined, (
         f"expected a clear 'could not resolve' error; got:\n{combined}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Linked mode (issue #1563): nothing to refresh, and the consumer root (L4)
+# ---------------------------------------------------------------------------
+
+
+def _linked_consumer(
+    tmp_path: Path,
+    *,
+    name: str = "consumer",
+    channel: str = CHANNEL,
+    channel_version: str = CHANNEL_VERSION,
+    channel_layout: int = 3,
+    layout: int = 3,
+    min_version: str = "0.11.60",
+    with_channel: bool = True,
+) -> tuple[Path, Path]:
+    """Build a linked consumer and return ``(link_root, consumer)``.
+
+    The manifest is the ``L5`` shape ``install.sh --link`` writes, with no
+    ``anvil_source``, no ``installed_skills`` and no sidecar -- everything
+    the copy-mode path of the script looks for is deliberately absent.
+    """
+
+    link_root = tmp_path / "link-root"
+    channel_dir = link_root / "anvil" / channel
+    if with_channel:
+        # Several consumers may share one link root: build the channel once.
+        scripts = channel_dir / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        if not (scripts / "resync-installed.sh").exists():
+            (channel_dir / "VERSION").write_text(channel_version + "\n")
+            (channel_dir / "layout_version").write_text(f"{channel_layout}\n")
+            shutil.copy(RESYNC, scripts / "resync-installed.sh")
+    consumer = tmp_path / name
+    anvil = consumer / ".anvil"
+    anvil.mkdir(parents=True)
+    (anvil / "install-metadata.json").write_text(
+        json.dumps(
+            {
+                "mode": "linked",
+                "link_root": str(link_root),
+                "channel": channel,
+                "layout_version": layout,
+                "min_version": min_version,
+            }
+        )
+    )
+    if with_channel:
+        (anvil / "scripts").symlink_to(channel_dir / "scripts")
+    return link_root, consumer
+
+
+def _state(*roots: Path) -> dict[str, str]:
+    """Every entry below ``roots`` as ``path -> descriptor``; links never followed.
+
+    A link is recorded with its readlink text, a file with its mtime and
+    bytes, a directory as ``<dir>`` -- so a link replaced by a copy, a file
+    rewritten in place, or a directory appearing are all visible, and nothing
+    written *through* a link into its target escapes the comparison.
+    """
+
+    out: dict[str, str] = {}
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            for entry in sorted(dirnames) + sorted(filenames):
+                path = Path(dirpath) / entry
+                if path.is_symlink():
+                    out[str(path)] = f"symlink -> {os.readlink(path)}"
+                elif path.is_dir():
+                    out[str(path)] = "<dir>"
+                else:
+                    out[str(path)] = f"{path.stat().st_mtime_ns} {path.read_bytes().hex()}"
+    return out
+
+
+def _linked_resync(script: Path, cwd: Path, *args: str, env: dict | None = None):
+    return subprocess.run(
+        ["bash", str(script), *args],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        env={**os.environ, **(env or {})},
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def _mark(root: Path) -> Path:
+    """Stamp a file *now*, outside ``root``; anything written under it is newer."""
+
+    marker = root.parent / f"{root.name}.marker"
+    marker.touch()
+    time.sleep(1.1)
+    return marker
+
+
+def _newer_than(root: Path, marker: Path) -> list[str]:
+    found = subprocess.run(
+        ["find", str(root), "-newer", str(marker)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [line for line in found.stdout.splitlines() if line]
+
+
+def test_linked_resync_exits_zero_and_writes_nothing(tmp_path: Path) -> None:
+    """A linked consumer has nothing to refresh: exit 0, no file touched.
+
+    Invoked the way a consumer does -- through ``.anvil/scripts/``, itself a
+    symlink into the channel -- with neither a sidecar nor an
+    ``installed_skills`` list present, which the copy-mode path would need.
+    """
+
+    link_root, consumer = _linked_consumer(tmp_path)
+    before = _state(consumer, link_root)
+
+    result = _linked_resync(
+        consumer / ".anvil" / "scripts" / "resync-installed.sh", consumer
+    )
+
+    assert result.returncode == 0, (
+        f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
+    )
+    assert "linked: nothing to refresh" in result.stdout, result.stdout
+    assert CHANNEL_VERSION in result.stdout, result.stdout
+    assert "error" not in (result.stdout + result.stderr).lower()
+    assert _state(consumer, link_root) == before
+
+
+@pytest.mark.parametrize("flag", ["--dry-run", "--quiet"])
+def test_linked_resync_flags_are_accepted_and_still_write_nothing(
+    tmp_path: Path, flag: str
+) -> None:
+    link_root, consumer = _linked_consumer(tmp_path)
+    before = _state(consumer, link_root)
+
+    result = _linked_resync(
+        consumer / ".anvil" / "scripts" / "resync-installed.sh", consumer, flag
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "linked: nothing to refresh" in result.stdout, result.stdout
+    assert _state(consumer, link_root) == before
+
+
+def test_linked_resync_through_the_symlinked_script_on_a_read_only_link_root(
+    tmp_path: Path,
+) -> None:
+    """The L4 spot-check: a ``chmod -R a-w`` link root, ``find <root> -newer`` empty."""
+
+    link_root, consumer = _linked_consumer(tmp_path)
+    subprocess.run(["chmod", "-R", "a-w", str(link_root)], check=True)
+    try:
+        marker = _mark(link_root)
+        # cwd is nowhere near the consumer: the root comes from the script's
+        # own path through .anvil/scripts, not from the working directory.
+        result = _linked_resync(
+            consumer / ".anvil" / "scripts" / "resync-installed.sh", tmp_path
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _newer_than(link_root, marker) == []
+    finally:
+        subprocess.run(["chmod", "-R", "u+w", str(link_root)], check=True)
+
+
+def test_linked_resync_refuses_a_layout_mismatch_and_names_it(tmp_path: Path) -> None:
+    link_root, consumer = _linked_consumer(tmp_path, layout=2, channel_layout=3)
+    before = _state(consumer, link_root)
+
+    result = _linked_resync(RESYNC, consumer)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "layout_version" in result.stderr, result.stderr
+    assert "2" in result.stderr and "3" in result.stderr, result.stderr
+    assert "install.sh --link" in result.stderr, (
+        f"the refusal must say how to adopt the channel's layout:\n{result.stderr}"
+    )
+    assert _state(consumer, link_root) == before
+
+
+def test_linked_resync_refuses_a_channel_below_min_version(tmp_path: Path) -> None:
+    link_root, consumer = _linked_consumer(
+        tmp_path, channel_version="0.11.59", min_version="0.11.60"
+    )
+    before = _state(consumer, link_root)
+
+    result = _linked_resync(RESYNC, consumer)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "min_version" in result.stderr, result.stderr
+    assert "0.11.59" in result.stderr and "0.11.60" in result.stderr, result.stderr
+    assert "install.sh --host" in result.stderr, (
+        f"the refusal must say how to move the channel:\n{result.stderr}"
+    )
+    assert _state(consumer, link_root) == before
+
+
+def test_linked_resync_compares_versions_numerically(tmp_path: Path) -> None:
+    """0.11.10 >= 0.11.9: a plain string comparison would get this backwards."""
+
+    _, consumer = _linked_consumer(
+        tmp_path, channel_version="0.11.10", min_version="0.11.9"
+    )
+
+    result = _linked_resync(RESYNC, consumer)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("shape", ["missing", "dangling", "no-layout-file"])
+def test_linked_resync_refuses_an_unusable_channel_naming_both_fixes(
+    tmp_path: Path, shape: str
+) -> None:
+    link_root, consumer = _linked_consumer(
+        tmp_path, channel="canary", with_channel=(shape != "missing")
+    )
+    channel_dir = link_root / "anvil" / "canary"
+    if shape == "missing":
+        channel_dir.parent.mkdir(parents=True)
+    elif shape == "dangling":
+        shutil.rmtree(channel_dir)
+        channel_dir.symlink_to(link_root / "anvil" / "versions" / "0.0.1")
+    else:
+        (channel_dir / "layout_version").unlink()
+    before = _state(tmp_path)
+
+    result = _linked_resync(RESYNC, consumer)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert str(channel_dir) in result.stderr, result.stderr
+    assert "install.sh --host" in result.stderr, result.stderr
+    assert "install.sh --link" in result.stderr, result.stderr
+    assert _state(tmp_path) == before
+
+
+def test_linked_resync_refuses_a_manifest_that_cannot_name_its_channel(
+    tmp_path: Path,
+) -> None:
+    link_root, consumer = _linked_consumer(tmp_path)
+    manifest = consumer / ".anvil" / "install-metadata.json"
+    data = json.loads(manifest.read_text())
+    del data["channel"]
+    manifest.write_text(json.dumps(data))
+
+    result = _linked_resync(RESYNC, consumer)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "channel" in result.stderr, result.stderr
+
+
+def test_linked_resync_refuses_when_the_channel_is_dangling_through_the_scripts_link(
+    tmp_path: Path,
+) -> None:
+    """The channel was pruned: every payload link, ``.anvil/scripts`` included, dangles."""
+
+    link_root, consumer = _linked_consumer(tmp_path)
+    shutil.rmtree(link_root / "anvil" / CHANNEL)
+    before = _state(tmp_path)
+
+    result = _linked_resync(RESYNC, consumer)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert str(link_root / "anvil" / CHANNEL) in result.stderr, result.stderr
+    assert _state(tmp_path) == before
+
+
+# How the consumer root is found when no path is passed (INSTALLER-CONTRACT
+# L4): CLAUDE_PROJECT_DIR, then the logical directory the script was invoked
+# from when that is <root>/.anvil/scripts, then the git toplevel, then pwd.
+# Each case has two linked consumers under one link root and asserts which
+# one the script reported, so the order is tested and not just the outcome.
+
+
+def test_linked_resync_resolves_the_root_from_claude_project_dir(tmp_path: Path) -> None:
+    _, first = _linked_consumer(tmp_path, name="consumer-a")
+    _, second = _linked_consumer(tmp_path, name="consumer-b")
+
+    result = _linked_resync(RESYNC, second, env={"CLAUDE_PROJECT_DIR": str(first)})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert str(first) in result.stdout, result.stdout
+    assert str(second) not in result.stdout, (
+        f"CLAUDE_PROJECT_DIR must win over the working directory:\n{result.stdout}"
+    )
+
+
+def test_linked_resync_ignores_claude_project_dir_without_an_anvil_dir(
+    tmp_path: Path,
+) -> None:
+    """A ``CLAUDE_PROJECT_DIR`` that holds no ``.anvil/`` is not this consumer's root."""
+
+    _, first = _linked_consumer(tmp_path, name="consumer-a")
+    _, second = _linked_consumer(tmp_path, name="consumer-b")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    result = _linked_resync(
+        second / ".anvil" / "scripts" / "resync-installed.sh",
+        first,
+        env={"CLAUDE_PROJECT_DIR": str(elsewhere)},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert str(second) in result.stdout, (
+        f"the script's own .anvil/scripts directory must name the root:\n{result.stdout}"
+    )
+    assert str(first) not in result.stdout, result.stdout
+
+
+def test_linked_resync_resolves_the_root_from_its_logical_script_dir(tmp_path: Path) -> None:
+    """``cd -L`` / ``pwd -L``: a consumer reached through a symlinked parent keeps that path."""
+
+    _, consumer = _linked_consumer(tmp_path, name="consumer-a")
+    _, other = _linked_consumer(tmp_path, name="consumer-b")
+    alias = tmp_path / "alias"
+    alias.symlink_to(other)
+
+    result = _linked_resync(alias / ".anvil" / "scripts" / "resync-installed.sh", consumer)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert str(alias) in result.stdout, (
+        f"the logical path the script was invoked through must be kept:\n{result.stdout}"
+    )
+    assert str(other) not in result.stdout, (
+        f"the physical path behind the symlink must not replace the logical one:\n{result.stdout}"
+    )
+    assert str(consumer) not in result.stdout, (
+        f"the working directory must not win over the script's own location:\n{result.stdout}"
+    )
+
+
+def test_linked_resync_resolves_the_root_from_the_git_toplevel(tmp_path: Path) -> None:
+    """Run from a subdirectory of a git repo that holds ``.anvil/``."""
+
+    _, consumer = _linked_consumer(tmp_path, name="consumer-a")
+    _, other = _linked_consumer(tmp_path, name="consumer-b")
+    for repo in (consumer, other):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    nested = consumer / "docs" / "deep"
+    nested.mkdir(parents=True)
+
+    result = _linked_resync(RESYNC, nested)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert str(consumer) in result.stdout, (
+        f"the git toplevel holding .anvil/ must be the root:\n{result.stdout}"
+    )
+    assert str(other) not in result.stdout, result.stdout
+
+
+def test_linked_resync_falls_back_to_the_working_directory(tmp_path: Path) -> None:
+    """No ``CLAUDE_PROJECT_DIR``, no ``.anvil/scripts`` location, no git: pwd is the root."""
+
+    _, consumer = _linked_consumer(tmp_path, name="consumer-a")
+    _, other = _linked_consumer(tmp_path, name="consumer-b")
+
+    result = _linked_resync(RESYNC, consumer)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert str(consumer) in result.stdout, result.stdout
+    assert str(other) not in result.stdout, result.stdout

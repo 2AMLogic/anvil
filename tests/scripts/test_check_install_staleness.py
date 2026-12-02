@@ -14,11 +14,23 @@ Contract under test:
   value (or ``unknown`` for a pre-#633 manifest)
 * exit ``2`` — could not evaluate (no manifest, no ``anvil_version``)
 
+A linked consumer (``install.sh --link``, issue #1562) records no version at
+all: its manifest names a channel under a link root and the channel decides
+the version (issue #1563). For ``mode: "linked"`` the script therefore reads
+``<link_root>/anvil/<channel>/VERSION`` and ``layout_version`` and judges the
+consumer against the manifest's ``layout_version`` and ``min_version``:
+
+* exit ``0`` — current: same ``layout_version`` and channel ``VERSION >= min_version``
+* exit ``1`` — behind: the ``layout_version`` differs or ``VERSION < min_version``
+* exit ``2`` — could not evaluate: the channel is missing / dangling, or the
+  linked manifest lacks a field
+
 The manifest is written directly rather than produced by a full installer run:
 these cases are about the *parse and verdict*, and the installer's own
 manifest-writing contract is covered by ``test_install_staleness_report.py``.
 That keeps the suite fast and lets the pre-#633 / malformed shapes be
-constructed exactly.
+constructed exactly. The linked cases build the channel's two files the same
+way, so no ``--host`` install is needed.
 """
 
 from __future__ import annotations
@@ -26,6 +38,8 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECK = REPO_ROOT / "scripts" / "check-install-staleness.sh"
@@ -75,6 +89,32 @@ def _manifest(
     if skill_versions is not None:
         out["skill_versions"] = skill_versions
     return out
+
+
+def _write_channel(
+    root: Path, *, version: str = "0.11.61", layout: int = 3, channel: str = "stable"
+) -> Path:
+    """The two files of ``<root>/anvil/<channel>`` a linked check reads."""
+
+    channel_dir = root / "anvil" / channel
+    channel_dir.mkdir(parents=True)
+    (channel_dir / "VERSION").write_text(version + "\n")
+    (channel_dir / "layout_version").write_text(f"{layout}\n")
+    return channel_dir
+
+
+def _linked_manifest(
+    *, link_root: Path, channel: str = "stable", layout: int = 3, min_version: str = "0.11.60"
+) -> dict:
+    """The ``L5`` manifest ``install.sh --link`` writes (issue #1562)."""
+
+    return {
+        "mode": "linked",
+        "link_root": str(link_root),
+        "channel": channel,
+        "layout_version": layout,
+        "min_version": min_version,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -306,3 +346,250 @@ def test_unknown_option_exits_two(tmp_path: Path) -> None:
 
     result = _run(str(tmp_path), "--no-such-flag")
     assert result.returncode == 2, result.stdout + result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Linked mode (issue #1563): the channel decides the version
+# ---------------------------------------------------------------------------
+
+
+def test_linked_current_exits_zero(tmp_path: Path) -> None:
+    """Same layout, channel VERSION >= min_version -> exit 0, no frozen wording."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, version="0.11.61")
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, min_version="0.11.60"))
+
+    result = _run(str(consumer))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "0.11.61" in result.stdout
+    assert "linked" in result.stdout, result.stdout
+    assert "frozen" not in result.stdout, (
+        f"a current linked consumer reported frozen skills:\n{result.stdout}"
+    )
+
+
+def test_linked_version_equal_to_min_version_is_current(tmp_path: Path) -> None:
+    """`>=` is the contract: the min_version itself is still current."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, version="0.11.60")
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, min_version="0.11.60"))
+
+    assert _run(str(consumer)).returncode == 0
+
+
+def test_linked_compares_versions_numerically(tmp_path: Path) -> None:
+    """0.11.10 >= 0.11.9: a plain string comparison would get this backwards."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, version="0.11.10")
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, min_version="0.11.9"))
+
+    assert _run(str(consumer)).returncode == 0
+
+
+def test_linked_pretty_printed_manifest_parses_identically(tmp_path: Path) -> None:
+    """The unquoted integer ``layout_version`` must parse in indented JSON too."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root)
+    consumer = tmp_path / "consumer"
+    _write_manifest(
+        consumer, _linked_manifest(link_root=link_root), pretty=True
+    )
+
+    assert _run(str(consumer)).returncode == 0
+
+
+def test_linked_layout_mismatch_exits_one(tmp_path: Path) -> None:
+    """The consumer was linked at another layout than the channel carries."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, layout=3)
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, layout=2))
+
+    result = _run(str(consumer))
+    assert result.returncode == 1, (
+        "a layout_version mismatch must not report exit 0:\n"
+        f"{result.stdout}{result.stderr}"
+    )
+    assert "layout_version" in result.stdout, result.stdout
+    assert "2" in result.stdout and "3" in result.stdout, result.stdout
+    assert "install.sh --link" in result.stdout, (
+        f"the report must say how to adopt the channel's layout:\n{result.stdout}"
+    )
+
+
+def test_linked_min_version_behind_exits_one(tmp_path: Path) -> None:
+    """The channel points at a version older than this repo is known to work with."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, version="0.11.59")
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, min_version="0.11.60"))
+
+    result = _run(str(consumer))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "min_version" in result.stdout, result.stdout
+    assert "0.11.59" in result.stdout and "0.11.60" in result.stdout, result.stdout
+    assert "install.sh --host" in result.stdout, (
+        f"the report must say how to move the channel:\n{result.stdout}"
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["missing-root", "missing-channel", "dangling-channel", "no-version-file"],
+)
+def test_linked_channel_unresolvable_exits_two(tmp_path: Path, shape: str) -> None:
+    """A channel that cannot be read is 'could not evaluate', never a verdict."""
+
+    link_root = tmp_path / "link-root"
+    consumer = tmp_path / "consumer"
+    if shape == "dangling-channel":
+        _write_channel(link_root)
+        dangling = link_root / "anvil" / "canary"
+        dangling.symlink_to(link_root / "anvil" / "versions" / "9.9.9")
+        channel = "canary"
+    elif shape == "no-version-file":
+        _write_channel(link_root)
+        (link_root / "anvil" / "stable" / "VERSION").unlink()
+        channel = "stable"
+    elif shape == "missing-channel":
+        _write_channel(link_root)
+        channel = "canary"
+    else:
+        channel = "stable"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, channel=channel))
+
+    result = _run(str(consumer))
+    assert result.returncode == 2, (
+        f"{shape}: an unresolvable channel must be exit 2:\n{result.stdout}{result.stderr}"
+    )
+    assert "could not evaluate" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("missing", ["link_root", "channel", "layout_version", "min_version"])
+def test_linked_manifest_missing_a_field_exits_two(tmp_path: Path, missing: str) -> None:
+    """A linked manifest that cannot name its channel cannot be judged."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root)
+    manifest = _linked_manifest(link_root=link_root)
+    manifest.pop(missing)
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, manifest)
+
+    result = _run(str(consumer))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "could not evaluate" in result.stderr, result.stderr
+    assert missing in result.stderr, result.stderr
+
+
+def test_linked_json_mode_emits_parseable_output(tmp_path: Path) -> None:
+    """``--json`` keeps the copy-mode verdict key and adds the linked facts."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, version="0.11.61")
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, min_version="0.11.60"))
+
+    result = _run(str(consumer), "--json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["mode"] == "linked"
+    assert payload["anvil_version"] == "0.11.61"
+    assert payload["channel"] == "stable"
+    assert payload["link_root"] == str(link_root)
+    assert payload["layout_version"] == 3
+    assert payload["min_version"] == "0.11.60"
+    assert payload["uniformly_current"] is True
+    assert payload["problems"] == []
+
+
+def test_linked_json_mode_on_a_behind_consumer(tmp_path: Path) -> None:
+    """Each difference is one entry in ``problems``."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, version="0.11.59", layout=4)
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root, layout=3))
+
+    result = _run(str(consumer), "--json")
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["uniformly_current"] is False
+    assert payload["anvil_version"] == "0.11.59"
+    assert payload["channel_layout_version"] == 4
+    assert len(payload["problems"]) == 2, payload["problems"]
+    assert any("layout_version" in p for p in payload["problems"])
+    assert any("min_version" in p for p in payload["problems"])
+
+
+@pytest.mark.parametrize(
+    ("layout", "version", "expected"),
+    [(3, "0.11.61", 0), (2, "0.11.61", 1), (3, "0.11.59", 1)],
+)
+def test_linked_quiet_mode_is_exit_code_only(
+    tmp_path: Path, layout: int, version: str, expected: int
+) -> None:
+    """``--quiet`` suppresses the report but keeps the verdict, as in copy mode."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root, version=version)
+    consumer = tmp_path / "consumer"
+    _write_manifest(
+        consumer, _linked_manifest(link_root=link_root, layout=layout, min_version="0.11.60")
+    )
+
+    result = _run(str(consumer), "--quiet")
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert result.stdout.strip() == "", f"--quiet still printed a report:\n{result.stdout}"
+
+
+def test_linked_quiet_mode_suppresses_the_could_not_evaluate_message(tmp_path: Path) -> None:
+    consumer = tmp_path / "consumer"
+    _write_manifest(
+        consumer, _linked_manifest(link_root=tmp_path / "nowhere")
+    )
+
+    result = _run(str(consumer), "--quiet")
+    assert result.returncode == 2
+    assert result.stdout.strip() == "" and result.stderr.strip() == "", (
+        f"--quiet still printed:\n{result.stdout}{result.stderr}"
+    )
+
+
+def _files_state(*roots: Path) -> dict[str, tuple[bytes, int]]:
+    """Every regular file below ``roots``: relative path -> (bytes, mtime_ns)."""
+
+    out: dict[str, tuple[bytes, int]] = {}
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                out[str(path)] = (path.read_bytes(), path.stat().st_mtime_ns)
+    return out
+
+
+def test_linked_check_never_writes_to_the_consumer_or_the_link_root(tmp_path: Path) -> None:
+    """Strictly read-only on both sides of the link (L4: nothing under the link root)."""
+
+    link_root = tmp_path / "link-root"
+    _write_channel(link_root)
+    consumer = tmp_path / "consumer"
+    _write_manifest(consumer, _linked_manifest(link_root=link_root))
+    before = _files_state(consumer, link_root)
+
+    for args in ([], ["--json"], ["--quiet"]):
+        assert _run(str(consumer), *args).returncode == 0
+    behind = tmp_path / "behind"
+    _write_manifest(behind, _linked_manifest(link_root=link_root, layout=2))
+    assert _run(str(behind)).returncode == 1
+    assert _run(str(tmp_path / "nowhere"), "--json").returncode == 2
+
+    assert _files_state(consumer, link_root) == before

@@ -21,7 +21,16 @@
 # same `tr`/`grep`/`sed` idiom as `install-anvil.sh`'s `read_recorded_version`,
 # so this script works anywhere the installer itself does.
 #
-# STRICTLY READ-ONLY: it opens the manifest and writes nothing, anywhere.
+# A LINKED consumer (issue #1562 / #1563) records no version at all: its
+# manifest is `mode: "linked"` plus link_root / channel / layout_version /
+# min_version, and the channel under the link root decides the version. For
+# that manifest this script reads <link_root>/anvil/<channel>/VERSION and
+# layout_version and judges the consumer against them; the per-skill
+# frozen-skill report below has no meaning there (a linked consumer holds no
+# copies), so the two modes report separately and share the exit codes.
+#
+# STRICTLY READ-ONLY: it opens the manifest (and, for a linked consumer, the
+# channel's two files) and writes nothing, anywhere.
 #
 # Usage:
 #   check-install-staleness.sh [<target-repo>] [--json] [--quiet]
@@ -32,8 +41,13 @@
 #
 # Exit codes (mirroring check-changelog-entry.sh / check-surface-version-bump.sh):
 #   0 = uniformly current: every installed skill's body is at `anvil_version`
+#       (linked: the channel carries this repo's layout_version and its
+#       VERSION >= min_version)
 #   1 = partial: one or more skills are frozen behind `anvil_version`
-#   2 = could not evaluate (no manifest, unreadable, not an anvil install)
+#       (linked: the layout_version differs, or the channel's VERSION is
+#       below min_version)
+#   2 = could not evaluate (no manifest, unreadable, not an anvil install, or
+#       a linked consumer whose channel is missing / dangling)
 #
 # Advisory by design: it reports, it never installs, forces, or mutates.
 set -uo pipefail
@@ -61,6 +75,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 MANIFEST="$TARGET/.anvil/install-metadata.json"
+could_not_evaluate() {
+  $QUIET || echo "could not evaluate: $*" >&2
+  exit 2
+}
 if [[ ! -f "$MANIFEST" ]]; then
   $QUIET || echo "could not evaluate: no anvil install manifest at $MANIFEST" >&2
   exit 2
@@ -77,6 +95,18 @@ read_scalar() {
     | grep -oE "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" \
     | head -n1 \
     | sed -E "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/" \
+    || true
+}
+
+# Read a top-level unquoted integer scalar (a linked manifest's
+# `layout_version`, written by install-anvil.sh's write_linked_manifest).
+# Empty when absent. `read_scalar` matches quoted strings only.
+read_integer() {
+  local key="$1"
+  printf '%s' "$FLAT" \
+    | grep -oE "\"$key\"[[:space:]]*:[[:space:]]*-?[0-9]+" \
+    | head -n1 \
+    | sed -E "s/.*\"$key\"[[:space:]]*:[[:space:]]*(-?[0-9]+).*/\1/" \
     || true
 }
 
@@ -111,6 +141,92 @@ read_skill_version() {
     | sed -E "s/.*\"$skill\"[[:space:]]*:[[:space:]]*\"([0-9][^\"]*)\".*/\1/" \
     || true
 }
+
+# ----- Linked mode (issue #1563): the channel decides the version -------------
+# True when $1 >= $2 as X.Y.Z versions. `sort -V` orders them numerically per
+# component, as scripts/check-surface-version-bump.sh compares VERSIONs; a
+# plain string comparison would rank 0.11.9 above 0.11.10.
+version_ge() {
+  [[ "$1" == "$2" ]] && return 0
+  [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail -n 1)" == "$1" ]]
+}
+
+# Resolve the channel a linked manifest names and fill ANVIL_VERSION (the
+# channel's VERSION) and LINK_* for the report. Every way the channel cannot
+# be read is a `could not evaluate` (exit 2): this script never guesses.
+linked_evaluate() {
+  local missing=()
+  LINK_ROOT="$(read_scalar link_root)"
+  LINK_CHANNEL="$(read_scalar channel)"
+  LINK_LAYOUT="$(read_integer layout_version)"
+  LINK_MIN_VERSION="$(read_scalar min_version)"
+  [[ -n "$LINK_ROOT" ]] || missing+=(link_root)
+  [[ -n "$LINK_CHANNEL" ]] || missing+=(channel)
+  [[ -n "$LINK_LAYOUT" ]] || missing+=(layout_version)
+  [[ -n "$LINK_MIN_VERSION" ]] || missing+=(min_version)
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    could_not_evaluate "$MANIFEST is a linked manifest but lacks: ${missing[*]} (re-link it: install.sh --link=<channel> <repo>)"
+  fi
+  CHANNEL_DIR="${LINK_ROOT%/}/anvil/$LINK_CHANNEL"
+  if [[ ! -d "$CHANNEL_DIR" ]]; then
+    could_not_evaluate "linked channel '$LINK_CHANNEL' is missing or dangling at $CHANNEL_DIR (install it: install.sh --host --root $LINK_ROOT --channel $LINK_CHANNEL; or re-link: install.sh --link=<channel> <repo>)"
+  fi
+  if [[ ! -r "$CHANNEL_DIR/VERSION" || ! -r "$CHANNEL_DIR/layout_version" ]]; then
+    could_not_evaluate "channel '$LINK_CHANNEL' at $CHANNEL_DIR has no readable VERSION / layout_version file (re-install it: install.sh --host --root $LINK_ROOT --channel $LINK_CHANNEL)"
+  fi
+  ANVIL_VERSION="$(tr -d '[:space:]' < "$CHANNEL_DIR/VERSION")"
+  LINK_CHANNEL_LAYOUT="$(tr -d '[:space:]' < "$CHANNEL_DIR/layout_version")"
+  if [[ ! "$ANVIL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$LINK_CHANNEL_LAYOUT" =~ ^[0-9]+$ ]]; then
+    could_not_evaluate "channel '$LINK_CHANNEL' at $CHANNEL_DIR carries an invalid VERSION ('$ANVIL_VERSION') or layout_version ('$LINK_CHANNEL_LAYOUT') (re-install it: install.sh --host --root $LINK_ROOT --channel $LINK_CHANNEL)"
+  fi
+  LINK_PROBLEMS=()
+  if [[ "$LINK_CHANNEL_LAYOUT" != "$LINK_LAYOUT" ]]; then
+    LINK_PROBLEMS+=("layout_version differs: this repo was linked at $LINK_LAYOUT, channel '$LINK_CHANNEL' carries $LINK_CHANNEL_LAYOUT -- re-install a current channel (install.sh --host --root $LINK_ROOT --channel $LINK_CHANNEL) or re-link this repo to it (install.sh --link=$LINK_CHANNEL <repo>)")
+  fi
+  if ! version_ge "$ANVIL_VERSION" "$LINK_MIN_VERSION"; then
+    LINK_PROBLEMS+=("min_version not met: channel '$LINK_CHANNEL' is at v$ANVIL_VERSION, below this repo's min_version v$LINK_MIN_VERSION -- move the channel to v$LINK_MIN_VERSION or later (install.sh --host --activate <version> --channel $LINK_CHANNEL)")
+  fi
+}
+
+linked_report() {
+  local problem first=true
+  if $JSON; then
+    printf '{\n'
+    printf '  "manifest": "%s",\n' "$MANIFEST"
+    printf '  "mode": "linked",\n'
+    printf '  "anvil_version": "%s",\n' "$ANVIL_VERSION"
+    printf '  "channel": "%s",\n' "$LINK_CHANNEL"
+    printf '  "link_root": "%s",\n' "$LINK_ROOT"
+    printf '  "layout_version": %s,\n' "$LINK_LAYOUT"
+    printf '  "channel_layout_version": %s,\n' "$LINK_CHANNEL_LAYOUT"
+    printf '  "min_version": "%s",\n' "$LINK_MIN_VERSION"
+    printf '  "uniformly_current": %s,\n' "$([[ ${#LINK_PROBLEMS[@]} -eq 0 ]] && echo true || echo false)"
+    printf '  "problems": ['
+    for problem in ${LINK_PROBLEMS[@]+"${LINK_PROBLEMS[@]}"}; do
+      $first && first=false || printf ','
+      printf '\n    "%s"' "$problem"
+    done
+    [[ ${#LINK_PROBLEMS[@]} -gt 0 ]] && printf '\n  '
+    printf ']\n}\n'
+  elif ! $QUIET; then
+    echo "anvil $ANVIL_VERSION (linked: channel '$LINK_CHANNEL' at $CHANNEL_DIR; layout_version $LINK_CHANNEL_LAYOUT, min_version $LINK_MIN_VERSION)"
+    if [[ ${#LINK_PROBLEMS[@]} -eq 0 ]]; then
+      echo "  current: the channel decides the version, and it satisfies this repo"
+    else
+      echo "  NOT current:"
+      for problem in ${LINK_PROBLEMS[@]+"${LINK_PROBLEMS[@]}"}; do
+        echo "    $problem"
+      done
+    fi
+  fi
+}
+
+if [[ "$(read_scalar mode)" == "linked" ]]; then
+  linked_evaluate
+  linked_report
+  [[ ${#LINK_PROBLEMS[@]} -eq 0 ]] && exit 0
+  exit 1
+fi
 
 ANVIL_VERSION="$(read_scalar anvil_version)"
 COMMIT="$(read_scalar commit)"
