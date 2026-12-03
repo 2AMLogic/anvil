@@ -22,6 +22,9 @@ PR's ``base.sha`` is its merge point, not ``main``'s tip at merge time, so two
 PRs that branched from the same commit can both bump to the same number and
 both pass a ``--base``-only gate.
 
+``--pr <number>`` (#1540) re-asks both questions at merge time against the live
+base-branch tip, for the case where a sibling bumped after the CI gate ran.
+
 Each test builds a throwaway git repo so nothing here depends on this
 repository's own history. Distinct file basename per the #58 cross-skill
 collision convention.
@@ -29,6 +32,8 @@ collision convention.
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -484,3 +489,572 @@ def test_marker_convention_is_documented_in_claude_md() -> None:
 def test_tip_flag_is_documented_in_claude_md() -> None:
     text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "--tip" in text, "the --tip flag and its residual race must be documented"
+
+
+# --- (f) --pr: merge-time re-check against the live base tip (#1540) ----------
+#
+# The CI gate ran when the PR head was pushed. A sibling PR can bump VERSION on
+# the base branch afterwards, so by merge time a green check is minutes stale
+# and the collision costs a Doctor round-trip (PR #1532). ``--pr <number>``
+# re-evaluates one PR against the base branch AS IT IS NOW: one uncached REST
+# call for ``base.ref`` / ``head.sha`` / ``body``, a fresh fetch of the base
+# branch and of ``refs/pull/<N>/head``, then the existing gate with
+# ``--base`` = merge-base, ``--tip`` = the live base tip and ``PR_BODY`` = the
+# live PR body.
+#
+# The fixture is offline: a bare repo stands in for the forge (it carries
+# ``refs/heads/main`` and ``refs/pull/<N>/head``), a clone of it is Champion's
+# checkout (its ``origin/main`` and object store are allowed to lag), and a
+# stub ``gh`` answers the API through ``GH_BIN``.
+
+PR_REPO = "acme/widgets"
+PR_NUMBER = 7
+STUB_PATH = "/usr/bin:/bin:/usr/local/bin"
+
+
+class _PrRemote:
+    """The offline forge: a source repo, the bare remote, and a lagging clone."""
+
+    def __init__(self, src: Path, bare: Path, clone: Path, pr_number: int) -> None:
+        self.src = src
+        self.bare = bare
+        self.clone = clone
+        self.pr_number = pr_number
+
+    @property
+    def pr_head(self) -> str:
+        return _git(self.src, "rev-parse", "feature").strip()
+
+    def push_pr(self) -> None:
+        _git(
+            self.src,
+            "push",
+            "-q",
+            "-f",
+            str(self.bare),
+            f"feature:refs/pull/{self.pr_number}/head",
+        )
+
+    def commit_on_pr(self, changes: dict[str, str], message: str) -> str:
+        """Force-push new work onto the PR head; the clone is NOT updated."""
+        _git(self.src, "checkout", "-q", "feature")
+        for relpath, content in changes.items():
+            _write(self.src, relpath, content)
+        sha = _commit(self.src, message)
+        self.push_pr()
+        _git(self.src, "checkout", "-q", "main")
+        return sha
+
+    def advance_main(self, changes: dict[str, str], message: str) -> str:
+        """A sibling PR lands on the forge's main; the clone is NOT updated."""
+        _git(self.src, "checkout", "-q", "main")
+        for relpath, content in changes.items():
+            _write(self.src, relpath, content)
+        sha = _commit(self.src, message)
+        _git(self.src, "push", "-q", str(self.bare), "main:refs/heads/main")
+        _git(self.src, "checkout", "-q", "feature")
+        return sha
+
+    def clone_version_at(self, ref: str) -> str:
+        return _git(self.clone, "show", f"{ref}:VERSION").strip()
+
+
+def _build_pr_remote(
+    tmp_path: Path,
+    pr_changes: dict[str, str],
+    *,
+    pr_number: int = PR_NUMBER,
+    pr_message: str = "feat: the PR",
+) -> _PrRemote:
+    src = tmp_path / "src"
+    src.mkdir()
+    _git(src, "init", "-q", "-b", "main")
+    _git(src, "config", "user.email", "test@example.com")
+    _git(src, "config", "user.name", "Test")
+    _git(src, "config", "commit.gpgsign", "false")
+    _write(src, "VERSION", "0.11.0\n")
+    _write(src, "anvil/skills/memo/SKILL.md", "# memo\n")
+    _write(src, "anvil/lib/critics.py", "# critics\n")
+    _write(src, "scripts/install-anvil.sh", "#!/usr/bin/env bash\n")
+    _write(src, "scripts/resync-installed.sh", "#!/usr/bin/env bash\n")
+    _write(src, "docs/README.md", "# docs\n")
+    _commit(src, "base commit")
+
+    bare = tmp_path / "forge.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
+    _git(src, "push", "-q", str(bare), "main:refs/heads/main")
+
+    _git(src, "checkout", "-q", "-b", "feature")
+    for relpath, content in pr_changes.items():
+        _write(src, relpath, content)
+    _commit(src, pr_message)
+    _git(src, "push", "-q", str(bare), f"feature:refs/pull/{pr_number}/head")
+    _git(src, "checkout", "-q", "main")
+
+    clone = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", str(bare), str(clone))
+    return _PrRemote(src, bare, clone, pr_number)
+
+
+def _gh_stub(tmp_path: Path, pr_meta: str | None = None) -> Path:
+    """A stub ``gh`` answering the two calls ``--pr`` mode makes.
+
+    ``pr_meta`` is the canned ``gh api ... --jq`` output: a first line
+    ``<base_ref><TAB><head_sha>`` followed by the raw PR body. ``None`` makes
+    the API call fail. Every invocation is appended to ``invocations.log``.
+    """
+    if pr_meta is not None:
+        (tmp_path / "stub_pr_meta.txt").write_text(pr_meta, encoding="utf-8")
+    script = "\n".join(
+        [
+            "#!/usr/bin/env bash",
+            'echo "$*" >> "$(dirname "$0")/invocations.log"',
+            'if [[ "$1" == "repo" && "$2" == "view" ]]; then '
+            f'echo "{PR_REPO}"; exit 0; fi',
+            'if [[ "$1" == "api" && -f "${STUB_PR_META:-}" ]]; then '
+            'cat "$STUB_PR_META"; exit 0; fi',
+            "exit 1",
+            "",
+        ]
+    )
+    stub = tmp_path / "bin" / "gh"
+    stub.parent.mkdir(exist_ok=True)
+    stub.write_text(script, encoding="utf-8")
+    stub.chmod(0o755)
+    return stub
+
+
+def _pr_meta(sha: str, body: str = "") -> str:
+    return f"main\t{sha}\n{body}"
+
+
+def _run_pr(
+    tmp_path: Path,
+    remote: _PrRemote,
+    *,
+    args: tuple[str, ...] = (),
+    pr_meta: str | None,
+    pr_number: int | str | None = None,
+    env_extra: dict[str, str] | None = None,
+    pass_repo: bool = True,
+    gh_bin: str | None = None,
+    cwd: Path | None = None,
+):
+    env = {
+        "PATH": STUB_PATH,
+        "HOME": str(tmp_path),
+        "STUB_PR_META": str(tmp_path / "stub_pr_meta.txt"),
+    }
+    if gh_bin is None:
+        gh_bin = str(_gh_stub(tmp_path, pr_meta))
+    env["GH_BIN"] = gh_bin
+    if env_extra:
+        env.update(env_extra)
+    pr_arg = PR_NUMBER if pr_number is None else pr_number
+    cmd = ["bash", str(SCRIPT), "--pr", str(pr_arg)]
+    if pass_repo:
+        cmd += ["--repo", PR_REPO]
+    cmd += list(args)
+    return subprocess.run(
+        cmd,
+        cwd=cwd or remote.clone,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+def _stub_calls(tmp_path: Path) -> str:
+    log = tmp_path / "bin" / "invocations.log"
+    return log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+def test_pr_passes_when_bump_is_newer_than_live_tip(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
+    assert result.returncode == 0, result.stderr
+    assert "VERSION was bumped" in result.stdout
+    assert "tip is 0.11.0" in result.stdout
+    assert f"api repos/{PR_REPO}/pulls/{PR_NUMBER}" in _stub_calls(tmp_path)
+
+
+def test_pr_collision_after_base_advances_fails(tmp_path: Path) -> None:
+    """The PR #1532 race: a green CI check, then a sibling lands the same number.
+
+    The clone's ``origin/main`` still reads 0.11.0 -- a ``--tip`` check against
+    it would pass. ``--pr`` must fetch the real tip and refuse.
+    """
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+    remote.advance_main(
+        {"anvil/skills/memo/SKILL.md": "# memo 0.11.1\n", "VERSION": "0.11.1\n"},
+        "feat: sibling bumps to 0.11.1",
+    )
+    assert remote.clone_version_at("origin/main") == "0.11.0"
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
+    assert result.returncode == 1
+    assert "0.11.1" in result.stderr
+    assert "not newer than" in result.stderr
+    assert "./scripts/version.sh bump patch" in result.stderr
+    assert remote.clone_version_at("origin/main") == "0.11.1", (
+        "--pr must refresh the base branch's remote-tracking ref"
+    )
+
+
+def test_pr_marker_in_live_body_exempts(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/skills/memo/SKILL.md": "# memo (typo fix)\n"}
+    )
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head, MARKER))
+    assert result.returncode == 0, result.stderr
+    assert "marker found in the PR body" in result.stdout
+
+
+def test_pr_live_body_overrides_a_stale_pr_body_env(tmp_path: Path) -> None:
+    """Only the live body speaks for the PR: a marker in the ambient PR_BODY
+    that the PR itself no longer carries is not an exemption."""
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/skills/memo/SKILL.md": "# memo, revised\n"}
+    )
+
+    result = _run_pr(
+        tmp_path,
+        remote,
+        pr_meta=_pr_meta(remote.pr_head, "no marker here"),
+        env_extra={"PR_BODY": MARKER},
+    )
+    assert result.returncode == 1
+    assert "without a VERSION bump" in result.stderr
+
+
+def test_pr_non_surface_pr_after_base_advances_passes(tmp_path: Path) -> None:
+    remote = _build_pr_remote(tmp_path, {"docs/README.md": "# docs, revised\n"})
+    remote.advance_main(
+        {"anvil/skills/memo/SKILL.md": "# memo 0.11.1\n", "VERSION": "0.11.1\n"},
+        "feat: sibling bumps to 0.11.1",
+    )
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
+    assert result.returncode == 0, result.stderr
+    assert "no installed-surface changes" in result.stdout
+
+
+def test_pr_surface_change_without_bump_fails(tmp_path: Path) -> None:
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
+    assert result.returncode == 1
+    assert "without a VERSION bump" in result.stderr
+
+
+def test_pr_marker_in_commit_message_exempts(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path,
+        {"anvil/skills/memo/SKILL.md": "# memo (typo fix)\n"},
+        pr_message=f"docs: fix a typo in the memo skill\n\n{MARKER}\n",
+    )
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
+    assert result.returncode == 0, result.stderr
+    assert "marker found in a commit message" in result.stdout
+
+
+# --- (g) --pr fail-closed: exit 2 is "could not evaluate", never a verdict ----
+
+
+def test_pr_head_moved_mid_check_is_fail_closed(tmp_path: Path) -> None:
+    """The API's head.sha is stale by the time the fetch runs: do not guess."""
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+    stale_sha = remote.pr_head
+    moved_sha = remote.commit_on_pr(
+        {"anvil/lib/critics.py": "# changed again\n"},
+        "feat: a force-push the API has not seen",
+    )
+    assert moved_sha != stale_sha
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(stale_sha))
+    assert result.returncode == 2
+    assert "moved" in result.stderr
+    assert stale_sha in result.stderr
+    assert "not newer than" not in result.stderr
+
+
+def test_pr_base_fetch_failure_is_fail_closed(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(
+        tmp_path,
+        remote,
+        pr_meta=_pr_meta(remote.pr_head),
+        args=("--remote", "no-such-remote"),
+    )
+    assert result.returncode == 2
+    assert "fetch" in result.stderr
+    assert "refs/heads/main" in result.stderr
+
+
+def test_pr_head_fetch_failure_is_fail_closed(tmp_path: Path) -> None:
+    """No refs/pull/<N>/head on the remote (a closed PR, a wrong --remote)."""
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(
+        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), pr_number=PR_NUMBER + 1
+    )
+    assert result.returncode == 2
+    assert "fetch" in result.stderr
+    assert f"refs/pull/{PR_NUMBER + 1}/head" in result.stderr
+
+
+def test_pr_api_failure_is_fail_closed(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(tmp_path, remote, pr_meta=None)
+    assert result.returncode == 2
+    assert "could not fetch PR" in result.stderr
+    assert f"{PR_REPO}#{PR_NUMBER}" in result.stderr
+
+
+def test_pr_missing_gh_is_fail_closed(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(
+        tmp_path,
+        remote,
+        pr_meta=_pr_meta(remote.pr_head),
+        gh_bin=str(tmp_path / "nope" / "gh"),
+    )
+    assert result.returncode == 2
+    assert "gh" in result.stderr
+
+
+def test_pr_unresolvable_merge_base_is_fail_closed(tmp_path: Path) -> None:
+    """A PR head with no common ancestor with the base branch cannot be diffed."""
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+    _git(remote.src, "checkout", "-q", "--orphan", "unrelated")
+    _git(remote.src, "rm", "-rq", "--cached", ".")
+    for path in remote.src.iterdir():
+        if path.name != ".git" and path.is_dir():
+            shutil.rmtree(path)
+        elif path.name != ".git":
+            path.unlink()
+    _write(remote.src, "VERSION", "0.11.1\n")
+    orphan = _commit(remote.src, "feat: unrelated history")
+    _git(remote.src, "push", "-q", str(remote.bare), "unrelated:refs/pull/11/head")
+    _git(remote.src, "checkout", "-q", "main")
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(orphan), pr_number=11)
+    assert result.returncode == 2
+    assert "merge-base" in result.stderr
+
+
+def test_pr_non_numeric_is_usage_error(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(
+        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), pr_number="seven"
+    )
+    assert result.returncode == 2
+    assert "--pr" in result.stderr
+    assert _stub_calls(tmp_path) == "", "a usage error must not reach the API"
+
+
+@pytest.mark.parametrize("flag", ["--base", "--head", "--tip"])
+def test_pr_conflicts_with_explicit_refs(tmp_path: Path, flag: str) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(
+        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), args=(flag, "main")
+    )
+    assert result.returncode == 2
+    assert "--pr" in result.stderr
+    assert flag in result.stderr
+    assert _stub_calls(tmp_path) == "", "a usage error must not reach the API"
+
+
+@pytest.mark.parametrize(
+    ("pass_repo", "env_extra", "expect_repo_view"),
+    [
+        (False, {"LOOM_REPO": "acme/widgets"}, False),
+        (False, None, True),
+    ],
+    ids=["LOOM_REPO", "gh-repo-view"],
+)
+def test_pr_repo_resolution(
+    tmp_path: Path,
+    pass_repo: bool,
+    env_extra: dict[str, str] | None,
+    expect_repo_view: bool,
+) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(
+        tmp_path,
+        remote,
+        pr_meta=_pr_meta(remote.pr_head),
+        pass_repo=pass_repo,
+        env_extra=env_extra,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = _stub_calls(tmp_path)
+    assert f"api repos/{PR_REPO}/pulls/{PR_NUMBER}" in calls
+    assert ("repo view" in calls) is expect_repo_view
+
+
+def test_pr_explicit_repo_wins_over_loom_repo(tmp_path: Path) -> None:
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(
+        tmp_path,
+        remote,
+        pr_meta=_pr_meta(remote.pr_head),
+        env_extra={"LOOM_REPO": "someone/elsewhere"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"api repos/{PR_REPO}/pulls/{PR_NUMBER}" in _stub_calls(tmp_path)
+
+
+def test_pr_runs_from_a_subdirectory(tmp_path: Path) -> None:
+    """Champion may invoke the script from anywhere inside the checkout."""
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+    subdir = remote.clone / "anvil" / "lib"
+    assert subdir.is_dir()
+
+    result = _run_pr(
+        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), cwd=subdir
+    )
+    assert result.returncode == 0, result.stderr
+
+
+# --- (h) --pr leaves the --base/--head/--tip contract untouched ----------------
+
+
+def _git_logging_wrapper(tmp_path: Path) -> Path:
+    """A ``git`` shim on PATH that logs every invocation, then runs the real one."""
+    real_git = shutil.which("git", path=STUB_PATH)
+    assert real_git, "tests need a real git under the standard PATH"
+    wrapper = tmp_path / "gitbin" / "git"
+    wrapper.parent.mkdir(exist_ok=True)
+    wrapper.write_text(
+        "\n".join(
+            [
+                "#!/usr/bin/env bash",
+                'echo "$*" >> "$(dirname "$0")/git.log"',
+                f'exec "{real_git}" "$@"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def test_without_pr_makes_no_gh_call_and_no_fetch(
+    repo: Path, tmp_path: Path
+) -> None:
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed\n")
+    _write(repo, "VERSION", "0.11.1\n")
+    _commit(repo, "feat: change the surface and bump")
+    _git(repo, "checkout", "-q", "main")
+
+    wrapper = _git_logging_wrapper(tmp_path)
+    env = {
+        "PATH": f"{wrapper.parent}{os.pathsep}{STUB_PATH}",
+        "HOME": str(repo),
+        "GH_BIN": str(_gh_stub(tmp_path, None)),
+    }
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--base",
+            "main",
+            "--head",
+            "feature",
+            "--tip",
+            "main",
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "VERSION was bumped" in result.stdout
+    git_calls = (tmp_path / "gitbin" / "git.log").read_text(encoding="utf-8")
+    assert not any(
+        line.split(" ")[0] in {"fetch", "pull"} for line in git_calls.splitlines()
+    ), f"--base/--head/--tip must not fetch:\n{git_calls}"
+    assert _stub_calls(tmp_path) == "", "--base/--head/--tip must not call gh"
+
+
+def test_help_documents_pr_mode_without_leaking_code() -> None:
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--help"], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    for needle in ("--pr <number>", "--repo <owner/repo>", "--remote <name>", "GH_BIN"):
+        assert needle in result.stdout, f"--help must document {needle!r}"
+    assert "set -euo pipefail" not in result.stdout, "--help must not leak code"
+    assert "Exit codes" in result.stdout and "0 -" in result.stdout, (
+        "--help must neither truncate nor leak code"
+    )
+
+
+def test_champion_pre_merge_check_is_documented_in_claude_md() -> None:
+    text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    section = text.split("### Installed-surface VERSION discipline", 1)[1]
+    section = section.split("\n### ", 1)[0]
+    assert "check-surface-version-bump.sh --pr <" in section, (
+        "Champion's pre-merge invocation must be documented in the VERSION section"
+    )
+    assert "#1540" in section and "2026-12-02" in section, (
+        "the section must record the operator ruling that kept the in-PR model"
+    )
+    assert "loom:changes-requested" in section, (
+        "exit 1 must route the PR to Doctor via loom:changes-requested"
+    )
+    assert "champion-pr-merge.md" in section and "resync-installed.sh" in section, (
+        "the section must say why the check lives here, not in the vendored command"
+    )
+
+
+def test_scripts_readme_lists_pr_mode() -> None:
+    readme = (REPO_ROOT / "scripts" / "README.md").read_text(encoding="utf-8")
+    row = next(
+        line
+        for line in readme.splitlines()
+        if line.startswith("| `check-surface-version-bump.sh`")
+    )
+    assert "--tip" in row and "--pr <number>" in row

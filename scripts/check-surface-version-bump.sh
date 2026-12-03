@@ -44,6 +44,15 @@
 #     --head <ref>   Git ref/sha to diff TO. Defaults to HEAD.
 #     --tip <ref>    The base branch's CURRENT tip (CI: origin/<base_ref>).
 #                    Optional; see "Concurrent bumps" below.
+#   check-surface-version-bump.sh --pr <number> [--repo <owner/repo>] [--remote <name>]
+#                    Merge-time re-check (#1540): resolve one PR's live
+#                    metadata, fetch its head and the base branch fresh, and
+#                    run the same gate against the base branch's tip right now.
+#                    See "Merge-time re-check (--pr)" below.
+#     --repo <owner/repo>   Only with --pr. Defaults to $LOOM_REPO, then to
+#                    `gh repo view --json nameWithOwner`.
+#     --remote <name>       Only with --pr. The git remote to fetch from
+#                    (default: origin).
 #   check-surface-version-bump.sh --list-paths   # print the watched surface
 #   check-surface-version-bump.sh --help
 #
@@ -66,7 +75,23 @@
 # changed and VERSION was bumped (not exempted by the marker), the head's
 # VERSION must be strictly greater than the tip's (compared with `sort -V`).
 # Known limit: this narrows the race to the time the gate last ran. A sibling
-# can still bump between the last run and the merge; it does not close it.
+# can still bump between the last run and the merge; --pr below re-runs the
+# check at merge time instead of closing it.
+#
+# Merge-time re-check (--pr, #1540): the CI gate ran when the PR head was
+# pushed; a sibling can bump VERSION on the base branch afterwards, so by merge
+# time a green check is minutes stale. --pr re-evaluates one PR against the base
+# branch AS IT IS NOW. One uncached REST call (`gh api
+# repos/<owner/repo>/pulls/<N>`, never a cached read) supplies base.ref,
+# head.sha and the body; PR_BODY is then taken from that live body, overriding
+# the environment. `git fetch` refreshes <remote>/<base_ref>
+# (refs/heads/<base_ref>:refs/remotes/<remote>/<base_ref>) and pulls
+# refs/pull/<N>/head; if the fetched head is not the API's head.sha the PR moved
+# mid-check and nothing is evaluated (exit 2). --base becomes
+# `git merge-base <remote>/<base_ref> <head.sha>`, --tip the live
+# <remote>/<base_ref>, and the existing gate logic decides. GH_BIN names the gh
+# executable (default: gh; tests point it at a stub). Without --pr the script
+# makes no gh call and no fetch.
 #
 # Exit codes:
 #   0 - nothing on the watched surface changed in the diff, OR VERSION was also
@@ -75,7 +100,11 @@
 #   1 - the surface changed, VERSION was not bumped (or, given --tip, is not
 #       newer than the tip's), and no marker is present.
 #   2 - bad usage (missing/invalid --base, --head or --tip, or a VERSION file
-#       that cannot be read for the --tip comparison).
+#       that cannot be read for the --tip comparison). In --pr mode also: a
+#       non-numeric --pr, --pr combined with --base/--head/--tip, no gh, a
+#       failed API call, a failed fetch, a PR head that moved mid-check, or an
+#       unresolvable merge-base. A 2 is "could not evaluate", never a verdict:
+#       retry, do not treat it as a bump defect.
 
 set -euo pipefail
 
@@ -108,6 +137,11 @@ SURFACE_PATHS=(
 BASE=""
 HEAD="HEAD"
 TIP=""
+PR=""
+REPO=""
+REMOTE="origin"
+PR_MODE=0
+HEAD_EXPLICIT=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -117,20 +151,35 @@ while [[ $# -gt 0 ]]; do
       ;;
     --head)
       HEAD="${2:-}"
+      HEAD_EXPLICIT=1
       shift 2
       ;;
     --tip)
       TIP="${2:-}"
       shift 2
       ;;
+    --pr)
+      PR="${2:-}"
+      PR_MODE=1
+      shift 2 || { echo "check-surface-version-bump: --pr expects a pull request number." >&2; exit 2; }
+      ;;
+    --repo)
+      REPO="${2:-}"
+      shift 2 || { echo "check-surface-version-bump: --repo expects <owner/repo>." >&2; exit 2; }
+      ;;
+    --remote)
+      REMOTE="${2:-}"
+      shift 2 || { echo "check-surface-version-bump: --remote expects a remote name." >&2; exit 2; }
+      ;;
     --list-paths)
       printf '%s\n' "${SURFACE_PATHS[@]}"
       exit 0
       ;;
     --help|-h)
-      # Header block: lines 2..78 (through the exit-code table, stopping before
-      # `set -euo pipefail`). Keep in sync if the preamble grows.
-      sed -n '2,78p' "$0" | sed 's/^# \{0,1\}//'
+      # Header block: lines 2 through the line before `set -euo pipefail`, so
+      # the range follows the preamble when it grows. Keep in sync if the
+      # preamble ever needs a `set -euo pipefail` line of its own.
+      sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -139,6 +188,68 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$PR_MODE" -eq 1 ]]; then
+  # --pr derives --base/--head/--tip and PR_BODY itself; anything the caller
+  # passed alongside would silently override part of the live picture.
+  if [[ -n "$BASE" || "$HEAD_EXPLICIT" -eq 1 || -n "$TIP" ]]; then
+    echo "check-surface-version-bump: --pr cannot be combined with --base, --head or --tip; it derives all three from the live PR." >&2
+    exit 2
+  fi
+  if ! [[ "$PR" =~ ^[0-9]+$ ]]; then
+    echo "check-surface-version-bump: --pr expects a pull request number, got '$PR'." >&2
+    exit 2
+  fi
+  GH="${GH_BIN:-gh}"
+  if ! command -v "$GH" >/dev/null 2>&1; then
+    echo "check-surface-version-bump: --pr needs gh, and GH_BIN='$GH' is not an executable on PATH." >&2
+    exit 2
+  fi
+  REPO="${REPO:-${LOOM_REPO:-}}"
+  if [[ -z "$REPO" ]]; then
+    REPO="$("$GH" repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
+  fi
+  if ! [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    echo "check-surface-version-bump: could not determine <owner/repo> (got '${REPO}'); pass --repo or set LOOM_REPO." >&2
+    exit 2
+  fi
+  # One uncached REST call; ref, sha and body are separated by a tab and a
+  # newline, since a PR body may span lines. `--jq` is built into gh, so this
+  # adds no standalone jq dependency. `.body // ""` keeps a bodyless PR from
+  # stringifying to the literal "null".
+  if ! PR_META="$("$GH" api "repos/${REPO}/pulls/${PR}" --jq '.base.ref + "\t" + .head.sha + "\n" + (.body // "")')"; then
+    echo "check-surface-version-bump: could not fetch PR ${REPO}#${PR} through the REST API (API failure, quota, or no such PR). Retry; this is not a VERSION defect." >&2
+    exit 2
+  fi
+  BASE_REF="$(printf '%s\n' "$PR_META" | sed -n '1p' | cut -f1)"
+  API_HEAD_SHA="$(printf '%s\n' "$PR_META" | sed -n '1p' | cut -f2)"
+  PR_BODY="$(printf '%s\n' "$PR_META" | sed '1d')"
+  if [[ -z "$BASE_REF" || ! "$API_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "check-surface-version-bump: unexpected PR metadata for ${REPO}#${PR} (base.ref='${BASE_REF}', head.sha='${API_HEAD_SHA}'). Retry; this is not a VERSION defect." >&2
+    exit 2
+  fi
+  if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags "$REMOTE" "+refs/heads/${BASE_REF}:refs/remotes/${REMOTE}/${BASE_REF}"; then
+    echo "check-surface-version-bump: could not fetch refs/heads/${BASE_REF} from remote '${REMOTE}'. Retry; this is not a VERSION defect." >&2
+    exit 2
+  fi
+  if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags "$REMOTE" "refs/pull/${PR}/head"; then
+    echo "check-surface-version-bump: could not fetch refs/pull/${PR}/head from remote '${REMOTE}'. Retry; this is not a VERSION defect." >&2
+    exit 2
+  fi
+  # FETCH_HEAD lists the requested ref first; auto-followed tags, if any, come
+  # after it marked not-for-merge.
+  FETCHED_HEAD="$(awk '!/not-for-merge/ { print $1; exit }' "$(git rev-parse --git-path FETCH_HEAD)" 2>/dev/null || true)"
+  if [[ "$FETCHED_HEAD" != "$API_HEAD_SHA" ]]; then
+    echo "check-surface-version-bump: PR #${PR} head moved mid-check (API reported ${API_HEAD_SHA}, fetch returned '${FETCHED_HEAD:-nothing}'); not evaluating a head the API did not describe. Retry." >&2
+    exit 2
+  fi
+  if ! BASE="$(git merge-base "${REMOTE}/${BASE_REF}" "$API_HEAD_SHA")"; then
+    echo "check-surface-version-bump: could not compute the merge-base of ${REMOTE}/${BASE_REF} and PR #${PR} head ${API_HEAD_SHA} (unrelated histories?). Retry; this is not a VERSION defect." >&2
+    exit 2
+  fi
+  HEAD="$API_HEAD_SHA"
+  TIP="${REMOTE}/${BASE_REF}"
+fi
 
 if [[ -z "$BASE" ]]; then
   echo "check-surface-version-bump: --base <ref> is required." >&2
