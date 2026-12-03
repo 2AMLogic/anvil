@@ -141,9 +141,20 @@ PR=""
 REPO=""
 REMOTE="origin"
 PR_MODE=0
-HEAD_EXPLICIT=0
+REF_FLAG=""
 
 while [[ $# -gt 0 ]]; do
+  # Check the flag before consuming its operand. Even a trailing --base
+  # with no value is a usage error when --pr supplies the refs.
+  case "$1" in
+    --pr) PR_MODE=1 ;;
+    --base|--head|--tip) REF_FLAG="$1" ;;
+  esac
+  if [[ "$PR_MODE" -eq 1 && -n "$REF_FLAG" ]]; then
+    echo "check-surface-version-bump: --pr cannot be combined with $REF_FLAG (the PR supplies its own refs)." >&2
+    exit 2
+  fi
+
   case "$1" in
     --base)
       BASE="${2:-}"
@@ -151,7 +162,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --head)
       HEAD="${2:-}"
-      HEAD_EXPLICIT=1
       shift 2
       ;;
     --tip)
@@ -160,7 +170,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --pr)
       PR="${2:-}"
-      PR_MODE=1
       shift 2 || { echo "check-surface-version-bump: --pr expects a pull request number." >&2; exit 2; }
       ;;
     --repo)
@@ -190,12 +199,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$PR_MODE" -eq 1 ]]; then
-  # --pr derives --base/--head/--tip and PR_BODY itself; anything the caller
-  # passed alongside would silently override part of the live picture.
-  if [[ -n "$BASE" || "$HEAD_EXPLICIT" -eq 1 || -n "$TIP" ]]; then
-    echo "check-surface-version-bump: --pr cannot be combined with --base, --head or --tip; it derives all three from the live PR." >&2
-    exit 2
-  fi
   if ! [[ "$PR" =~ ^[0-9]+$ ]]; then
     echo "check-surface-version-bump: --pr expects a pull request number, got '$PR'." >&2
     exit 2
@@ -226,6 +229,11 @@ if [[ "$PR_MODE" -eq 1 ]]; then
   PR_BODY="$(printf '%s\n' "$PR_META" | sed '1d')"
   if [[ -z "$BASE_REF" || ! "$API_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
     echo "check-surface-version-bump: unexpected PR metadata for ${REPO}#${PR} (base.ref='${BASE_REF}', head.sha='${API_HEAD_SHA}'). Retry; this is not a VERSION defect." >&2
+    exit 2
+  fi
+  # The gate's watched paths and VERSION pathspec are relative to the worktree root.
+  if ! root=$(git rev-parse --show-toplevel) || ! cd -- "$root"; then
+    echo "check-surface-version-bump: could not enter the worktree root to evaluate PR #${PR}." >&2
     exit 2
   fi
   if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags "$REMOTE" "+refs/heads/${BASE_REF}:refs/remotes/${REMOTE}/${BASE_REF}"; then

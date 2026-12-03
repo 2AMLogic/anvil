@@ -682,7 +682,8 @@ def test_pr_passes_when_bump_is_newer_than_live_tip(tmp_path: Path) -> None:
     assert f"api repos/{PR_REPO}/pulls/{PR_NUMBER}" in _stub_calls(tmp_path)
 
 
-def test_pr_collision_after_base_advances_fails(tmp_path: Path) -> None:
+@pytest.mark.parametrize("subdir", [".", "anvil/lib"])
+def test_pr_collision_after_base_advances_fails(tmp_path: Path, subdir: str) -> None:
     """The PR #1532 race: a green CI check, then a sibling lands the same number.
 
     The clone's ``origin/main`` still reads 0.11.0 -- a ``--tip`` check against
@@ -697,7 +698,9 @@ def test_pr_collision_after_base_advances_fails(tmp_path: Path) -> None:
     )
     assert remote.clone_version_at("origin/main") == "0.11.0"
 
-    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
+    result = _run_pr(
+        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), cwd=remote.clone / subdir
+    )
     assert result.returncode == 1
     assert "0.11.1" in result.stderr
     assert "not newer than" in result.stderr
@@ -880,13 +883,18 @@ def test_pr_non_numeric_is_usage_error(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("flag", ["--base", "--head", "--tip"])
-def test_pr_conflicts_with_explicit_refs(tmp_path: Path, flag: str) -> None:
+@pytest.mark.parametrize(
+    "operand", [("main",), ("",), ()], ids=["ref", "empty", "missing"]
+)
+def test_pr_conflicts_with_explicit_refs(
+    tmp_path: Path, flag: str, operand: tuple[str, ...]
+) -> None:
     remote = _build_pr_remote(
         tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
     )
 
     result = _run_pr(
-        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), args=(flag, "main")
+        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), args=(flag, *operand)
     )
     assert result.returncode == 2
     assert "--pr" in result.stderr
@@ -938,20 +946,6 @@ def test_pr_explicit_repo_wins_over_loom_repo(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert f"api repos/{PR_REPO}/pulls/{PR_NUMBER}" in _stub_calls(tmp_path)
-
-
-def test_pr_runs_from_a_subdirectory(tmp_path: Path) -> None:
-    """Champion may invoke the script from anywhere inside the checkout."""
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
-    subdir = remote.clone / "anvil" / "lib"
-    assert subdir.is_dir()
-
-    result = _run_pr(
-        tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), cwd=subdir
-    )
-    assert result.returncode == 0, result.stderr
 
 
 # --- (h) --pr leaves the --base/--head/--tip contract untouched ----------------
