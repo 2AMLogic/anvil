@@ -14,6 +14,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-03
+
+- **PR #1574**: feat: add --pr merge-time re-check to check-surface-version-bump.sh
+- **Issue #1540** (closed): VERSION-bump collisions keep costing a Doctor round-trip: decide whether to close the residual --tip race
+
 ### 2026-12-02
 
 - **PR #1571**: feat: add linked-install consumer mode (install.sh --link) and --copy switch back
