@@ -683,29 +683,34 @@ def test_pr_passes_when_bump_is_newer_than_live_tip(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("subdir", [".", "anvil/lib"])
-def test_pr_collision_after_base_advances_fails(tmp_path: Path, subdir: str) -> None:
+@pytest.mark.parametrize(
+    "shadow_ref", ["refs/heads/main", f"refs/pull/{PR_NUMBER}/head"]
+)
+def test_pr_collision_after_base_advances_fails(
+    tmp_path: Path, subdir: str, shadow_ref: str
+) -> None:
     """The PR #1532 race: a green CI check, then a sibling lands the same number.
 
-    The clone's ``origin/main`` still reads 0.11.0 -- a ``--tip`` check against
-    it would pass. ``--pr`` must fetch the real tip and refuse.
+    A local branch named origin/main at the old base would mask the tip's
+    VERSION. At the PR head it would make the merge-base diff empty.
     """
     remote = _build_pr_remote(
         tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
     )
+    _git(remote.clone, "fetch", "origin", f"{shadow_ref}:refs/heads/origin/main")
     remote.advance_main(
         {"anvil/skills/memo/SKILL.md": "# memo 0.11.1\n", "VERSION": "0.11.1\n"},
         "feat: sibling bumps to 0.11.1",
     )
-    assert remote.clone_version_at("origin/main") == "0.11.0"
+    assert remote.clone_version_at("refs/remotes/origin/main") == "0.11.0"
 
     result = _run_pr(
         tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), cwd=remote.clone / subdir
     )
-    assert result.returncode == 1
-    assert "0.11.1" in result.stderr
-    assert "not newer than" in result.stderr
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "0.11.1 is not newer than 0.11.1" in result.stderr
     assert "./scripts/version.sh bump patch" in result.stderr
-    assert remote.clone_version_at("origin/main") == "0.11.1", (
+    assert remote.clone_version_at("refs/remotes/origin/main") == "0.11.1", (
         "--pr must refresh the base branch's remote-tracking ref"
     )
 

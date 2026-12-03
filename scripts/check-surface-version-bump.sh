@@ -87,9 +87,9 @@
 # the environment. `git fetch` refreshes <remote>/<base_ref>
 # (refs/heads/<base_ref>:refs/remotes/<remote>/<base_ref>) and pulls
 # refs/pull/<N>/head; if the fetched head is not the API's head.sha the PR moved
-# mid-check and nothing is evaluated (exit 2). --base becomes
-# `git merge-base <remote>/<base_ref> <head.sha>`, --tip the live
-# <remote>/<base_ref>, and the existing gate logic decides. GH_BIN names the gh
+# mid-check and nothing is evaluated (exit 2). --tip is the commit SHA from
+# refs/remotes/<remote>/<base_ref> immediately after the base fetch. --base is
+# the merge-base of that same commit and head.sha. GH_BIN names the gh
 # executable (default: gh; tests point it at a stub). Without --pr the script
 # makes no gh call and no fetch.
 #
@@ -236,8 +236,13 @@ if [[ "$PR_MODE" -eq 1 ]]; then
     echo "check-surface-version-bump: could not enter the worktree root to evaluate PR #${PR}." >&2
     exit 2
   fi
-  if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags "$REMOTE" "+refs/heads/${BASE_REF}:refs/remotes/${REMOTE}/${BASE_REF}"; then
+  BASE_TRACKING_REF="refs/remotes/${REMOTE}/${BASE_REF}"
+  if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags "$REMOTE" "+refs/heads/${BASE_REF}:${BASE_TRACKING_REF}"; then
     echo "check-surface-version-bump: could not fetch refs/heads/${BASE_REF} from remote '${REMOTE}'. Retry; this is not a VERSION defect." >&2
+    exit 2
+  fi
+  if ! TIP="$(git show-ref --verify --hash "$BASE_TRACKING_REF")"; then
+    echo "check-surface-version-bump: could not resolve fetched base ref '$BASE_TRACKING_REF' for PR #${PR}." >&2
     exit 2
   fi
   if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags "$REMOTE" "refs/pull/${PR}/head"; then
@@ -251,12 +256,11 @@ if [[ "$PR_MODE" -eq 1 ]]; then
     echo "check-surface-version-bump: PR #${PR} head moved mid-check (API reported ${API_HEAD_SHA}, fetch returned '${FETCHED_HEAD:-nothing}'); not evaluating a head the API did not describe. Retry." >&2
     exit 2
   fi
-  if ! BASE="$(git merge-base "${REMOTE}/${BASE_REF}" "$API_HEAD_SHA")"; then
-    echo "check-surface-version-bump: could not compute the merge-base of ${REMOTE}/${BASE_REF} and PR #${PR} head ${API_HEAD_SHA} (unrelated histories?). Retry; this is not a VERSION defect." >&2
+  if ! BASE="$(git merge-base "$TIP" "$API_HEAD_SHA")"; then
+    echo "check-surface-version-bump: could not compute the merge-base of ${BASE_TRACKING_REF} (${TIP}) and PR #${PR} head ${API_HEAD_SHA} (unrelated histories?). Retry; this is not a VERSION defect." >&2
     exit 2
   fi
   HEAD="$API_HEAD_SHA"
-  TIP="${REMOTE}/${BASE_REF}"
 fi
 
 if [[ -z "$BASE" ]]; then
