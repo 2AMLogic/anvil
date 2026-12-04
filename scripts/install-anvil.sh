@@ -52,6 +52,17 @@
 #                     pure copy tree. Without it, copy mode refuses a linked
 #                     consumer (issue #1560). A plain copy install needs no
 #                     flag; --dev-style live-edit links are not --link.
+#   --uninstall <consumer>
+#                     Remove a LINKED install from <consumer> (issue #1563;
+#                     INSTALLER-CONTRACT L7) by dispatching scripts/
+#                     uninstall-anvil.sh: the payload symlinks, the linked
+#                     manifest, the generated .anvil/pyproject.toml and the
+#                     Anvil block in CLAUDE.md / AGENTS.md go; everything
+#                     consumer-owned stays; the link root is never touched.
+#                     A copy install is refused. Mutually exclusive with
+#                     --host, --link and --copy; --skills=, --force,
+#                     --fix-tracked and --no-sync are refused; --dry-run
+#                     prints the plan.
 #   -y, --yes         Non-interactive (skip confirmation prompts; also
 #                     auto-enabled when stdin is not a TTY, e.g. CI pipelines
 #                     or `install-anvil.sh . </dev/null`)
@@ -69,6 +80,7 @@
 #   ./scripts/install-anvil.sh --link /tmp/test-repo
 #   ./scripts/install-anvil.sh --link=canary --root /opt/2amlogic /tmp/test-repo
 #   ./scripts/install-anvil.sh --copy /tmp/test-repo
+#   ./scripts/install-anvil.sh --uninstall /tmp/test-repo
 #
 # Layout produced in <target-repo> (issue #230 — uv-runnable consumer install):
 #   .anvil/anvil/                      Importable Python package mirror.
@@ -411,7 +423,7 @@ usage() {
   # range covers through the "Layout produced" header line so --help shows
   # the operator-facing surface (flags + examples + brief layout summary)
   # without dumping the long architectural notes that follow.
-  sed -n '2,102p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,114p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -453,6 +465,9 @@ HOST_PRUNE=false
 LINK_MODE=false
 LINK_CHANNEL=""
 COPY_SWITCH=false
+# --uninstall: remove a linked install (issue #1563, L7) by dispatching
+# scripts/uninstall-anvil.sh.
+UNINSTALL_MODE=false
 # Linked payload symlinks Stage 4.5 found and --copy will remove (filled by
 # refuse_symlinked_destinations).
 COPY_SWITCH_LINKS=()
@@ -507,6 +522,7 @@ while [[ $# -gt 0 ]]; do
     --link)     LINK_MODE=true; shift ;;
     --link=*)   LINK_MODE=true; LINK_CHANNEL="${1#--link=}"; [[ -z "$LINK_CHANNEL" ]] && error "--link= requires a channel name (e.g. --link=stable)"; shift ;;
     --copy)     COPY_SWITCH=true; shift ;;
+    --uninstall) UNINSTALL_MODE=true; shift ;;
     --root)     shift; HOST_ROOT="${1:-}"; [[ -z "$HOST_ROOT" ]] && error "--root requires a directory"; shift ;;
     --root=*)   HOST_ROOT="${1#--root=}"; [[ -z "$HOST_ROOT" ]] && error "--root requires a directory"; shift ;;
     --channel)  shift; HOST_CHANNEL="${1:-}"; [[ -z "$HOST_CHANNEL" ]] && error "--channel requires a name (e.g. stable, canary)"; shift ;;
@@ -538,10 +554,26 @@ done
 # --fix-tracked have nothing to act on. `--link` is likewise its own explicit
 # flag (it rewrites the consumer's layout) and takes no copy-only flag: a
 # linked consumer resolves every skill the channel ships, the payload is
-# immutable, and the venv is the host's.
+# immutable, and the venv is the host's. `--uninstall` is likewise its own
+# explicit flag (it removes a consumer's whole linked install) and takes no
+# host flag and no copy-only flag: there is no skill selection to uninstall.
 host_validate_channel_name() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$1" != "versions" ]] \
     || error "invalid channel name: '$1' (letters, digits, '.', '_' or '-' only, and not 'versions'; e.g. stable, canary)"
+}
+
+uninstall_validate_flags() {
+  [[ -n "$TARGET" ]] \
+    || error "--uninstall requires the consumer repository to uninstall from (got none)"
+  [[ -n "$SKILLS_FILTER" ]] \
+    && error "--skills= is a copy-mode flag and is not valid with --uninstall: a linked uninstall removes every skill link the consumer holds"
+  [[ "$FORCE" == true ]] \
+    && error "--force is a copy-mode flag and is not valid with --uninstall: a linked consumer holds no copies to overwrite"
+  [[ "$FIX_TRACKED" == true ]] \
+    && error "--fix-tracked is a copy-mode flag and is not valid with --uninstall"
+  [[ "$NO_SYNC" == true ]] \
+    && error "--no-sync is a copy-mode flag and is not valid with --uninstall: nothing is installed"
+  return 0
 }
 
 link_validate_flags() {
@@ -567,7 +599,8 @@ host_validate_flags() {
   [[ "$HOST_MODE" == true ]] && modes=$((modes + 1))
   [[ "$LINK_MODE" == true ]] && modes=$((modes + 1))
   [[ "$COPY_SWITCH" == true ]] && modes=$((modes + 1))
-  [[ "$modes" -le 1 ]] || error "--host, --link and --copy are mutually exclusive"
+  [[ "$UNINSTALL_MODE" == true ]] && modes=$((modes + 1))
+  [[ "$modes" -le 1 ]] || error "--host, --link, --copy and --uninstall are mutually exclusive"
   if [[ "$LINK_MODE" == true ]]; then
     link_validate_flags
     return 0
@@ -578,6 +611,9 @@ host_validate_flags() {
     [[ -n "$HOST_ACTIVATE" ]] && error "--activate requires --host"
     [[ "$HOST_LIST" == true ]] && error "--list requires --host"
     [[ "$HOST_PRUNE" == true ]] && error "--prune requires --host"
+    if [[ "$UNINSTALL_MODE" == true ]]; then
+      uninstall_validate_flags
+    fi
     return 0
   fi
   [[ -n "$TARGET" ]] \
@@ -616,6 +652,27 @@ host_validate_flags
 if [[ "$NON_INTERACTIVE" != true ]] && [[ ! -t 0 ]]; then
   NON_INTERACTIVE=true
   note "stdin is not a TTY — proceeding non-interactively (use --yes explicitly to suppress this note)"
+fi
+
+# ----- --uninstall: dispatch to scripts/uninstall-anvil.sh (issue #1563) -----
+# Nothing of the install pipeline below applies: no source skill enumeration,
+# no renderer check, no staging. The uninstaller is a zero-dependency script
+# shipped beside this one (and into every host version tree's scripts/ by
+# host_build_payload), so it runs from this checkout and its exit code is
+# relayed as is: 0 removed (or previewed), 1 refused (a copy install, or a
+# path that is not one of Anvil's links), 2 nothing to uninstall.
+if [[ "$UNINSTALL_MODE" == true ]]; then
+  UNINSTALLER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/uninstall-anvil.sh"
+  [[ -f "$UNINSTALLER" ]] \
+    || error "source checkout missing scripts/uninstall-anvil.sh -- cannot uninstall"
+  TARGET="${TARGET/#\~/$HOME}"
+  UNINSTALL_ARGS=()
+  if [[ "$DRY_RUN" == true ]]; then UNINSTALL_ARGS+=(--dry-run); fi
+  # Non-interactive here means no prompt there; on a terminal the uninstaller
+  # asks before it removes anything, as --link and the copy switch do.
+  if [[ "$NON_INTERACTIVE" == true ]]; then UNINSTALL_ARGS+=(--yes); fi
+  bash "$UNINSTALLER" ${UNINSTALL_ARGS[@]+"${UNINSTALL_ARGS[@]}"} "$TARGET"
+  exit $?
 fi
 
 # ----- Renderer dependency check --------------------------------------------
@@ -2147,6 +2204,17 @@ host_build_payload() {
   else
     warn "source checkout missing scripts/resync-installed.sh -- skipping scripts/"
   fi
+  # The linked-mode uninstaller (issue #1563, L7) travels beside it: a linked
+  # consumer reaches both through its .anvil/scripts link. Copy-mode consumers
+  # do not get it (Stage 8.7 ships the resync script only) -- it refuses a
+  # copy install by design.
+  if [[ -f "$ANVIL_ROOT/scripts/uninstall-anvil.sh" ]]; then
+    mkdir -p "$stage/scripts"
+    cp "$ANVIL_ROOT/scripts/uninstall-anvil.sh" "$stage/scripts/uninstall-anvil.sh"
+    chmod 0755 "$stage/scripts/uninstall-anvil.sh"
+  else
+    warn "source checkout missing scripts/uninstall-anvil.sh -- skipping it"
+  fi
 
   mkdir -p "$stage/agents"
   while IFS= read -r -d '' agent_file; do
@@ -2187,6 +2255,7 @@ host_print_plan() {
   echo "  [dry-run]     skills/<name>/ x ${#ALL_SKILLS[@]}       <- anvil/skills/<name>/ (lib/ included)"
   echo "  [dry-run]     roles/                   <- anvil/roles/"
   echo "  [dry-run]     scripts/resync-installed.sh (0755)"
+  echo "  [dry-run]     scripts/uninstall-anvil.sh (0755)"
   echo "  [dry-run]     claude-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
   echo "  [dry-run]     codex-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
   echo "  [dry-run]     agents/anvil-*.md x $agent_count    <- anvil/agents/"
