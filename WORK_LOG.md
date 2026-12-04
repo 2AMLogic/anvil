@@ -14,6 +14,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-04
+
+- **PR #1572**: feat: linked-mode resync, uninstall, staleness check and anvil:help
+- **Issue #1563** (closed): Linked install mode (4/4): resync, uninstall, staleness check, and anvil:help support (L5/L6/L7)
+
 ### 2026-12-03
 
 - **PR #1574**: feat: add --pr merge-time re-check to check-surface-version-bump.sh
