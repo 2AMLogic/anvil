@@ -123,7 +123,7 @@ fi
 
 # --- 2. Does the diff touch CHANGELOG.md? ------------------------------------
 touches_changelog=0
-if printf '%s\n' "$FILES" | grep -qE '(^|/)CHANGELOG\.md$'; then
+if grep -qE '(^|/)CHANGELOG\.md$' <<<"$FILES"; then
   touches_changelog=1
 fi
 

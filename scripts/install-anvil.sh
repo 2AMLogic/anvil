@@ -3681,7 +3681,7 @@ fi
 copy_skill_body_excluding_lib() {
   local src="$1" dst="$2"
   assert_no_symlink_target "$TARGET" "$dst"
-  rm -rf "$dst" && mkdir -p "$dst" && cp -R "$src/." "$dst/" && rm -rf "$dst/lib"
+  rm -rf "${dst:?}" && mkdir -p "$dst" && cp -R "$src/." "$dst/" && rm -rf "${dst:?}/lib"
   strip_pycache_artifacts "$dst"
 }
 
@@ -4238,7 +4238,6 @@ VOICE_SKILL_SELECTED=false
 for s in "${SELECTED_SKILLS[@]}"; do
   if [[ "$s" == "essay" || "$s" == "memo" ]]; then VOICE_SKILL_SELECTED=true; break; fi
 done
-VOICE_SCAFFOLDED_ANY=false
 if [[ "$VOICE_SKILL_SELECTED" != true ]]; then
   note "no voice-consuming skill (essay/memo) selected; skipping voice-grounding scaffold"
 elif [[ ! -d "$SRC_VOICE_DIR" ]]; then
@@ -4284,7 +4283,7 @@ else
     else
       do_action "scaffold voice-grounding doc at $voice_dst_rel (consumer-owned; tune the <!-- replace me --> placeholders)" \
         copy_file_with_parents "$voice_src" "$voice_dst"
-      [[ "$DRY_RUN" == true ]] || { ok "$voice_dst_rel scaffolded"; VOICE_SCAFFOLDED_ANY=true; }
+      [[ "$DRY_RUN" == true ]] || ok "$voice_dst_rel scaffolded"
     fi
   done
 
