@@ -44,6 +44,9 @@ SCRIPT = REPO_ROOT / "scripts" / "check-surface-version-bump.sh"
 
 MARKER = "<!-- loom:no-surface-change -->"
 
+LARGE_LOG_TAIL_LINES = 8192
+LARGE_LOG_FILLER_LINE = ("filler " * 9)[:63] + "\n"
+
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
@@ -186,6 +189,35 @@ def test_marker_in_commit_message_exempts(repo: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/skills/memo/SKILL.md", "# memo (typo fix)\n")
     _commit(repo, f"docs: fix a typo in the memo skill\n\n{MARKER}\n")
+
+    result = _run(repo)
+    assert result.returncode == 0, result.stderr
+    assert "marker found in a commit message" in result.stdout
+
+
+def test_marker_in_newest_commit_of_a_large_log_exempts(
+    repo: Path, tmp_path: Path
+) -> None:
+    """A marker that IS in the range must not read as absent (#1577).
+
+    The check used to be ``git log … | grep -qF "$MARKER"`` under
+    ``set -o pipefail``. ``git log`` prints newest first and ``grep -q``
+    exits at the first match, so with the marker in the newest commit and
+    512 KiB — eight Linux pipe buffers — of older commit messages still to
+    write, ``git log`` is blocked on a full pipe when ``grep`` goes away,
+    dies of SIGPIPE (141), and ``pipefail`` fails the very pipeline that
+    found the marker: the gate then demands a VERSION bump for a change that
+    was explicitly exempted.
+    """
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed\n")
+    padding = tmp_path / "padding-message.txt"
+    padding.write_text(
+        "chore: long history\n\n" + LARGE_LOG_FILLER_LINE * LARGE_LOG_TAIL_LINES,
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "--allow-empty", "-F", str(padding))
+    _commit(repo, f"docs: fix a typo in critics\n\n{MARKER}\n")
 
     result = _run(repo)
     assert result.returncode == 0, result.stderr

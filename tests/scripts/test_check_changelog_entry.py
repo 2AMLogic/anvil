@@ -133,6 +133,28 @@ def test_worthy_types_fail_with_no_entry_and_no_claim(tmp_path: Path, title: str
     assert "MISSING" in result.stderr
 
 
+def test_changelog_first_in_a_large_diff_still_counts(tmp_path: Path) -> None:
+    """A CHANGELOG.md that IS in the diff must not read as absent (#1577).
+
+    The check used to be ``printf '%s\\n' "$FILES" | grep -qE …`` under
+    ``set -o pipefail``. With thousands of changed files after the first
+    match, ``grep -q`` exits before ``printf`` has written them all, the
+    builtin dies of SIGPIPE (141), and ``pipefail`` fails the pipeline — a
+    PR that carries an entry then trips the false-``yes`` contradiction.
+    """
+    files = "CHANGELOG.md\n" + "".join(
+        f"pkg/module/file-{i:05d}.py\n" for i in range(20000)
+    )
+    result = _run(
+        tmp_path,
+        "feat: add a thing",
+        body="CHANGELOG: yes — Added entry under [Unreleased]\n",
+        files=files,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "OK" in result.stdout
+
+
 def test_false_yes_claim_is_the_loud_failure(tmp_path: Path) -> None:
     """`CHANGELOG: yes` with no CHANGELOG.md in the diff is a contradiction.
 
