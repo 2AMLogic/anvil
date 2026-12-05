@@ -471,12 +471,22 @@ regex — skills disagree on path prefixes.
 
 The `judgment` / `tool_evidence` split codifies the `.review/` vs
 `.audit/` sibling-directory distinction documented in
-`snippets/audit.md`. New audit critics MUST set `kind: tool_evidence`;
-the five v0 audit commands (paper, report, deck, slides, ip-uspto) ship
-prose-only output today and migrate to the canonical contract via
-separate per-skill follow-up issues. The `vision` value is now actively
-used by `VisionCritic` (see `anvil/lib/vision.py` and the
-"Rendered-artifact review" subsection below).
+`snippets/audit.md`. New audit critics MUST set `kind: tool_evidence`.
+Of the eleven shipped `*-audit` commands, three have a command spec
+that references `_review.json` (`paper-audit`, `report-audit`,
+`proposal-audit`); the other eight (`deck-audit`, `slides-audit`,
+`ip-uspto-audit`, `ip-uspto-provisional-audit`, `primer-audit`,
+`spec-audit`, `datasheet-audit`, `memoir-audit`) emit prose plus a
+`scorecard_kind` declaration and no `_review.json`. Even in the three,
+the typed file is a companion write, not a typed
+`<thread>.{N}.audit/_review.json`: `paper-audit`'s conditional
+corpus-audit sibling, and the `.pending/_review.json` the pending-marker
+gate writes from all three. Whether prose plus `scorecard_kind` is the
+end state, or each audit emits `_review.json` with `tool_calls[]`, is an
+open maintainer decision tracked in the repository `ROADMAP.md` § Later.
+The `vision` value is now actively used by `VisionCritic` (see
+`anvil/lib/vision.py` and the "Rendered-artifact review" subsection
+below).
 
 ### `verdict` enum
 
@@ -1027,13 +1037,19 @@ follow-up issues:
   (ip-uspto) pattern is currently inline per-skill. Will be promoted
   to a first-class lib primitive when a third skill needs it.
 - **Per-skill audit-command migration to `kind: tool_evidence`** —
-  the five v0 audit commands (`paper-audit`, `report-audit`,
-  `deck-audit`, `slides-audit`, `ip-uspto-audit`) currently emit prose
-  output plus `scorecard_kind` metadata; migrating each to write
-  `_review.json` with `kind: tool_evidence` and `tool_calls[]` per
-  finding lands as five separate follow-up issues. The framework-level
-  contract is documented in `snippets/audit.md`; the legacy adapter in
-  `critics.py` bridges the gap until migrations land.
+  eight of the eleven shipped audit commands (`deck-audit`,
+  `slides-audit`, `ip-uspto-audit`, `ip-uspto-provisional-audit`,
+  `primer-audit`, `spec-audit`, `datasheet-audit`, `memoir-audit`)
+  emit prose output plus a `scorecard_kind` declaration and do not
+  reference `_review.json`; `paper-audit`, `report-audit` and
+  `proposal-audit` reference it only through companion writes (the
+  corpus-audit sibling, the pending-marker gate), so none of the eleven
+  writes a typed `<thread>.{N}.audit/_review.json` yet. Whether each
+  migrates, or prose plus `scorecard_kind` is the end state, is a
+  maintainer decision tracked in the repository `ROADMAP.md` § Later.
+  The framework-level contract is documented in `snippets/audit.md`;
+  the legacy adapter in `critics.py` bridges the gap until migrations
+  land.
 
 ## See also
 
