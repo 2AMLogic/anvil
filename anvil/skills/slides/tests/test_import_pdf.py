@@ -42,6 +42,17 @@ def _fake_run(pages: dict[int, str]):
     return run
 
 
+def _lines_after_front_matter(deck: str) -> list[str]:
+    lines = deck.splitlines()
+    close = lines[1:].index("---") + 1
+    return lines[close + 1 :]
+
+
+def _marp_slide_count(deck: str) -> int:
+    body = _lines_after_front_matter(deck)
+    return sum(1 for ln in body if ln.strip() == "---") + 1
+
+
 class ImportPdfTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -70,6 +81,23 @@ class ImportPdfTests(unittest.TestCase):
         # `---` in page text must not become a slide break or end the comment.
         self.assertNotIn("Speaker ---", deck)
         self.assertEqual(len(lint_source(deck).infos), 3)
+
+    def test_front_matter_joins_first_slide_without_separator(self) -> None:
+        deck = ip.render_deck_md(["Title slide", "Second page"])
+        body = _lines_after_front_matter(deck)
+        self.assertEqual(
+            next(ln for ln in body if ln.strip()),
+            "![bg fit](figures/slide-01.png)",
+        )
+        self.assertIn("\n---\n\n![bg fit](figures/slide-02.png)", deck)
+
+    def test_imported_deck_marp_slide_count_equals_page_count(self) -> None:
+        two_pages = _fake_run({1: "one", 2: "two"})
+        with mock.patch.object(ip, "_run", side_effect=two_pages):
+            res = ip.import_pdf(self.thread, self.pdf)
+        deck = (res.version_dir / "deck.md").read_text(encoding="utf-8")
+        self.assertEqual(res.pages, 2)
+        self.assertEqual(_marp_slide_count(deck), 2)
 
     def test_lint_reports_info_not_warnings_for_imported_deck(self) -> None:
         res = ip.import_pdf(self.thread, self.pdf)
