@@ -14,6 +14,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-05
+
+- **PR #1580**: fix(scripts): stop pipefail grep -q races; add shellcheck guard test
+- **PR #1579**: docs: refresh ROADMAP Now/Next/Blocked as of 8ab33563 and correct the audit-command migration note
+- **Issue #1578** (closed): Refresh ROADMAP.md Now/Next/Blocked and correct the audit-command migration note in anvil/lib/README.md
+- **Issue #1577** (closed): Fix shellcheck warnings in scripts/ (two pipefail grep -q races) and add a shellcheck guard test
+
 ### 2026-12-04
 
 - **PR #1572**: feat: linked-mode resync, uninstall, staleness check and anvil:help
