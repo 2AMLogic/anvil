@@ -894,6 +894,7 @@ def render_pdf_to_pngs(
         raise FileNotFoundError(f"PDF not found: {pdf}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    effective_timeout = _resolve_timeout(timeout)
     if shutil.which("pdftoppm") is not None:
         # Primary path.
         cmd = [
@@ -904,7 +905,6 @@ def render_pdf_to_pngs(
             str(pdf),
             str(out_dir / "page"),
         ]
-        effective_timeout = _resolve_timeout(timeout)
         try:
             result = subprocess.run(
                 cmd,
@@ -927,6 +927,7 @@ def render_pdf_to_pngs(
     # Fallback: pdf2image (Python wrapper around the same library).
     try:
         from pdf2image import convert_from_path  # type: ignore
+        from pdf2image.exceptions import PDFPopplerTimeoutError  # type: ignore
     except ImportError as exc:
         raise RenderError(
             "Neither pdftoppm (poppler-utils) nor pdf2image is "
@@ -935,7 +936,10 @@ def render_pdf_to_pngs(
             "or `pip install pdf2image`."
         ) from exc
 
-    images = convert_from_path(str(pdf), dpi=dpi)
+    try:
+        images = convert_from_path(str(pdf), dpi=dpi, timeout=effective_timeout)
+    except PDFPopplerTimeoutError as exc:
+        raise RenderError(f"pdf2image timed out after {effective_timeout:g}s") from exc
     out_paths: List[Path] = []
     for i, image in enumerate(images, start=1):
         path = out_dir / f"page-{i}.png"

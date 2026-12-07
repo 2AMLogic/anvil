@@ -132,10 +132,12 @@ from anvil.lib.review_schema import (
 )
 from anvil.lib.sidecar import write_critic_review_dir
 from anvil.lib.vision import (
+    CRITIQUE_FIELDS,
     VisionCallback,
     VisionCritic,
     VisionDimension,
     VisionRubric,
+    validate_critique_payload,
 )
 
 
@@ -859,6 +861,7 @@ def critique_version_dir(
     version_dir: Path,
     *,
     callback: Optional[VisionCallback] = None,
+    payload_for_figure: Optional[Callable[[FigureRecord], dict]] = None,
     model: Optional[str] = None,
     provider: Optional[str] = None,
     cache: Optional[FigureVLMCache] = None,
@@ -886,6 +889,9 @@ def critique_version_dir(
         the default :class:`VisionCritic` path tries the Anthropic SDK
         (which requires ``anthropic`` + ``ANTHROPIC_API_KEY``). Tests
         ALWAYS pass a stub callback.
+    payload_for_figure
+        Lookup for pre-evaluated figures. Supplied assessments bypass VLM
+        calls and their content-hash cache, including for identical images.
     model
         Anthropic model id surfaced on ``Review.model``. Defaults to the
         :class:`VisionCritic` default.
@@ -966,13 +972,9 @@ def critique_version_dir(
     )
 
     for figure in records:
-        prompt = build_figure_content_prompt(
-            caption=figure_captions.get(figure.label),
-            adjacency=figure_adjacency.get(figure.label),
-            figure_label=figure.label,
-        )
-        cached = cache.get(figure.content_hash)
-        if cached is not None:
+        if payload_for_figure is not None:
+            payload = payload_for_figure(figure)
+        elif (cached := cache.get(figure.content_hash)) is not None:
             payload = cached
             result.cache_hits += 1
         else:
@@ -985,6 +987,11 @@ def critique_version_dir(
                     f"skipping VLM pass for this figure."
                 )
                 continue
+            prompt = build_figure_content_prompt(
+                caption=figure_captions.get(figure.label),
+                adjacency=figure_adjacency.get(figure.label),
+                figure_label=figure.label,
+            )
             if callback is not None:
                 payload = callback([figure.path], prompt)
             else:
@@ -1048,10 +1055,8 @@ def write_review_dir(
 # ---------------------------------------------------------------------------
 
 
-def _build_payload_callback(
-    raw_payload: Any, version_dir: Path
-) -> VisionCallback:
-    """Adapt a JSON payload loaded via ``--from-payload`` into a VisionCallback.
+def _build_payload_lookup(raw_payload: Any) -> Callable[[FigureRecord], dict]:
+    """Bind assessments from ``--from-payload`` by figure identity or position.
 
     Supports three convenient JSON shapes:
     1. A single VLM payload dict (``{"scores": [...], ...}``) reused for all figures.
@@ -1059,13 +1064,12 @@ def _build_payload_callback(
        level or under a ``"figures"`` key).
     3. A list of VLM payload dicts (matching by ``label``/``figure`` or position).
     """
-    if isinstance(raw_payload, dict) and (
-        "scores" in raw_payload
-        or "findings" in raw_payload
-        or "critical_flags" in raw_payload
-    ):
-        return lambda _images, _prompt: raw_payload
+    if isinstance(raw_payload, dict) and any(key in raw_payload for key in CRITIQUE_FIELDS):
+        shared = validate_critique_payload(raw_payload)
+        return lambda _figure: shared
 
+    by_label = {}
+    unlabeled = []
     if isinstance(raw_payload, dict):
         mapping = raw_payload.get("figures", raw_payload)
         if not isinstance(mapping, dict):
@@ -1074,63 +1078,32 @@ def _build_payload_callback(
                 "figure labels to VLM payloads."
             )
 
-        def _from_map(images: List[Path], _prompt: str) -> dict:
-            img = images[0]
-            candidates = [str(img), img.name]
-            try:
-                candidates.insert(0, str(img.resolve().relative_to(version_dir.resolve())))
-            except ValueError:
-                pass
-            if img.stem.startswith("page-"):
-                candidates.insert(0, img.stem)
-            for key in candidates:
-                if key in mapping:
-                    entry = mapping[key]
-                    if not isinstance(entry, dict):
-                        raise ValueError(
-                            f"--from-payload entry for {key!r} must be a JSON object."
-                        )
-                    return entry
-            raise ValueError(
-                f"--from-payload mapping missing figure {candidates[0]!r}; "
-                f"available keys: {sorted(mapping.keys())}"
-            )
+        by_label = {key: validate_critique_payload(entry) for key, entry in mapping.items()}
+    elif isinstance(raw_payload, list):
+        for item in raw_payload:
+            entry = validate_critique_payload(item)
+            label = entry.get("label", entry.get("figure"))
+            if label is None:
+                unlabeled.append(entry)
+            elif not isinstance(label, str) or not label or label in by_label:
+                raise ValueError(f"--from-payload requires a unique figure label, got {label!r}")
+            else:
+                by_label[label] = entry
+    else:
+        raise ValueError("--from-payload JSON must be an object or array of per-figure payloads")
 
-        return _from_map
+    positional = iter(unlabeled)
 
-    if isinstance(raw_payload, list):
-        by_label = {
-            item.get("label") or item.get("figure"): item
-            for item in raw_payload
-            if isinstance(item, dict) and (item.get("label") or item.get("figure"))
-        }
-        idx_box = [0]
+    def lookup(figure: FigureRecord) -> dict:
+        for key in (figure.label, str(figure.path), figure.path.name, figure.path.stem):
+            if key in by_label:
+                return by_label.pop(key)
+        entry = next(positional, None)
+        if entry is None:
+            raise ValueError(f"--from-payload missing assessment for {figure.label!r}")
+        return entry
 
-        def _from_list(images: List[Path], _prompt: str) -> dict:
-            img = images[0]
-            for key in (img.stem, img.name, str(img)):
-                if key in by_label:
-                    return by_label[key]
-            try:
-                rel = str(img.resolve().relative_to(version_dir.resolve()))
-                if rel in by_label:
-                    return by_label[rel]
-            except ValueError:
-                pass
-            if idx_box[0] < len(raw_payload):
-                entry = raw_payload[idx_box[0]]
-                idx_box[0] += 1
-                if isinstance(entry, dict):
-                    return entry
-            raise ValueError(
-                f"--from-payload list exhausted or unmatched for figure {img}"
-            )
-
-        return _from_list
-
-    raise ValueError(
-        "--from-payload JSON must be an object or array of per-figure payloads."
-    )
+    return lookup
 
 
 def _build_cli_parser() -> "object":
@@ -1203,12 +1176,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     version_dir = Path(args.version_dir)
 
-    callback: Optional[VisionCallback] = None
+    payload_for_figure = None
     if args.from_payload is not None:
         payload_path = Path(args.from_payload)
         try:
             raw_payload = json.loads(payload_path.read_text(encoding="utf-8"))
-            callback = _build_payload_callback(raw_payload, version_dir)
+            payload_for_figure = _build_payload_lookup(raw_payload)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             print(f"error: invalid --from-payload ({payload_path}): {exc}", file=sys.stderr)
             return 2
@@ -1216,7 +1189,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         result = critique_version_dir(
             version_dir,
-            callback=callback,
+            payload_for_figure=payload_for_figure,
             model=args.model,
             provider=args.provider,
             pdf_dpi=args.pdf_dpi,

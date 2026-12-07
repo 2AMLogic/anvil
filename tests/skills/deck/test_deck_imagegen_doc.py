@@ -372,4 +372,8 @@ def test_deck_figures_references_imagegen_as_parallel_asset_path():
 def test_deck_imagegen_documents_gemini_and_agy_fallback():
     body = _read(IMAGEGEN_MD)
     assert "gemini_backend" in body
-    assert "image-generator" in body
+    procedure = body.split("## Procedure", 1)[1].split("## Failure modes", 1)[0]
+    selection = procedure.index("agy:image-generator")
+    assert procedure.index("generative-eligible") < selection < procedure.index("importlib.import_module")
+    journal_step = procedure.split("13. **Write PNG + journal entry**", 1)[1].split("14. ", 1)[0]
+    assert '"agy:image-generator"' in journal_step

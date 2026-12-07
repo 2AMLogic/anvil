@@ -82,6 +82,7 @@ DEFAULT_MODEL = "claude-opus-4-7-20251022"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-pro"
 DEFAULT_VLM_TIMEOUT_S = 120.0
 _SUPPORTED_PROVIDERS = frozenset({"anthropic", "gemini", "agy"})
+CRITIQUE_FIELDS = ("scores", "findings", "critical_flags")
 
 
 # ---------------------------------------------------------------------------
@@ -599,7 +600,7 @@ class VisionCritic:
                 if isinstance(p, dict) and "text" in p
             ]
         raw = "\n".join(text_parts) if text_parts else ""
-        return _parse_json_payload(raw)
+        return validate_critique_payload(_parse_json_payload(raw))
 
     def _call_agy(self, images: List[Path], prompt: str) -> dict:
         """Headless ``agy -p ... --output-format json`` VLM fallback."""
@@ -637,15 +638,16 @@ class VisionCritic:
                 f"agy VLM failed (exit {proc.returncode}): {detail}"
             )
         outer = _parse_json_payload(proc.stdout)
-        if any(k in outer for k in ("scores", "findings", "critical_flags")):
-            return outer
-        for key in ("result", "response", "text", "content", "output"):
-            val = outer.get(key)
-            if isinstance(val, dict):
-                return val
-            if isinstance(val, str) and val.strip():
-                return _parse_json_payload(val)
-        return outer
+        if not any(field in outer for field in CRITIQUE_FIELDS):
+            for key in ("result", "response", "text", "content", "output"):
+                value = outer.get(key)
+                if isinstance(value, dict):
+                    outer = value
+                    break
+                if isinstance(value, str) and value.strip():
+                    outer = _parse_json_payload(value)
+                    break
+        return validate_critique_payload(outer)
 
     def _call_anthropic(self, images: List[Path], prompt: str) -> dict:
         """Default path: invoke the Anthropic SDK and return the JSON payload."""
@@ -776,6 +778,25 @@ class VisionCritic:
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 
 
+def validate_critique_payload(payload: Any) -> dict:
+    """Validate the sections of an agent assessment before score roll-up."""
+    if not isinstance(payload, dict) or not any(key in payload for key in CRITIQUE_FIELDS):
+        raise ValueError("expected a critique object with scores, findings, or critical_flags")
+    for key in CRITIQUE_FIELDS:
+        rows = payload.get(key, [])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"critique {key} must be an array of objects")
+    for row in payload.get("scores", []):
+        if not isinstance(row.get("dimension"), str) or not row["dimension"].strip():
+            raise ValueError("critique scores require a dimension name")
+        if "score" not in row or (row["score"] is not None and type(row["score"]) is not int):
+            raise ValueError("critique scores require an integer score or null")
+    for row in payload.get("findings", []):
+        if "severity" in row and not isinstance(row["severity"], str):
+            raise ValueError("critique finding severity must be a string")
+    return payload
+
+
 def _parse_json_payload(text: str) -> dict:
     """Parse a JSON payload from a model's text response.
 
@@ -789,16 +810,15 @@ def _parse_json_payload(text: str) -> dict:
     if not text:
         raise ValueError("VLM returned empty text")
     try:
-        return json.loads(text)
+        decoded = json.loads(text)
     except json.JSONDecodeError:
-        pass
-    match = _JSON_OBJECT.search(text)
-    if match is None:
-        raise ValueError(
-            "VLM response did not contain a JSON object: "
-            f"{text[:200]!r}"
-        )
-    return json.loads(match.group(0))
+        match = _JSON_OBJECT.search(text)
+        if match is None:
+            raise ValueError(f"VLM response did not contain a JSON object: {text[:200]!r}")
+        decoded = json.loads(match.group(0))
+    if not isinstance(decoded, dict):
+        raise ValueError("VLM response must be a JSON object")
+    return decoded
 
 
 __all__ = [

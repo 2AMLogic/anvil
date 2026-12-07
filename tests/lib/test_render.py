@@ -44,6 +44,29 @@ from anvil.lib.render import (
 # ---------------------------------------------------------------------------
 
 
+def test_pdf2image_fallback_translates_timeout(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+
+    class PDFPopplerTimeoutError(Exception):
+        pass
+
+    pdf = tmp_path / "slides.pdf"
+    pdf.touch()
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    monkeypatch.setenv("ANVIL_RENDER_TIMEOUT_S", "3")
+    wrapper = ModuleType("pdf2image")
+    wrapper.convert_from_path = MagicMock(side_effect=PDFPopplerTimeoutError)
+    exceptions = ModuleType("pdf2image.exceptions")
+    exceptions.PDFPopplerTimeoutError = PDFPopplerTimeoutError
+    monkeypatch.setitem(sys.modules, "pdf2image", wrapper)
+    monkeypatch.setitem(sys.modules, "pdf2image.exceptions", exceptions)
+
+    with pytest.raises(RenderError, match="pdf2image timed out after 3s"):
+        render_pdf_to_pngs(pdf, tmp_path / "pages")
+    wrapper.convert_from_path.assert_called_once_with(str(pdf), dpi=150, timeout=3)
+
+
 def test_module_exports_four_renderers():
     """AC1: the four documented renderer functions are exported."""
     assert callable(render.render_marp_to_pdf)

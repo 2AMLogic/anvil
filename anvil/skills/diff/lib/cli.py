@@ -19,16 +19,14 @@ Runnable as::
 (from a consumer install; from the anvil source repo the path is
 ``anvil/skills/diff/lib/cli.py``).
 
-Read-only over every INPUT path in all three modes -- the only path this
-CLI ever writes to is ``--out`` (an operator-chosen NEW output path), and
-only when that flag is passed. The default behavior (serve, or
-``--no-serve`` with no ``--out``) writes nothing to disk at all.
+Inputs are read-only in all three modes. Non-interactive runs report an
+output path, using a private temporary HTML file when ``--out`` is omitted.
+Explicit ``--no-serve`` without ``--out`` streams HTML to stdout.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import sys
 import tempfile
@@ -124,7 +122,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "Start the localhost server even when ANTIGRAVITY_AGENT is set "
-            "(overrides the non-blocking agent default)."
+            "or stdout is redirected."
         ),
     )
     parser.add_argument(
@@ -320,12 +318,13 @@ def main(argv: Optional[list] = None) -> int:
 
     agy_env = os.environ.get("ANTIGRAVITY_AGENT", "").strip()
     is_agy_agent = bool(agy_env) and agy_env.lower() not in ("0", "false")
-    if is_agy_agent and not args.serve:
+    if not args.serve and (is_agy_agent or not sys.stdout.isatty()):
         if not args.out:
-            digest = hashlib.sha256(page.encode("utf-8")).hexdigest()[:12]
-            tmp_out = Path(tempfile.gettempdir()) / f"anvil-diff-{digest}.html"
-            tmp_out.write_text(page, encoding="utf-8")
-            print(f"wrote {tmp_out}")
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", prefix="anvil-diff-", suffix=".html", delete=False
+            ) as output:
+                output.write(page)
+            print(f"wrote {output.name}")
         return 0
 
     httpd = server.build_server(page, port=args.port)

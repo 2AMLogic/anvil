@@ -7,8 +7,8 @@ description: Local, read-only, word-level side-by-side prose diff viewer — anv
 
 Utility skill. Renders a word-level, side-by-side HTML diff between two
 prose sources and serves it locally for interactive review. **Strictly
-read-only over every input path** — the only path it can ever write to
-is an operator-named `--out` file, and only when that flag is passed.
+read-only over every input path**. File output goes to `--out` or to an
+owner-only temporary HTML file.
 
 ## Usage
 
@@ -26,7 +26,7 @@ Shared flags (all three modes):
 --lint {left,right,both,none}   # rhetoric-lint overlay side(s); default: right
 --port <N>                 # bind this port instead of an OS-assigned one
 --no-serve                  # print the HTML to stdout instead of serving it
---serve                     # force starting the server even when ANTIGRAVITY_AGENT is set
+--serve                     # start the server even in Antigravity or with redirected stdout
 --out <path>                # also write the rendered HTML to this path (use `--out <path> --no-serve` for non-blocking file output)
 ```
 
@@ -115,8 +115,8 @@ HTML string (no CDN assets, no `<script>`). Then:
   OS-assigned ephemeral port (or `--port`) and
   `serve_until_interrupt` prints the URL and serves until `Ctrl+C`,
   closing the socket cleanly on exit. In Antigravity (`ANTIGRAVITY_AGENT`
-  set), default is non-blocking (writes HTML to `--out` or a temp file
-  printed to stdout and exits `0`) unless `--serve` is passed; when
+  set) or with non-TTY stdout, the CLI writes HTML to `--out` or a new
+  private temp file, reports its path and exits `0`. To override this when
   launching a live server from an agent tool, use `--serve` with
   `IsDaemon: true`.
 - `--out <path> --no-serve`: write the HTML to `<path>` and exit `0`
@@ -124,8 +124,7 @@ HTML string (no CDN assets, no `<script>`). Then:
 - `--no-serve`: skip the server; print the HTML to stdout (unless
   `--out` was also given, in which case only the write-confirmation
   line prints).
-- `--out <path>`: also write the HTML to `<path>` — the ONLY path this
-  command ever writes to, and only on this explicit flag.
+- `--out <path>` writes the HTML to the specified file.
 
 ## Failure modes
 

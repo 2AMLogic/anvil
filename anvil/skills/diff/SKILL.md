@@ -30,13 +30,9 @@ It is the eighth utility skill (alongside `anvil:project-migrate`,
 `anvil:rubric-rebackport`, `anvil:project-share`, `anvil:project-scout`,
 `anvil:project-photos`, `anvil:project-book`, `anvil:help`) and, like
 `anvil:help`, is **strictly read-only** — it never writes into a version
-dir, an origin file, or any other input path. The only path it ever
-writes is an operator-chosen `--out` file, and only when that flag is
-passed; the default behavior (serve, or `--no-serve` with no `--out`)
-writes nothing to disk at all. It is also the first utility skill that
-produces a **transient view** rather than a filesystem artifact — a
-genuinely new output category for anvil (see the issue's "open questions
-for curation").
+dir, an origin file, or any other input path. Non-interactive runs write
+HTML to `--out` or print the path of an owner-only temporary file.
+Explicit `--no-serve` without `--out` prints the HTML itself.
 
 ## Why it exists
 
@@ -135,8 +131,8 @@ usable page with that section simply omitted — never an exception. See
    `anvil.lib.prose_diff.render_html`.
 6. Serve it via `lib/server.py` (`build_server` +
    `serve_until_interrupt`), printing the URL — or, with `--no-serve`
-   (or automatically when `ANTIGRAVITY_AGENT` is set and `--serve` is not
-   passed), write/print the HTML non-blockingly and exit `0`. When
+   (or automatically with `ANTIGRAVITY_AGENT` set or non-TTY stdout), write/print
+   the HTML and exit `0`. Explicit `--serve` starts the server. When
    invoking the server inside an agent environment (`--serve`), run the
    command with `IsDaemon: true` so it does not block the sync ceiling.
 
@@ -144,9 +140,7 @@ usable page with that section simply omitted — never an exception. See
 
 None. `anvil:diff` has no thread, no version dir, no critic sibling, no
 rubric of its own — a single read-only invocation per run, like
-`anvil:help`. Unlike `anvil:help` (which writes nothing at all), this
-skill can optionally write ONE operator-named output file (`--out`), but
-never touches an input path.
+`anvil:help`.
 
 ## Non-goals (v1)
 
@@ -186,5 +180,4 @@ pattern). Files (per the #58 distinct-filename convention):
 - `anvil/skills/diff/tests/test_diff_cli.py` — all three modes end to
   end, stdlib-only module-level imports, error paths.
 - `anvil/skills/diff/tests/test_diff_readonly.py` — SHA-256 zero-mutation
-  contract across all three modes plus the `--out`-is-the-only-write
-  contract.
+  contract across all three modes and explicit `--out` handling.

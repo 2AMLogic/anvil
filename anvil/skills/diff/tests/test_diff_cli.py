@@ -248,6 +248,7 @@ class TestCliAgentNonBlockingGuard(unittest.TestCase):
             right.write_text("New sentence.\n", encoding="utf-8")
 
             buf = io.StringIO()
+            buf.isatty = lambda: True
             with mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}, clear=False):
                 with mock.patch("http.server.HTTPServer.serve_forever") as mock_serve:
                     with contextlib.redirect_stdout(buf):
@@ -261,6 +262,7 @@ class TestCliAgentNonBlockingGuard(unittest.TestCase):
             written_path = Path(out.removeprefix("wrote ").strip())
             try:
                 self.assertTrue(written_path.is_file())
+                self.assertEqual(written_path.stat().st_mode & 0o077, 0)
                 self.assertIn("<!DOCTYPE html>", written_path.read_text(encoding="utf-8"))
             finally:
                 written_path.unlink(missing_ok=True)
@@ -317,7 +319,25 @@ class TestCliAgentNonBlockingGuard(unittest.TestCase):
             self.assertEqual(rc, 0)
             mock_serve.assert_called_once()
 
-    def test_unset_antigravity_agent_serves_by_default(self) -> None:
+    def test_unset_antigravity_agent_with_redirected_stdout_writes_file(self) -> None:
+        from unittest import mock
+
+        with TemporaryDirectory() as td:
+            doc = Path(td) / "source.md"
+            doc.write_text("Private draft.", encoding="utf-8")
+            with (
+                mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT": ""}),
+                mock.patch("http.server.HTTPServer.serve_forever", side_effect=AssertionError),
+                contextlib.redirect_stdout(io.StringIO()) as buf,
+            ):
+                self.assertEqual(cli.main(["files", str(doc), str(doc), "--lint", "none"]), 0)
+            path = Path(buf.getvalue().strip().removeprefix("wrote "))
+            try:
+                self.assertIn("Private draft.", path.read_text(encoding="utf-8"))
+            finally:
+                path.unlink(missing_ok=True)
+
+    def test_unset_antigravity_agent_serves_by_default_on_tty(self) -> None:
         from unittest import mock
 
         with TemporaryDirectory() as td:
@@ -330,6 +350,7 @@ class TestCliAgentNonBlockingGuard(unittest.TestCase):
                 k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"
             }
             buf = io.StringIO()
+            buf.isatty = lambda: True
             with mock.patch.dict(os.environ, env_without_agy, clear=True):
                 with mock.patch(
                     "http.server.HTTPServer.serve_forever",

@@ -571,6 +571,23 @@ def test_gemini_vlm_backend_via_gemini_api_key(tmp_path, monkeypatch):
     assert captured["timeout"] is not None and captured["timeout"] > 0
 
 
+def test_gemini_rejects_candidate_without_critique_fields(tmp_path, monkeypatch):
+    import io
+
+    img = tmp_path / "page.png"
+    img.write_bytes(b"png")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    candidate = {"content": {"parts": [{"text": '{"error":"no response"}'}]}}
+    response = json.dumps({"candidates": [candidate]}).encode()
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(response))
+
+    with pytest.raises(ValueError, match="expected a critique"):
+        VisionCritic(provider="gemini").critique(
+            images=[img], rubric=default_vision_rubric(),
+            version_dir="acme.1", rendered_artifact="deck.pdf",
+        )
+
+
 def test_gemini_vlm_backend_via_google_api_key_and_explicit_model(tmp_path, monkeypatch):
     """GOOGLE_API_KEY or explicit gemini-* model routes to Gemini."""
     import urllib.request

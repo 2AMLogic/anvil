@@ -908,7 +908,7 @@ class TestFromPayloadAndFallback(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             version_dir = _make_version_dir(Path(tmp))
             _write_figures_dir_png(version_dir, "hero.png", _PNG_NAVY_1x1)
-            _write_figures_dir_png(version_dir, "chart.png", _PNG_OFFBRAND_1x1)
+            _write_figures_dir_png(version_dir, "chart.png", _PNG_NAVY_1x1)
 
             payload_map = {
                 "figures/hero.png": _clean_payload(),
@@ -1011,6 +1011,59 @@ class TestFromPayloadAndFallback(unittest.TestCase):
             self.assertTrue(result.passed())
             self.assertEqual(result.vlm_calls, 1)
             self.assertEqual(mock_open.call_count, 1)
+
+
+def test_labeled_payload_is_reserved_for_its_figure(tmp_path, capsys):
+    version_dir = _make_version_dir(tmp_path)
+    for name in ("a.png", "b.png", "c.png"):
+        _write_figures_dir_png(version_dir, name)
+    payload_file = tmp_path / "critiques.json"
+    payload_file.write_text(json.dumps([
+        {"label": "figures/b.png", **_clean_payload(on_brand=1)},
+        _clean_payload(),
+        _clean_payload(caption=0),
+    ]))
+    assert main([str(version_dir), "--from-payload", str(payload_file), "--write-review"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["cache_hits"] == report["vlm_calls"] == 0
+    assert [(f["dimension"], f["evidence_span"].split("figure=")[1]) for f in report["findings"]] == [
+        (DIM_ON_BRAND, "figures/b.png"),
+        (DIM_CAPTION_GROUNDING, "figures/c.png"),
+    ]
+
+
+@pytest.mark.parametrize("payload", [
+    {"scores": None},
+    {"figures/hero.png": {"error": "no response"}},
+    [{"findings": ["unstructured"]}],
+    [{"scores": [{"dimension": [], "score": 3}]}],
+    [{"label": "other.png", **_clean_payload()}],
+])
+def test_invalid_offline_critique_exits_before_writing_review(tmp_path, capsys, payload):
+    version_dir = _make_version_dir(tmp_path)
+    _write_figures_dir_png(version_dir, "hero.png")
+    payload_file = tmp_path / "critiques.json"
+    payload_file.write_text(json.dumps(payload))
+    assert main([str(version_dir), "--from-payload", str(payload_file), "--write-review"]) == 2
+    assert "error:" in capsys.readouterr().err
+    assert not version_dir.with_name(f"{version_dir.name}.{SIBLING_SUFFIX}").exists()
+
+
+@pytest.mark.parametrize("outer", [
+    {"error": "no response"},
+    {"result": {"error": "no response"}},
+    {"text": json.dumps({"scores": None})},
+    ["not a critique"],
+])
+def test_invalid_agy_critique_exits_before_writing_review(tmp_path, monkeypatch, capsys, outer):
+    version_dir = _make_version_dir(tmp_path)
+    _write_figures_dir_png(version_dir, "hero.png")
+    monkeypatch.setattr("anvil.lib.vision.shutil.which", lambda name: "/bin/agy")
+    response = mock.Mock(returncode=0, stdout=json.dumps(outer))
+    monkeypatch.setattr("anvil.lib.vision.subprocess.run", mock.Mock(return_value=response))
+    assert main([str(version_dir), "--provider", "agy", "--write-review"]) == 2
+    assert "error:" in capsys.readouterr().err
+    assert not version_dir.with_name(f"{version_dir.name}.{SIBLING_SUFFIX}").exists()
 
 
 if __name__ == "__main__":
