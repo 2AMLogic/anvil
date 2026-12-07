@@ -1945,7 +1945,7 @@ license = { text = "MIT" }
 #     transitively required by \`from anvil.lib import ...\` — see issue
 #     #231 for the canary reproducer.
 dependencies = [
-    "pydantic>=2.14.3",
+    "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
 ]
 
@@ -2150,7 +2150,7 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 
 dependencies = [
-    "pydantic>=2.14.3",
+    "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
 ]
 
