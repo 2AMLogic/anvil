@@ -14,6 +14,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-07
+
+- **Issue #1559** (closed): Linked install mode: decide the override and environment model, then build it
+
+### 2026-12-06
+
+- **PR #1583**: fix(slides): drop the empty leading Marp slide in imported decks
+- **Issue #1381** (closed): Follow-on from PR #1379: verify slides-import against real poppler output
+- **Issue #1570** (closed): Live check: Claude Code subagent discovery through a linked .claude/agents/anvil directory (linked layout, #1562)
+
 ### 2026-12-05
 
 - **PR #1580**: fix(scripts): stop pipefail grep -q races; add shellcheck guard test
