@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 
+from anvil.lib.harness import format_skill_cmd
 from anvil.lib.latest_resolution import resolve_latest
 
 # Lifecycle state labels. Ordered by lifecycle rank (low → high); the
@@ -281,21 +282,21 @@ def _read_audit_state(audit_dir: Path) -> str:
 def _next_command(state: str, artifact_type: Optional[str]) -> Optional[str]:
     """Recommended next lifecycle command for a thread state.
 
-    Uses the BRIEF ``artifact_type`` to name the skill namespace (e.g.
-    ``/anvil:memo revise``). ``None`` (rendered ``—``) when the thread is
-    quality-clear (READY / AUDITED).
+    Uses the BRIEF ``artifact_type`` to name the skill (e.g.
+    ``/anvil:memo-revise`` or ``/anvil-memo revise``). ``None`` (rendered
+    ``—``) when the thread is quality-clear (READY / AUDITED).
     """
-    ns = f"/anvil:{artifact_type}" if artifact_type else "/anvil:<skill>"
+    skill = artifact_type or "<skill>"
     if state == STATE_EMPTY:
-        return f"{ns} draft"
+        return format_skill_cmd(skill, phase="draft")
     if state in (STATE_DRAFTED, STATE_UNKNOWN):
-        return f"{ns} review"
+        return format_skill_cmd(skill, phase="review")
     if state == STATE_REVIEWED:
-        return f"{ns} revise"
+        return format_skill_cmd(skill, phase="revise")
     if state == STATE_REVISED:
-        return f"{ns} review"
+        return format_skill_cmd(skill, phase="review")
     if state == STATE_READY:
-        return f"{ns} audit"
+        return format_skill_cmd(skill, phase="audit")
     # AUDITED — quality-clear, nothing recommended.
     return None
 

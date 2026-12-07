@@ -40,6 +40,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from anvil.lib.harness import format_skill_cmd
+
 
 # --------------------------------------------------------------------------
 # Manifest parsing
@@ -454,10 +456,14 @@ def _start_here_pointer(model: InstallModel) -> str | None:
         s = artifacts[0]
         draft = f"{s.name}-draft"
         cmd = draft if draft in s.commands else (s.commands[0] if s.commands else s.name)
-        return f"/anvil:{cmd} <slug>"
+        if cmd == s.name:
+            return format_skill_cmd(s.name, args="<slug>")
+        if cmd.startswith(f"{s.name}-"):
+            return format_skill_cmd(s.name, phase=cmd[len(s.name) + 1 :], args="<slug>")
+        return format_skill_cmd(cmd, args="<slug>")
     utils = model.utility_skills
     if utils:
-        return f"/anvil:{utils[0].name} …"
+        return format_skill_cmd(utils[0].name, args="…")
     return None
 
 
@@ -578,7 +584,15 @@ def render_skill(model: InstallModel, name: str) -> str:
     lines.append("")
     if info.commands:
         for cmd in info.commands:
-            lines.append(f"- `/anvil:{cmd}`")
+            if cmd == info.name:
+                formatted = format_skill_cmd(info.name)
+            elif cmd.startswith(f"{info.name}-"):
+                formatted = format_skill_cmd(
+                    info.name, phase=cmd[len(info.name) + 1 :]
+                )
+            else:
+                formatted = format_skill_cmd(cmd)
+            lines.append(f"- `{formatted}`")
     else:
         lines.append("- _(no commands found on disk)_")
     lines.append("")

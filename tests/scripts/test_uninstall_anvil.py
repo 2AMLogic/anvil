@@ -46,16 +46,15 @@ INSTALLER = REPO_ROOT / "scripts" / "install-anvil.sh"
 UNINSTALLER = REPO_ROOT / "scripts" / "uninstall-anvil.sh"
 VERSION = (REPO_ROOT / "VERSION").read_text().strip()
 CHANNEL = "stable"
-# The seven fixed links, as `consumer path -> channel subdirectory`; the
-# per-skill Claude shims (.claude/skills/anvil-<skill>) are appended from the
-# shipped skill set, which is what the channel ships too.
+# The six fixed links, as `consumer path -> channel subdirectory`; the
+# per-skill Claude and Antigravity/Codex shims are appended from the shipped
+# skill set, which is what the channel ships too.
 FIXED_LINKS = {
     ".anvil/anvil": "anvil",
     ".anvil/skills": "skills",
     ".anvil/roles": "roles",
     ".anvil/scripts": "scripts",
     ".anvil/.venv": ".venv",
-    ".agents/skills/anvil": "codex-skills",
     ".claude/agents/anvil": "agents",
 }
 CONSUMER_EDITS = (".anvil/themes/starter/CONSUMER.txt", ".anvil/voice/CONSUMER.md")
@@ -130,6 +129,9 @@ def _expected_links(root: Path) -> dict[str, str]:
     for skill in _shipped_skills():
         out[f".claude/skills/anvil-{skill}"] = str(
             root / "anvil" / CHANNEL / "claude-skills" / f"anvil-{skill}"
+        )
+        out[f".agents/skills/anvil-{skill}"] = str(
+            root / "anvil" / CHANNEL / "codex-skills" / f"anvil-{skill}"
         )
     return out
 
@@ -342,7 +344,7 @@ def test_uninstall_dry_run_prints_the_plan_and_writes_nothing(linked_consumer: P
     planned = (
         ".anvil/anvil",
         ".anvil/skills",
-        ".agents/skills/anvil",
+        ".agents/skills/anvil-memo",
         ".claude/skills/anvil-memo",
         ".anvil/install-metadata.json",
         ".anvil/pyproject.toml",
@@ -677,3 +679,19 @@ def test_help_documents_uninstall() -> None:
     assert_ok(result)
     assert "uninstall-anvil.sh" in result.stdout
     assert "Exit codes" in result.stdout
+
+
+def test_uninstall_cleans_legacy_depth2_agents_anvil_symlink(
+    link_root: Path, linked_consumer: Path
+) -> None:
+    """A legacy layout-3 ``.agents/skills/anvil`` link is also removed cleanly."""
+
+    for p in list((linked_consumer / ".agents" / "skills").glob("anvil-*")):
+        p.unlink()
+    legacy = linked_consumer / ".agents" / "skills" / "anvil"
+    legacy.symlink_to(link_root / "anvil" / CHANNEL / "codex-skills", target_is_directory=True)
+
+    result = _uninstall(str(linked_consumer))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _links(linked_consumer) == {}
+    assert not (linked_consumer / ".agents").exists()
