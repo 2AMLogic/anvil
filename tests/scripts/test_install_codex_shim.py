@@ -377,3 +377,27 @@ def test_codex_shim_falls_back_when_description_missing(tmp_path: Path) -> None:
         "Anvil skill registration for 'memo' "
         "(canonical body at .anvil/skills/memo/SKILL.md)"
     )
+
+
+def test_codex_shim_includes_direct_phase_routing(tmp_path: Path) -> None:
+    """Codex/Antigravity shims enumerate ``.anvil/skills/<skill>/commands/*.md``."""
+
+    target = tmp_path / "codex-shim-routing-target"
+    target.mkdir()
+    _assert_ok(_run_install(target, "--skills=memo,help"))
+
+    memo_shim = (target / ".agents" / "skills" / "anvil-memo" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "## Direct phase routing" in memo_shim
+    assert ".anvil/skills/memo/commands/memo-review.md" in memo_shim
+    assert ".anvil/skills/memo/commands/memo-draft.md" in memo_shim
+    assert ".anvil/skills/memo/commands/memo.md" in memo_shim
+    assert "/anvil-memo review" in memo_shim
+
+    help_shim = (target / ".agents" / "skills" / "anvil-help" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "## Direct phase routing" in help_shim
+    assert ".anvil/skills/help/commands/help.md" in help_shim
+    assert "/anvil-help" in help_shim

@@ -4,8 +4,16 @@ Canonical Anvil **subagent** registrations. Each `anvil-*.md` file is a
 thin frontmatter + system-prompt shim that mirrors Loom's
 `.claude/agents/loom-*.md` pattern. The installer
 (`scripts/install-anvil.sh`, Stage 7.5) copies these files into a
-consumer's `.claude/agents/anvil-*.md` so the harness's
+consumer's `.claude/agents/anvil-*.md` so Claude Code's
 `Agent(subagent_type="anvil-...")` call can resolve them.
+
+In Antigravity CLI (`agy`), subagents use the unified `self` pattern
+instead of per-phase agent files: call
+`invoke_subagent(TypeName="self", Role="<skill>-<phase>", Prompt="Follow .anvil/skills/<skill>/commands/<cmd>.md ...")`,
+end the turn for reactive message wakeup, and use `update_steps` for
+progress checkpoints (`search_web` / `curl` alongside `WebFetch`). That
+direct command-file delegation consumes zero extra agent-customization
+tokens while sharing the exact same canonical command bodies.
 
 Issue #377 — v0 of the subagent pattern. Per-skill-phase vocabulary
 (`anvil-<skill>-<phase>`); the per-skill specialist exceptions are the

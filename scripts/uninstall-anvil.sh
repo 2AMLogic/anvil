@@ -2,17 +2,19 @@
 # uninstall-anvil.sh - Remove a LINKED Anvil install from a consumer repository
 # (issue #1563 -- linked install mode 4 of 4, INSTALLER-CONTRACT L7).
 #
-# A linked consumer (`install.sh --link`, issue #1562) holds no copy of the
-# Anvil payload: `.anvil/anvil`, `.anvil/skills`, `.anvil/roles`,
-# `.anvil/scripts`, `.anvil/.venv`, `.agents/skills/anvil`,
-# `.claude/agents/anvil` and one `.claude/skills/anvil-<skill>` per shipped
-# skill are directory symlinks into `<link-root>/anvil/<channel>/`. Uninstalling
-# is removing those links and the installer-written files around them -- never
-# a tree of copied payload.
+# A linked consumer (`install.sh --link`, issue #1562, #1589) holds no copy
+# of the Anvil payload: `.anvil/anvil`, `.anvil/skills`, `.anvil/roles`,
+# `.anvil/scripts`, `.anvil/.venv`, `.claude/agents/anvil`, one
+# `.claude/skills/anvil-<skill>` per shipped skill, and one
+# `.agents/skills/anvil-<skill>` per shipped skill (or legacy layout-3
+# `.agents/skills/anvil`) are directory symlinks into
+# `<link-root>/anvil/<channel>/`. Uninstalling is removing those links and the
+# installer-written files around them -- never a tree of copied payload.
 #
 # Removed:
 #   .anvil/anvil .anvil/skills .anvil/roles .anvil/scripts .anvil/.venv
-#   .agents/skills/anvil .claude/agents/anvil .claude/skills/anvil-<skill>
+#   .claude/agents/anvil .claude/skills/anvil-<skill>
+#   .agents/skills/anvil-<skill> (and legacy .agents/skills/anvil)
 #                          the payload symlinks: rm -f on the link itself, so
 #                          a symlink is never followed, and a dangling one
 #                          (a pruned channel) goes the same way
@@ -236,14 +238,18 @@ strip_anvil_block() {
   rm -f "$tmp"
 }
 
-# The fixed links of layout_version 3 plus every per-skill Claude shim on
-# disk: the channel decides which skills exist, so they are globbed rather
-# than derived from a checkout. An absent path is fine (.claude/agents/anvil is
-# optional; a skill may have gone); a present one must be a symlink into the
-# channel this manifest names -- which holds for a dangling one, since only
-# the link's own text is read.
-LINK_PATHS=(.anvil/anvil .anvil/skills .anvil/roles .anvil/scripts .anvil/.venv .agents/skills/anvil .claude/agents/anvil)
-for shim in "$REPO_ROOT"/.claude/skills/anvil-*; do
+# The fixed links of layout_version 4 plus every per-skill Claude and
+# Antigravity/Codex shim on disk (and legacy layout-3 `.agents/skills/anvil`
+# when present): the channel decides which skills exist, so they are globbed
+# rather than derived from a checkout. An absent path is fine
+# (.claude/agents/anvil is optional; a skill may have gone); a present one must
+# be a symlink into the channel this manifest names -- which holds for a
+# dangling one, since only the link's own text is read.
+LINK_PATHS=(.anvil/anvil .anvil/skills .anvil/roles .anvil/scripts .anvil/.venv .claude/agents/anvil)
+if [[ -e "$REPO_ROOT/.agents/skills/anvil" || -L "$REPO_ROOT/.agents/skills/anvil" ]]; then
+  LINK_PATHS+=(.agents/skills/anvil)
+fi
+for shim in "$REPO_ROOT"/.claude/skills/anvil-* "$REPO_ROOT"/.agents/skills/anvil-*; do
   if [[ -e "$shim" || -L "$shim" ]]; then LINK_PATHS+=("${shim#"$REPO_ROOT"/}"); fi
 done
 

@@ -174,5 +174,9 @@ def test_real_installer_run_ships_no_foreign_blocks(tmp_path: Path) -> None:
     assert "LOOM ORCHESTRATION" not in guide
     assert "REPO-SKILLS" not in guide
     assert "## Status of work\n" in guide
+    # Maintainer-only repo sections are trimmed so consumer .anvil/CLAUDE.md stays < 24 KB.
+    assert "### Changelog discipline" not in guide
+    assert "## Working on this repo" not in guide
+    assert len(guide.encode("utf-8")) < 24_000
     # The source file itself is untouched and still carries its blocks.
     assert "<!-- BEGIN LOOM ORCHESTRATION -->" in source

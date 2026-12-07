@@ -162,26 +162,26 @@ consumer (default `/opt/2amlogic`). `--host` never runs `sudo`: it prints the on
 `mkdir`/`chown` command when the root is missing or unwritable. On a hosted CI runner with
 no link root the committed links dangle, which is harmless unless a job walks them.
 
-#### The linked layout (`layout_version = 3`)
+#### The linked layout (`layout_version = 4`)
 
 `--link` writes **directory symlinks only** — never a per-file symlink, never a copy of the
 payload — with absolute targets through the channel. The set of links *is* the layout:
 adding, renaming or removing a shipped file never changes it; a release that needs a new
-link bumps `layout_version`. As of layout 3 a consumer carries **31 links**: 7 fixed plus
-one per shipped skill (24). The link set is derived from the channel, so a consumer links
-exactly what the channel ships.
+link bumps `layout_version`. As of layout 4 a consumer carries **54 links**: 6 fixed plus
+two per shipped skill (24 under `.claude/skills/` + 24 under `.agents/skills/`). The link
+set is derived from the channel, so a consumer links exactly what the channel ships.
 
 | Link in the consumer | Resolves through |
 |---|---|
 | `.anvil/anvil`, `.anvil/skills`, `.anvil/roles`, `.anvil/scripts`, `.anvil/.venv` | `<root>/anvil/<channel>/<same name>` |
-| `.agents/skills/anvil` | `<root>/anvil/<channel>/codex-skills` |
 | `.claude/skills/anvil-<skill>` (one per shipped skill) | `<root>/anvil/<channel>/claude-skills/anvil-<skill>` |
+| `.agents/skills/anvil-<skill>` (one per shipped skill) | `<root>/anvil/<channel>/codex-skills/anvil-<skill>` |
 | `.claude/agents/anvil` | `<root>/anvil/<channel>/agents` |
 
-Why this shape: Claude Code finds a skill only directly under `.claude/skills/`, so every
-shipped skill gets its own linked directory there (the depth-1 discovery copy mode relies
-on); Codex finds skills one level below a linked parent, so `.agents/skills/anvil` is one
-link. The 72 subagent registrations are one linked directory because Claude Code 2.1.334's
+Why this shape: Claude Code and Antigravity CLI (`agy`) find skills only directly under
+`.claude/skills/` and `.agents/skills/` at depth 1 (respectively), so every shipped skill
+gets its own depth-1 linked directory in both places (matching copy mode). The 72 subagent
+registrations are one linked directory because Claude Code 2.1.334's
 agent loader (`loadMarkdownFilesFromDir` in the shipped binary) collects `*.md` recursively
 and follows a symlinked directory — read from the binary's code, not yet confirmed in a
 live session (tracked in #1570). Git records each link as mode `120000`; commit them.
@@ -209,10 +209,11 @@ version**, so a channel move leaves every one of them byte-identical:
 
 #### Mode switching (`L7`)
 
-- **copy → linked:** `--link` replaces the copied payload directories with links and
+- **copy → linked:** `--link` replaces the copied payload directories (including the flat
+  `.agents/skills/anvil-*` and `.claude/skills/anvil-*` shims) with links and
   removes the copy-only artifacts (`.anvil/.install-local.json`, `.anvil/CLAUDE.md`,
-  `.anvil/uv.lock`, the flat `.agents/skills/anvil-*` directories and the flat
-  `.claude/agents/anvil-*.md` files), leaving no mix of copied and linked payload.
+  `.anvil/uv.lock`, and the flat `.claude/agents/anvil-*.md` files), leaving no mix of
+  copied and linked payload.
 - **linked → linked:** `--link` is idempotent and re-links to the requested channel and
   root without erroring on its own existing links.
 - **linked → copy:** copy mode (with or without `--force`) refuses a linked consumer — the
