@@ -282,8 +282,9 @@ def test_build_model_on_a_linked_install_is_not_degraded(tmp_path):
 
 
 def test_render_help_on_a_linked_install_shows_the_channel_version_and_writes_nothing(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
     link_root = tmp_path / "link-root"
     _channel(link_root)
     consumer = tmp_path / "consumer"

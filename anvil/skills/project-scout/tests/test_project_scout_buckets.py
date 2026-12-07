@@ -15,10 +15,12 @@ Each taxonomy bucket has a fixture tree and a classification test
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
@@ -220,6 +222,30 @@ class TestNotDocument(unittest.TestCase):
             self.assertIn("corp-docs/README.md", loud.markdown)
             self.assertEqual(
                 len(loud.data["not_document"]["paths"]), 3
+            )
+
+    def test_antigravity_agent_emits_hyphen_command_hints(self) -> None:
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            build_classic_project(root)
+            build_loose_docs_dir(root)
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
+                result = orchestrate.run(root)
+            classic = [
+                c for c in result.classification.clusters
+                if c.bucket == cluster.BUCKET_LEGACY_MIGRATABLE
+            ][0]
+            self.assertEqual(
+                classic.recommended_command,
+                "/anvil-project-migrate classic-project",
+            )
+            doc = [
+                d for d in result.classification.loose_documents
+                if d.rel == "corp-docs/2026-05-19-board-update.md"
+            ][0]
+            self.assertEqual(
+                doc.recommended_command,
+                "/anvil-project-migrate --enroll corp-docs/2026-05-19-board-update.md",
             )
 
 

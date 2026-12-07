@@ -150,9 +150,19 @@ The full registry:
 Example consumer dispatch:
 
 ```python
+# Claude Code: per-skill-phase agent shim under .claude/agents/
 Agent(
     subagent_type="anvil-deck-narrative",
     prompt="Review thread acme-pitch version 3",
+)
+
+# Antigravity CLI (agy): unified `self` subagent pattern (zero extra agent
+# customization tokens; end turn for reactive message wakeup, track phases
+# with `update_steps`, use `search_web` / `curl` alongside `WebFetch`)
+invoke_subagent(
+    TypeName="self",
+    Role="deck-narrative",
+    Prompt="Follow .anvil/skills/deck/commands/deck-narrative.md for thread acme-pitch version 3",
 )
 ```
 

@@ -153,6 +153,10 @@ anvil/lib/
   evidence_drift.py            Deterministic BRIEF/refs evidence-drift
                                 advisory. (#857)
   figure_content.py            Figure-content VLM critic. (#340)
+  harness.py                   Harness detection + command-hint formatter
+                                (`format_skill_cmd`: Claude `/anvil:*` vs
+                                Antigravity `/anvil-*` under
+                                `ANTIGRAVITY_AGENT`). (#1589)
   hyperlink_resolver.py        Hyperlink resolver critic. (#335, promoted
                                 under #460)
   inventorship_evidence.py     Deterministic git-history evidence mining for

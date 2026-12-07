@@ -47,7 +47,7 @@ VERSION = (REPO_ROOT / "VERSION").read_text().strip()
 # installer only ever installs this checkout's VERSION, so the fixture copies
 # the installed tree; activation only requires a version directory to exist.
 SECOND_VERSION = "0.0.1"
-LAYOUT_VERSION = 3
+LAYOUT_VERSION = 4
 FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---(?:\n|$)", re.DOTALL)
 
 
@@ -309,6 +309,7 @@ def test_host_guide_is_date_free_and_carries_no_foreign_tool_blocks(
     # The source repo's own Loom / Repo Skills blocks describe that repo.
     assert not re.search(r"<!-- (BEGIN|END) [^>]+ -->", guide)
     assert "## Status of work" in guide
+    assert len(guide.encode("utf-8")) < 24_000
 
 
 def test_host_codex_shims_carry_the_real_skill_descriptions(nosync_root: Path) -> None:
@@ -318,6 +319,10 @@ def test_host_codex_shims_carry_the_real_skill_descriptions(nosync_root: Path) -
         assert match, f"{shim} has no frontmatter"
         meta = yaml.safe_load(match.group(1))
         assert meta["name"] == f"anvil-{skill}"
+        if skill == "memo":
+            text = shim.read_text()
+            assert "## Direct phase routing" in text
+            assert ".anvil/skills/memo/commands/memo-review.md" in text
         source = parse_frontmatter(
             (REPO_ROOT / "anvil" / "skills" / skill / "SKILL.md").read_text()
         )

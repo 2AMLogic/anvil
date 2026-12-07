@@ -243,7 +243,8 @@ When a shipped skill migrates, the change is mechanical:
 1. In the skill's `<skill>-audit.md`, replace the prose-only output spec
    with a `_review.json` write spec using `kind: tool_evidence`.
 2. Populate each finding's `tool_calls` array with the tool invocations
-   that produced its evidence (`grep`, `pdflatex`, `WebFetch`, etc.).
+   that produced its evidence (`grep`, `pdflatex`, `WebFetch`,
+   `search_web`, `curl`, etc.).
 3. Keep the legacy prose siblings as optional human-readable artifacts
    if useful; the reviser ignores them once `_review.json` is present.
 

@@ -55,10 +55,11 @@ VERSION = (REPO_ROOT / "VERSION").read_text().strip()
 # the installed tree; activation only requires a version directory to exist.
 SECOND_VERSION = "0.0.1"
 CHANNEL = "stable"
-LAYOUT_VERSION = 3
+LAYOUT_VERSION = 4
 DEFAULT_ROOT = "/opt/2amlogic"
-# The seven fixed links, as `consumer path -> channel subdirectory`. The
-# per-skill Claude shims (.claude/skills/anvil-<skill>) are appended from the
+# The six fixed links, as `consumer path -> channel subdirectory`. Both the
+# per-skill Claude shims (.claude/skills/anvil-<skill>) and the per-skill
+# Antigravity / Codex shims (.agents/skills/anvil-<skill>) are appended from the
 # shipped skill set, which is what the channel ships too.
 FIXED_LINKS = {
     ".anvil/anvil": "anvil",
@@ -66,7 +67,6 @@ FIXED_LINKS = {
     ".anvil/roles": "roles",
     ".anvil/scripts": "scripts",
     ".anvil/.venv": ".venv",
-    ".agents/skills/anvil": "codex-skills",
     ".claude/agents/anvil": "agents",
 }
 METADATA_KEYS = {"mode", "link_root", "channel", "layout_version", "min_version"}
@@ -94,7 +94,7 @@ def _shipped_agents() -> list[str]:
 
 
 def _link_count() -> int:
-    return len(FIXED_LINKS) + len(_shipped_skills())
+    return len(FIXED_LINKS) + 2 * len(_shipped_skills())
 
 
 def _expected_links(root: Path, channel: str = CHANNEL) -> dict[str, str]:
@@ -104,6 +104,9 @@ def _expected_links(root: Path, channel: str = CHANNEL) -> dict[str, str]:
     for skill in _shipped_skills():
         out[f".claude/skills/anvil-{skill}"] = str(
             root / "anvil" / channel / "claude-skills" / f"anvil-{skill}"
+        )
+        out[f".agents/skills/anvil-{skill}"] = str(
+            root / "anvil" / channel / "codex-skills" / f"anvil-{skill}"
         )
     return out
 
@@ -344,7 +347,7 @@ def test_link_writes_exactly_the_documented_links(link_root: Path, fresh_consume
     assert f"layout: {_link_count()} links" in result.stdout
     links = _links(fresh_consumer)
     assert links == _expected_links(link_root)
-    assert len(links) == 31, "the documented count for layout_version 3"
+    assert len(links) == 54, "the documented count for layout_version 4"
     # Every target resolves to a directory of the channel tree.
     for rel, target in _expected_links(link_root).items():
         assert (fresh_consumer / rel).is_dir(), rel
@@ -354,7 +357,8 @@ def test_link_writes_exactly_the_documented_links(link_root: Path, fresh_consume
     assert not (fresh_consumer / ".anvil" / ".install-local.json").exists()
     assert (fresh_consumer / ".anvil" / "skills" / "memo" / "SKILL.md").is_file()
     assert (fresh_consumer / ".claude" / "skills" / "anvil-memo" / "SKILL.md").is_file()
-    assert (fresh_consumer / ".agents" / "skills" / "anvil" / "anvil-memo" / "SKILL.md").is_file()
+    assert (fresh_consumer / ".agents" / "skills" / "anvil-memo" / "SKILL.md").is_file()
+    assert not (fresh_consumer / ".agents" / "skills" / "anvil").exists()
     assert (fresh_consumer / ".claude" / "agents" / "anvil" / "anvil-memo-drafter.md").is_file()
     # Nothing under the link root moved.
     assert _channels(link_root)[CHANNEL] == f"versions/{VERSION}"
@@ -704,8 +708,11 @@ def test_copy_to_linked_leaves_no_mixed_state(link_root: Path, copy_consumer: Pa
         assert not (copy_consumer / rel).exists(), rel
     assert (copy_consumer / ".anvil" / ".venv").is_symlink()
     assert (venv / "pyvenv.cfg").read_text() != "home = /nowhere\n"  # the copy is gone
-    assert list((copy_consumer / ".agents" / "skills").glob("anvil-*")) == []
-    assert (copy_consumer / ".agents" / "skills" / "anvil" / "anvil-memo" / "SKILL.md").is_file()
+    codex_shims = list((copy_consumer / ".agents" / "skills").iterdir())
+    assert sorted(p.name for p in codex_shims) == [f"anvil-{s}" for s in _shipped_skills()]
+    assert all(p.is_symlink() for p in codex_shims)
+    assert (copy_consumer / ".agents" / "skills" / "anvil-memo" / "SKILL.md").is_file()
+    assert not (copy_consumer / ".agents" / "skills" / "anvil").exists()
     assert list((copy_consumer / ".claude" / "agents").glob("anvil-*.md")) == []
     assert len(list((copy_consumer / ".claude" / "agents" / "anvil").glob("anvil-*.md"))) > 0
     # Linked mode brings every skill, not the copied subset.
@@ -735,7 +742,9 @@ def test_marker_blocks_are_version_free_and_name_the_channel(
     claude = (fresh_consumer / "CLAUDE.md").read_text()
     agents = (fresh_consumer / "AGENTS.md").read_text()
     assert "`/anvil:<skill>`" in claude and "`/anvil:<skill>`" not in agents
-    assert ".agents/skills/anvil/anvil-<skill>/SKILL.md" in agents
+    assert ".agents/skills/anvil-<skill>/SKILL.md" in agents
+    assert "/anvil-<skill>" in agents
+    assert "$anvil-<skill>" in agents
     assert "`install-anvil.sh --copy .`" in claude
 
 
@@ -959,6 +968,11 @@ def test_copy_with_skills_subset_removes_all_linked_symlinks_and_allows_plain_re
         "anvil-memo",
     ]
     assert all(not p.is_symlink() for p in (linked_consumer / ".claude" / "skills").iterdir())
+    assert sorted(p.name for p in (linked_consumer / ".agents" / "skills").iterdir()) == [
+        "anvil-help",
+        "anvil-memo",
+    ]
+    assert all(not p.is_symlink() for p in (linked_consumer / ".agents" / "skills").iterdir())
     assert not (linked_consumer / ".agents" / "skills" / "anvil").exists()
     assert not (linked_consumer / ".claude" / "agents" / "anvil").exists()
     metadata = _metadata(linked_consumer)
@@ -985,8 +999,14 @@ def test_copy_removes_channel_link_for_skill_removed_upstream_while_refusing_str
         link_root / "anvil" / CHANNEL / "claude-skills" / "anvil-zz-gone",
         target_is_directory=True,
     )
+    removed_codex_link = consumer / ".agents" / "skills" / "anvil-zz-gone"
+    removed_codex_link.symlink_to(
+        link_root / "anvil" / CHANNEL / "codex-skills" / "anvil-zz-gone",
+        target_is_directory=True,
+    )
     assert_ok(_copy(consumer))
     assert not removed_link.exists() and not removed_link.is_symlink()
+    assert not removed_codex_link.exists() and not removed_codex_link.is_symlink()
     assert not (set(_links(consumer)) & set(_expected_links(link_root)))
     assert not any(str(link_root) in t for t in _links(consumer).values())
 
@@ -1078,7 +1098,7 @@ def test_link_dry_run_over_a_copy_install_prints_the_switch_and_writes_nothing(
     assert "replace .anvil/skills ->" in result.stdout
     assert "the copied payload directory is replaced by the link" in result.stdout
     assert "remove .anvil/CLAUDE.md (copy-mode artifact)" in result.stdout
-    assert "remove .agents/skills/anvil-memo/ (flat copy-mode registration" in result.stdout
+    assert "replace .agents/skills/anvil-memo ->" in result.stdout
     assert (
         "remove .claude/agents/anvil-memo-drafter.md (flat copy-mode registration" in result.stdout
     )
@@ -1173,3 +1193,36 @@ def test_uv_run_through_the_channel_writes_nothing_under_a_read_only_link_root(
         assert _newer_than(link_root, marker) == []
     finally:
         subprocess.run(["chmod", "-R", "u+w", str(tree)], check=True)
+
+
+def test_relink_and_copy_clean_legacy_depth2_agents_anvil_symlink(
+    link_root: Path, tmp_path: Path
+) -> None:
+    """Upgrading from layout_version 3 cleans legacy ``.agents/skills/anvil`` link."""
+
+    # Simulate a legacy layout-3 consumer: remove depth-1 .agents/skills/anvil-* links
+    # and plant the old depth-2 .agents/skills/anvil -> codex-skills symlink.
+    consumer1 = tmp_path / "legacy-relink"
+    consumer1.mkdir()
+    assert_ok(_link(link_root, consumer1))
+    for p in list((consumer1 / ".agents" / "skills").glob("anvil-*")):
+        p.unlink()
+    legacy = consumer1 / ".agents" / "skills" / "anvil"
+    legacy.symlink_to(link_root / "anvil" / CHANNEL / "codex-skills", target_is_directory=True)
+
+    assert_ok(_link(link_root, consumer1))
+    assert not legacy.exists() and not legacy.is_symlink()
+    assert _links(consumer1) == _expected_links(link_root)
+
+    # Same legacy layout-3 consumer switching back to copy mode via --copy.
+    consumer2 = tmp_path / "legacy-copy"
+    consumer2.mkdir()
+    assert_ok(_link(link_root, consumer2))
+    for p in list((consumer2 / ".agents" / "skills").glob("anvil-*")):
+        p.unlink()
+    legacy2 = consumer2 / ".agents" / "skills" / "anvil"
+    legacy2.symlink_to(link_root / "anvil" / CHANNEL / "codex-skills", target_is_directory=True)
+
+    assert_ok(_copy(consumer2))
+    assert not legacy2.exists() and not legacy2.is_symlink()
+    assert (consumer2 / ".agents" / "skills" / "anvil-memo" / "SKILL.md").is_file()
