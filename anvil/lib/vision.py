@@ -369,6 +369,18 @@ def _encode_gemini_image(path: Path) -> dict:
     }
 
 
+def _provider_for_model(model: str) -> Optional[str]:
+    """Return the provider an explicit model id belongs to, else ``None``."""
+    lower = model.strip().lower()
+    if lower.startswith("gemini"):
+        return "gemini"
+    if lower == "agy" or lower.startswith("agy-"):
+        return "agy"
+    if lower.startswith("claude"):
+        return "anthropic"
+    return None
+
+
 def _resolve_provider(
     provider: Optional[str],
     model: Optional[str],
@@ -381,13 +393,24 @@ def _resolve_provider(
                 f"Unsupported VLM provider {provider!r}; expected one of "
                 f"{sorted(_SUPPORTED_PROVIDERS)}."
             )
+        if model is not None:
+            inferred = _provider_for_model(model)
+            # agy exposes no model selector: only the agy pseudo-models
+            # are honorable there, so any other explicit model conflicts.
+            if normalized == "anthropic":
+                conflict = inferred in ("gemini", "agy")
+            else:
+                conflict = inferred != normalized
+            if conflict:
+                raise ValueError(
+                    f"Model {model!r} is incompatible with VLM provider "
+                    f"{normalized!r}; choose a matching model or provider."
+                )
         return normalized
     if model is not None:
-        lower = model.strip().lower()
-        if lower.startswith("gemini"):
-            return "gemini"
-        if lower == "agy" or lower.startswith("agy-"):
-            return "agy"
+        inferred = _provider_for_model(model)
+        if inferred is not None:
+            return inferred
     if os.environ.get("ANTHROPIC_API_KEY"):
         return "anthropic"
     if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
@@ -537,12 +560,9 @@ class VisionCritic:
                 "GEMINI_API_KEY or GOOGLE_API_KEY must be set for Gemini VLM calls, "
                 "or pass a `callback=` to bypass the API."
             )
-        gemini_model = (
-            self.model
-            if self.model.lower().startswith("gemini")
-            else DEFAULT_GEMINI_MODEL
-        )
-        encoded_model = urllib.parse.quote(gemini_model, safe="")
+        # The constructor guarantees a gemini provider carries a gemini
+        # model, so the request model is exactly what Review.model records.
+        encoded_model = urllib.parse.quote(self.model, safe="")
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{encoded_model}:generateContent"
@@ -791,6 +811,8 @@ def validate_critique_payload(payload: Any) -> dict:
             raise ValueError("critique scores require a dimension name")
         if "score" not in row or (row["score"] is not None and type(row["score"]) is not int):
             raise ValueError("critique scores require an integer score or null")
+        if "critical" in row and type(row["critical"]) is not bool:
+            raise ValueError("critique score critical flag must be a JSON boolean")
     for row in payload.get("findings", []):
         if "severity" in row and not isinstance(row["severity"], str):
             raise ValueError("critique finding severity must be a string")

@@ -742,3 +742,55 @@ def test_all_vision_command_docs_document_agent_vlm_mode():
     for doc in vision_docs:
         text = doc.read_text(encoding="utf-8")
         assert "vlm_mode" in text and "agent" in text, f"{doc} missing vlm_mode agent"
+
+
+def test_default_claude_model_is_not_silently_swapped_for_gemini(monkeypatch):
+    """An explicit claude model must never be recorded while Gemini evaluates."""
+    for var in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    critic = VisionCritic(model=DEFAULT_MODEL)
+    assert critic.provider == "anthropic"
+    assert critic.model == DEFAULT_MODEL
+
+
+@pytest.mark.parametrize(
+    "provider,model",
+    [("gemini", DEFAULT_MODEL), ("agy", "gemini-4-neon-high"), ("anthropic", "gemini-2.5-pro")],
+)
+def test_incompatible_provider_model_rejected_before_dispatch(provider, model):
+    with pytest.raises(ValueError, match="incompatible"):
+        VisionCritic(provider=provider, model=model)
+
+
+def test_gemini_request_uses_recorded_model(monkeypatch, tmp_path):
+    import io
+    import urllib.request
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    seen = {}
+    body = json.dumps(
+        {"candidates": [{"content": {"parts": [{"text": json.dumps({"scores": []})}]}}]}
+    ).encode()
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    img = tmp_path / "a.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    critic = VisionCritic(model="gemini-9-test")
+    critic._call_gemini([img], "p")
+    assert "gemini-9-test:generateContent" in seen["url"]
+    assert critic.model == "gemini-9-test"
+
+
+def test_critical_flag_must_be_json_boolean():
+    from anvil.lib.vision import validate_critique_payload
+
+    row = {"dimension": "d", "score": 5, "critical": "false"}
+    with pytest.raises(ValueError, match="boolean"):
+        validate_critique_payload({"scores": [row]})
+    row["critical"] = False
+    validate_critique_payload({"scores": [row]})
