@@ -16,6 +16,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-07
 
+- **PR #1587**: chore(deps): update pyyaml requirement from >=6.0.3 to >=6.0.4
+- **PR #1586**: chore(deps): update pydantic requirement from >=2.14.3 to >=2.14.4
 - **Issue #1582** (closed): slides import: every imported deck starts with an empty Marp slide
 - **Issue #1559** (closed): Linked install mode: decide the override and environment model, then build it
 
