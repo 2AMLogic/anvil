@@ -1946,7 +1946,7 @@ license = { text = "MIT" }
 #     #231 for the canary reproducer.
 dependencies = [
     "pydantic>=2.14.3",
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.4",
 ]
 
 # Opt-in extras mirrored from the source repo. Each one corresponds to a
@@ -2151,7 +2151,7 @@ license = { text = "MIT" }
 
 dependencies = [
     "pydantic>=2.14.3",
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.4",
 ]
 
 [project.optional-dependencies]
