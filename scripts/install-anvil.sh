@@ -136,16 +136,18 @@
 #   .claude/skills/anvil-<name>/SKILL.md  Thin Claude registration shim
 #                                         (depth 1: Claude Code only discovers
 #                                         SKILL.md at .claude/skills/<name>/.)
-#   .agents/skills/anvil-<name>/SKILL.md  Thin Codex CLI registration shim
-#                                         (issue #1003; format verified in
-#                                         docs/codex-skill-adapter.md — Codex
-#                                         scans repo-root .agents/skills/<name>/
-#                                         for a SKILL.md; same minimal
+#   .agents/skills/anvil-<name>/SKILL.md  Thin Antigravity / Codex CLI registration
+#                                         shim (issue #1003, #1589; depth 1:
+#                                         Codex and Antigravity CLI scan
+#                                         repo-root .agents/skills/<name>/ for
+#                                         SKILL.md). Same minimal
 #                                         name+description frontmatter contract
 #                                         as Claude's shim, same
 #                                         "canonical body stays under .anvil/"
-#                                         thin-pointer content, same
-#                                         anvil-<name> naming). Written and
+#                                         thin-pointer content plus compact
+#                                         direct phase-routing pointers to
+#                                         .anvil/skills/<name>/commands/*.md,
+#                                         same anvil-<name> naming). Written and
 #                                         pruned 1:1 alongside the Claude shim
 #                                         above -- no wrapping plugin manifest.
 #   .claude/agents/anvil-<skill>-<phase>.md  Per-skill-phase subagent
@@ -194,7 +196,7 @@
 # 2AMLogic/repo's INSTALLER-CONTRACT.md; the consumer half, `--link`, is
 # #1562). Produced under the link root:
 #   <root>/anvil/versions/<version>/   One immutable install of one release:
-#                                      VERSION, layout_version (3), CLAUDE.md
+#                                      VERSION, layout_version (4), CLAUDE.md
 #                                      (date-free), pyproject.toml, the
 #                                      importable `anvil/` mirror (copy mode's
 #                                      Stage 5 + 7 shape), `skills/<name>/`
@@ -212,19 +214,20 @@
 # byte-identical (staging under ${TMPDIR:-/tmp}, never under <root>) or
 # refuses. Nothing under it is rendered for one consumer.
 #
-# Linked layout produced in <target-repo> by `--link` (issue #1562): the
-# same on every machine, so it is committed. 31 directory symlinks as of
-# layout_version 3 (seven fixed + one per shipped skill; the count is the
-# number of claude-skills/anvil-* directories the channel ships plus seven):
+# Linked layout produced in <target-repo> by `--link` (issue #1562, #1589):
+# the same on every machine, so it is committed. 54 directory symlinks as of
+# layout_version 4 (six fixed + two per shipped skill; the count is 2x the
+# number of claude-skills/anvil-* directories the channel ships plus six):
 #   .anvil/anvil, .anvil/skills, .anvil/roles, .anvil/scripts, .anvil/.venv,
-#   .agents/skills/anvil, .claude/agents/anvil
+#   .claude/agents/anvil
 #                                      -> <root>/anvil/<channel>/<subdir>
 #   .claude/skills/anvil-<name>        -> <root>/anvil/<channel>/claude-skills/anvil-<name>
-#                                         (one per shipped skill: Claude Code
-#                                         finds a skill only directly under
-#                                         .claude/skills/). Codex finds skills
-#                                         one level below a linked parent, so
-#                                         .agents/skills/anvil is ONE link.
+#   .agents/skills/anvil-<name>        -> <root>/anvil/<channel>/codex-skills/anvil-<name>
+#                                         (one per shipped skill on both
+#                                         harnesses: Claude Code and
+#                                         Antigravity CLI find skills only
+#                                         directly under .claude/skills/ and
+#                                         .agents/skills/ at depth 1).
 # Never a per-file symlink, never a copy of the payload (L3). What stays in
 # the consumer and is consumer-owned (L8): .anvil/pyproject.toml (version-
 # free), .anvil/.gitignore, .anvil/install-metadata.json (mode: linked, no
@@ -397,23 +400,30 @@ read_linked_manifest_field() {
 }
 
 # True when $1 (a path relative to $TARGET) is one of the directory symlinks
-# --link writes: the fixed links, one Claude shim per skill shipped by this
-# checkout, or -- for a channel that ships a skill this checkout no longer
-# carries -- a depth-1 `.claude/skills/anvil-*` symlink pointing directly into
-# the linked manifest's `<link_root>/anvil/<channel>/claude-skills/` directory.
+# --link writes: the fixed links, one Claude and one Antigravity/Codex shim per
+# skill shipped by this checkout, a legacy layout-3 `.agents/skills/anvil` link,
+# or -- for a channel that ships a skill this checkout no longer carries -- a
+# depth-1 `.claude/skills/anvil-*` / `.agents/skills/anvil-*` symlink pointing
+# directly into the linked manifest's `<link_root>/anvil/<channel>/` directory.
 # COPY_SWITCH removes exactly these and nothing else.
 copy_switch_is_linked_link() {
   local rel="$1" entry skill shim link_target
   for entry in "${LINK_FIXED_DIRS[@]}"; do
     [[ "$rel" == "${entry%%:*}" ]] && return 0
   done
+  [[ "$rel" == ".agents/skills/anvil" ]] && return 0
   for skill in "${ALL_SKILLS[@]}"; do
-    [[ "$rel" == ".claude/skills/anvil-$skill" ]] && return 0
+    [[ "$rel" == ".claude/skills/anvil-$skill" || "$rel" == ".agents/skills/anvil-$skill" ]] && return 0
   done
   if [[ -n "${COPY_SWITCH_CHANNEL_DIR:-}" && "$rel" == .claude/skills/anvil-* && "$rel" != .claude/skills/*/* ]]; then
     shim="${rel#.claude/skills/}"
     link_target="$(readlink "$TARGET/$rel" 2>/dev/null || true)"
     [[ "$link_target" == "$COPY_SWITCH_CHANNEL_DIR/claude-skills/$shim" ]] && return 0
+  fi
+  if [[ -n "${COPY_SWITCH_CHANNEL_DIR:-}" && "$rel" == .agents/skills/anvil-* && "$rel" != .agents/skills/*/* ]]; then
+    shim="${rel#.agents/skills/}"
+    link_target="$(readlink "$TARGET/$rel" 2>/dev/null || true)"
+    [[ "$link_target" == "$COPY_SWITCH_CHANNEL_DIR/codex-skills/$shim" ]] && return 0
   fi
   return 1
 }
@@ -442,7 +452,7 @@ ANVIL_MARK_BEGIN='<!-- BEGIN ANVIL -->'
 ANVIL_MARK_END='<!-- END ANVIL -->'
 ANVIL_POINTER='This repository uses [Anvil](https://github.com/2AMLogic/anvil) for AI-powered artifact creation. See `.anvil/CLAUDE.md` for the full guide (skills, rubric, state machine). To upgrade Anvil, re-run `install-anvil.sh .` from the anvil checkout without `--skills=` to pick up newly-shipped skills; pass `--skills=...` only to install a strict subset.'
 ANVIL_ADAPTER_CLAUDE='In Claude Code, invoke an installed skill via `/anvil:<skill>` (e.g. `/anvil:paper-draft <slug>`) -- the per-skill registration shim lives at `.claude/skills/anvil-<skill>/`.'
-ANVIL_ADAPTER_CODEX='In Codex, an installed skill is registered at `.agents/skills/anvil-<skill>/SKILL.md` -- invoke it from the skill picker by name; the registration is a thin pointer back to the canonical body under `.anvil/skills/<skill>/`.'
+ANVIL_ADAPTER_CODEX='In Antigravity CLI (`agy`), invoke an installed skill via `/anvil-<skill> [<phase>] [<slug>]` (e.g. `/anvil-paper draft <slug>`); in Codex CLI, invoke `$anvil-<skill>` from the skill picker -- in both harnesses the registration shim lives at `.agents/skills/anvil-<skill>/SKILL.md` and points back to the canonical body under `.anvil/skills/<skill>/`.'
 
 # ----- Argument parsing ------------------------------------------------------
 SKILLS_FILTER=""
@@ -472,22 +482,21 @@ UNINSTALL_MODE=false
 # refuse_symlinked_destinations).
 COPY_SWITCH_LINKS=()
 
-# ----- The linked layout (issue #1562; INSTALLER-CONTRACT L3) ----------------
+# ----- The linked layout (issue #1562, #1589; INSTALLER-CONTRACT L3) ----------
 # The directory symlinks --link writes into a consumer, as `relative path
 # <colon> channel subdirectory`. The set IS the layout: it changes only with a
-# layout_version bump, never because a release added or renamed a file. The
-# per-skill Claude shims (`.claude/skills/anvil-<skill>`) are appended by
-# link_layout_paths(), since Claude Code finds a skill only directly under
-# .claude/skills/; Codex finds skills one level below a linked parent, so
-# .agents/skills/anvil is one link. Defined here, ahead of every mode, because
-# Stage 4.5 (--copy) and --link both read this one list.
+# layout_version bump, never because a release added or renamed a file. Both
+# per-skill Claude shims (`.claude/skills/anvil-<skill>`) and per-skill
+# Antigravity / Codex shims (`.agents/skills/anvil-<skill>`) are appended by
+# link_layout_paths(), since Claude Code and Antigravity CLI (`agy`) only scan
+# skills at depth 1. Defined here, ahead of every mode, because Stage 4.5
+# (--copy) and --link both read this one list.
 LINK_FIXED_DIRS=(
   ".anvil/anvil:anvil"
   ".anvil/skills:skills"
   ".anvil/roles:roles"
   ".anvil/scripts:scripts"
   ".anvil/.venv:.venv"
-  ".agents/skills/anvil:codex-skills"
   ".claude/agents/anvil:agents"
 )
 # What a channel tree must carry before anything is linked. .venv is among
@@ -506,6 +515,7 @@ link_layout_paths() {
   done
   for shim in "$@"; do
     printf '%s\t%s\n' ".claude/skills/$shim" "claude-skills/$shim"
+    printf '%s\t%s\n' ".agents/skills/$shim" "codex-skills/$shim"
   done
 }
 
@@ -980,6 +990,11 @@ if [[ "$HOST_MODE" != true && "$LINK_MODE" != true ]]; then
     fi
     if [[ -d "$TARGET/.claude/skills" && ! -L "$TARGET/.claude/skills" ]]; then
       for entry in "$TARGET"/.claude/skills/anvil-*; do
+        if [[ -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
+      done
+    fi
+    if [[ -d "$TARGET/.agents/skills" && ! -L "$TARGET/.agents/skills" ]]; then
+      for entry in "$TARGET"/.agents/skills/anvil-*; do
         if [[ -L "$entry" ]]; then SYMLINK_PREFLIGHT_PATHS+=("$entry"); fi
       done
     fi
@@ -1687,10 +1702,25 @@ skill_description_json() {
 write_codex_shim() {
   local skill="$1" shim_dir="$2" shim_file="$3"
   local skill_md="${4:-$TARGET/.anvil/skills/$skill/SKILL.md}"
-  local desc
+  local desc skill_dir commands_dir cmd_file cmd_base phase routing_lines=""
   desc="$(skill_description_json "$skill_md")"
   if [[ -z "$desc" ]]; then
     desc="Anvil skill registration for '$skill' (canonical body at .anvil/skills/$skill/SKILL.md)"
+  fi
+  skill_dir="$(dirname "$skill_md")"
+  commands_dir="$skill_dir/commands"
+  if [[ -d "$commands_dir" ]]; then
+    while IFS= read -r -d '' cmd_file; do
+      cmd_base="$(basename "$cmd_file" .md)"
+      if [[ "$cmd_base" == "$skill" ]]; then
+        routing_lines+="- \`/anvil-$skill\`: \`.anvil/skills/$skill/commands/$cmd_base.md\`"$'\n'
+      elif [[ "$cmd_base" == "$skill"-* ]]; then
+        phase="${cmd_base#"$skill"-}"
+        routing_lines+="- \`/anvil-$skill $phase\`: \`.anvil/skills/$skill/commands/$cmd_base.md\`"$'\n'
+      else
+        routing_lines+="- \`$cmd_base\`: \`.anvil/skills/$skill/commands/$cmd_base.md\`"$'\n'
+      fi
+    done < <(find "$commands_dir" -maxdepth 1 -name '*.md' -type f -print0 | LC_ALL=C sort -z)
   fi
   assert_no_symlink_target "$TARGET" "$shim_file"
   mkdir -p "$shim_dir"
@@ -1702,9 +1732,18 @@ description: $desc
 
 See \`.anvil/skills/$skill/SKILL.md\` for the canonical skill body.
 
-This file is a thin Codex CLI registration shim generated by install-anvil.sh.
+This file is a thin Antigravity / Codex CLI registration shim generated by install-anvil.sh.
 The canonical skill body and any consumer overrides live at .anvil/skills/$skill/.
 SHIMEOF
+  if [[ -n "$routing_lines" ]]; then
+    {
+      echo ""
+      echo "## Direct phase routing"
+      echo ""
+      echo "Read the matching command file directly (skipping the full \`SKILL.md\` when the phase is named):"
+      printf '%s' "$routing_lines"
+    } >> "$shim_file"
+  fi
 }
 
 # Copy <src> to stdout, omitting every `<!-- BEGIN <NAME> --> ... <!-- END
@@ -1786,7 +1825,15 @@ write_guide() {
     echo "<!-- Anvil Version: $anvil_version -->"
     echo "<!-- Install Date: $install_date -->"
     echo ''
-    strip_foreign_marker_blocks "$anvil_src_claude_md"
+    if grep -q '^## Working on this repo' "$anvil_src_claude_md"; then
+      strip_foreign_marker_blocks "$anvil_src_claude_md" | awk '
+        /^## Working on this repo( |$)/ { skip = 1; next }
+        skip && /^## / { skip = 0 }
+        !skip { print }
+      '
+    else
+      strip_foreign_marker_blocks "$anvil_src_claude_md"
+    fi
   } > "$guide_dst"
 }
 
@@ -2010,7 +2057,7 @@ PYPROJECT_EOF
 #   consumer path. Every shipped skill is present; the registration shims are
 #   pre-rendered; the venv resolves `anvil` through a .pth file naming this
 #   tree's final path.
-HOST_LAYOUT_VERSION=3
+HOST_LAYOUT_VERSION=4
 # The link root is the same absolute directory on every machine that opens a
 # linked consumer (INSTALLER-CONTRACT "link root": default /opt/2amlogic, the
 # 2AMLogic/repo operator ruling of 2026-12-01). --host and --link share it.
@@ -2115,7 +2162,15 @@ write_host_guide() {
     echo '<!-- Generated by install-anvil.sh -->'
     echo "<!-- Anvil Version: $anvil_version -->"
     echo ''
-    strip_foreign_marker_blocks "$anvil_src_claude_md"
+    if grep -q '^## Working on this repo' "$anvil_src_claude_md"; then
+      strip_foreign_marker_blocks "$anvil_src_claude_md" | awk '
+        /^## Working on this repo( |$)/ { skip = 1; next }
+        skip && /^## / { skip = 0 }
+        !skip { print }
+      '
+    else
+      strip_foreign_marker_blocks "$anvil_src_claude_md"
+    fi
   } > "$guide_dst"
 }
 
@@ -2764,7 +2819,7 @@ link_derive_layout() {
       || error "channel '$LINK_CHANNEL' is incomplete: $dir has no matching skills/$skill/ or codex-skills/$dir/SKILL.md; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
     LINK_SKILL_NAMES+=("$skill")
   done
-  ok "layout: $(( ${#LINK_FIXED_DIRS[@]} + ${#LINK_SHIM_DIRS[@]} )) links (${#LINK_FIXED_DIRS[@]} fixed + ${#LINK_SHIM_DIRS[@]} skill shims)"
+  ok "layout: $(( ${#LINK_FIXED_DIRS[@]} + 2 * ${#LINK_SHIM_DIRS[@]} )) links (${#LINK_FIXED_DIRS[@]} fixed + $(( 2 * ${#LINK_SHIM_DIRS[@]} )) skill shims)"
 }
 
 # The linked marker blocks (L8). Version-free on purpose -- a channel move
@@ -2779,7 +2834,7 @@ $ANVIL_ADAPTER_CLAUDE
 $ANVIL_MARK_END"
   LINK_BLOCK_AGENTS="$ANVIL_MARK_BEGIN
 $pointer
-In Codex, an installed skill is registered at \`.agents/skills/anvil/anvil-<skill>/SKILL.md\` (one linked directory) -- invoke it from the skill picker by name; the registration is a thin pointer back to the canonical body under \`.anvil/skills/<skill>/\`.
+$ANVIL_ADAPTER_CODEX
 $ANVIL_MARK_END"
 }
 
@@ -2923,31 +2978,25 @@ link_preflight_consumer() {
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
           < <(link_foreign_files "$path" "${refs[@]}")
         ;;
-      .agents/skills/anvil|.claude/agents/anvil)
+      .claude/agents/anvil)
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
           < <(link_foreign_files "$path" "$LINK_CHANNEL_DIR/$sub")
         ;;
-      .claude/skills/anvil-*)
+      .claude/skills/anvil-*|.agents/skills/anvil-*)
         link_check_pure_shim "$rel" || true
         ;;
     esac
   done
 
-  # Flat copy-mode registrations the single linked directories replace. They
-  # are installer-owned (copy mode regenerates them every run), so they go;
-  # anything else inside them would be lost, so that refuses.
+  # Clean up a legacy layout_version 3 `.agents/skills/anvil` depth-2 link
+  # when upgrading/re-linking to layout_version 4 depth-1 `.agents/skills/anvil-*`.
   LINK_REMOVE_DIRS=()
-  for shim in "${LINK_SHIM_DIRS[@]}"; do
-    rel=".agents/skills/$shim"
-    path="$TARGET/$rel"
-    if [[ -L "$path" ]]; then
-      link_problem "$rel (a symlink)"
-    elif [[ -d "$path" ]]; then
-      if link_check_pure_shim "$rel"; then LINK_REMOVE_DIRS+=("$rel"); fi
-    elif [[ -e "$path" ]]; then
-      link_problem "$rel (a regular file where a registration directory was expected)"
-    fi
-  done
+  if [[ -L "$TARGET/.agents/skills/anvil" ]]; then
+    case "$(readlink "$TARGET/.agents/skills/anvil")" in
+      */codex-skills) LINK_REMOVE_DIRS+=(".agents/skills/anvil") ;;
+      *) link_problem ".agents/skills/anvil (a symlink not pointing at an Anvil codex-skills directory)" ;;
+    esac
+  fi
   for skill in ${LINK_REMOVED_SKILLS[@]+"${LINK_REMOVED_SKILLS[@]}"}; do
     for rel in ".claude/skills/anvil-$skill" ".agents/skills/anvil-$skill"; do
       path="$TARGET/$rel"

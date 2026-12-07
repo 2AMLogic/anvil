@@ -86,6 +86,12 @@ def test_agents_md_created_when_absent(tmp_path: Path) -> None:
         "AGENTS.md block is missing the Codex-specific invocation adapter "
         f"line; got:\n{text}"
     )
+    assert "/anvil-<skill>" in text, (
+        f"AGENTS.md block does not document Antigravity CLI `/anvil-<skill>`: {text}"
+    )
+    assert "$anvil-<skill>" in text, (
+        f"AGENTS.md block does not document Codex CLI `$anvil-<skill>`: {text}"
+    )
     # The Claude-specific slash-command syntax must NOT leak into AGENTS.md.
     assert "/anvil:<skill>" not in text, (
         f"Claude slash-command syntax leaked into the Codex-facing AGENTS.md "

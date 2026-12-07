@@ -62,6 +62,7 @@ anvil/lib/
   evidence_check.py            Quoted-evidence verifier for critic scoring tables (#464).
   evidence_drift.py            Deterministic BRIEF/refs evidence-drift advisory (#857).
   figure_content.py            Figure-content VLM critic (#340).
+  harness.py                   Harness detection + command-hint formatter (`format_skill_cmd`, #1589).
   hyperlink_resolver.py        Hyperlink resolver critic (#335, #460).
   inventorship_evidence.py     Deterministic git-history inventorship mining (#445).
   latest_resolution.py         Canonical `.latest` resolution for thread version dirs.
@@ -77,6 +78,7 @@ anvil/lib/
   project_discovery.py         Project-as-thread-root discovery (#284, #295).
   prose_diff.py                Word-level prose diff engine + HTML renderer (#925).
   provenance_anchor.py         Deterministic provenance.md anchor-drift advisory (#868).
+  render_gate/                 Deterministic render-gate for paginated artifacts (#1129).
   revise_consistency.py        Deterministic stale-token sweep for `*-revise`.
   rhetoric_lint.py             Deterministic rhetoric lint (anti-trope / AI-tell scan).
   rubric_overrides_suffix.py   Calibration-suffix attachment for `rubric_overrides`.

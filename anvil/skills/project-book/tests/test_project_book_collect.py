@@ -197,3 +197,13 @@ def test_literal_default_still_matches_chapter_tex(tmp_path):
     info = CL.collect_thread(tmp_path, "a", chapter_filename="chapter.tex")
     assert info.needs_placeholder is False
     assert info.chapter_source.name == "chapter.tex"
+
+
+def test_next_command_respects_antigravity_env(monkeypatch):
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    assert CL._next_command(CL.STATE_EMPTY, "memo") == "/anvil:memo-draft"
+    assert CL._next_command(CL.STATE_REVIEWED, None) == "/anvil:<skill>-revise"
+
+    monkeypatch.setenv("ANTIGRAVITY_AGENT", "1")
+    assert CL._next_command(CL.STATE_EMPTY, "memo") == "/anvil-memo draft"
+    assert CL._next_command(CL.STATE_REVIEWED, None) == "/anvil-<skill> revise"
