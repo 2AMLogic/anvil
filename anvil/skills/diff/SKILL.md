@@ -134,8 +134,11 @@ usable page with that section simply omitted — never an exception. See
 5. Render the self-contained page with
    `anvil.lib.prose_diff.render_html`.
 6. Serve it via `lib/server.py` (`build_server` +
-   `serve_until_interrupt`), printing the URL — or, with `--no-serve`,
-   print the HTML to stdout / write it to `--out`.
+   `serve_until_interrupt`), printing the URL — or, with `--no-serve`
+   (or automatically when `ANTIGRAVITY_AGENT` is set and `--serve` is not
+   passed), write/print the HTML non-blockingly and exit `0`. When
+   invoking the server inside an agent environment (`--serve`), run the
+   command with `IsDaemon: true` so it does not block the sync ceiling.
 
 ## State machine
 

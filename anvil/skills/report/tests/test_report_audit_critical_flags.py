@@ -278,3 +278,22 @@ def test_critical_flag_constant_value_matches_pinned_name() -> None:
         CRITICAL_FLAG_AUDIT_UNREACHABLE_EXTERNAL_CITATION
         == "audit_unreachable_external_citation"
     )
+
+
+def test_tool_name_override_and_env(monkeypatch) -> None:
+    """tool_name kwarg and ANVIL_FETCH_TOOL allow non-Claude harnesses to record their tool."""
+    rows = [_row(7, cited="https://example.com/missing.pdf")]
+
+    flag_param = detect_unreachable_external_citations(rows, tool_name="search_web")
+    assert flag_param is not None
+    assert flag_param.tool_calls[0]["tool"] == "search_web"
+
+    monkeypatch.setenv("ANVIL_FETCH_TOOL", "curl")
+    flag_env = detect_unreachable_external_citations(rows)
+    assert flag_env is not None
+    assert flag_env.tool_calls[0]["tool"] == "curl"
+
+    # Explicit parameter wins over env var.
+    flag_explicit = detect_unreachable_external_citations(rows, tool_name="WebFetch")
+    assert flag_explicit is not None
+    assert flag_explicit.tool_calls[0]["tool"] == "WebFetch"

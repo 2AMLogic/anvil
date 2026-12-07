@@ -55,7 +55,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import shutil
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence
@@ -73,6 +79,9 @@ from anvil.lib.review_schema import (
 # strong recommendation. Consumers override by passing ``model=`` to the
 # ``VisionCritic`` constructor.
 DEFAULT_MODEL = "claude-opus-4-7-20251022"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-pro"
+DEFAULT_VLM_TIMEOUT_S = 120.0
+_SUPPORTED_PROVIDERS = frozenset({"anthropic", "gemini", "agy"})
 
 
 # ---------------------------------------------------------------------------
@@ -323,25 +332,68 @@ def build_prompt(rubric: VisionRubric, context: Optional[str] = None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _encode_image(path: Path) -> dict:
-    """Encode a local image as an Anthropic content block."""
+def _detect_media_type(path: Path) -> str:
+    """Map an image file extension to its MIME media type."""
     suffix = path.suffix.lower().lstrip(".")
-    media_type = {
+    return {
         "png": "image/png",
         "jpg": "image/jpeg",
         "jpeg": "image/jpeg",
         "webp": "image/webp",
         "gif": "image/gif",
     }.get(suffix, "image/png")
+
+
+def _encode_image(path: Path) -> dict:
+    """Encode a local image as an Anthropic content block."""
     data = base64.b64encode(path.read_bytes()).decode("ascii")
     return {
         "type": "image",
         "source": {
             "type": "base64",
-            "media_type": media_type,
+            "media_type": _detect_media_type(path),
             "data": data,
         },
     }
+
+
+def _encode_gemini_image(path: Path) -> dict:
+    """Encode a local image as a Gemini ``inline_data`` content part."""
+    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    return {
+        "inline_data": {
+            "mime_type": _detect_media_type(path),
+            "data": data,
+        }
+    }
+
+
+def _resolve_provider(
+    provider: Optional[str],
+    model: Optional[str],
+) -> str:
+    """Determine which VLM backend to use (``anthropic`` | ``gemini`` | ``agy``)."""
+    if provider is not None:
+        normalized = provider.strip().lower()
+        if normalized not in _SUPPORTED_PROVIDERS:
+            raise ValueError(
+                f"Unsupported VLM provider {provider!r}; expected one of "
+                f"{sorted(_SUPPORTED_PROVIDERS)}."
+            )
+        return normalized
+    if model is not None:
+        lower = model.strip().lower()
+        if lower.startswith("gemini"):
+            return "gemini"
+        if lower == "agy" or lower.startswith("agy-"):
+            return "agy"
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        return "gemini"
+    if shutil.which("agy") is not None:
+        return "agy"
+    return "anthropic"
 
 
 # ---------------------------------------------------------------------------
@@ -375,13 +427,30 @@ class VisionCritic:
 
     def __init__(
         self,
-        model: str = DEFAULT_MODEL,
+        model: Optional[str] = None,
         callback: Optional[VisionCallback] = None,
         critic_id: str = "vision",
+        provider: Optional[str] = None,
+        timeout: Optional[float] = None,
     ) -> None:
-        self.model = model
         self.callback = callback
         self.critic_id = critic_id
+        self.timeout = timeout
+        if callback is not None and model is None and provider is None:
+            self.provider = "anthropic"
+            self.model = DEFAULT_MODEL
+        else:
+            self.provider = _resolve_provider(provider, model)
+            if model is not None:
+                self.model = model
+            elif self.provider == "gemini":
+                self.model = (
+                    os.environ.get("ANVIL_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+                )
+            elif self.provider == "agy":
+                self.model = "agy"
+            else:
+                self.model = DEFAULT_MODEL
 
     # -- Public API ---------------------------------------------------------
 
@@ -427,7 +496,7 @@ class VisionCritic:
         if self.callback is not None:
             payload = self.callback(images, prompt)
         else:
-            payload = self._call_anthropic(images, prompt)
+            payload = self._call_vlm(images, prompt)
 
         return self._payload_to_review(
             payload=payload,
@@ -437,6 +506,146 @@ class VisionCritic:
         )
 
     # -- Internal helpers ---------------------------------------------------
+
+    def _effective_timeout(self) -> float:
+        if self.timeout is not None:
+            return float(self.timeout)
+        raw = os.environ.get("ANVIL_VLM_TIMEOUT_S", "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+        return DEFAULT_VLM_TIMEOUT_S
+
+    def _call_vlm(self, images: List[Path], prompt: str) -> dict:
+        """Dispatch to the resolved VLM backend (Anthropic, Gemini, or agy)."""
+        if self.provider == "gemini":
+            return self._call_gemini(images, prompt)
+        if self.provider == "agy":
+            return self._call_agy(images, prompt)
+        return self._call_anthropic(images, prompt)
+
+    def _call_gemini(self, images: List[Path], prompt: str) -> dict:
+        """Zero-dependency stdlib urllib Gemini ``generateContent`` VLM backend."""
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY or GOOGLE_API_KEY must be set for Gemini VLM calls, "
+                "or pass a `callback=` to bypass the API."
+            )
+        gemini_model = (
+            self.model
+            if self.model.lower().startswith("gemini")
+            else DEFAULT_GEMINI_MODEL
+        )
+        encoded_model = urllib.parse.quote(gemini_model, safe="")
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{encoded_model}:generateContent"
+        )
+        parts: List[Any] = [_encode_gemini_image(p) for p in images]
+        parts.append({"text": prompt})
+        body = json.dumps(
+            {
+                "contents": [{"parts": parts}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "maxOutputTokens": 8192,
+                },
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(
+                req, timeout=self._effective_timeout()
+            ) as resp:
+                resp_data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+            except OSError:
+                pass
+            raise RuntimeError(
+                f"Gemini API HTTP {exc.code}: {detail or exc.reason}"
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"Gemini API request failed: {exc}") from exc
+
+        candidates = resp_data.get("candidates") or []
+        if not candidates:
+            raise RuntimeError(f"Gemini API returned no candidates: {resp_data!r}")
+        resp_parts = candidates[0].get("content", {}).get("parts") or []
+        text_parts = [
+            p["text"]
+            for p in resp_parts
+            if isinstance(p, dict) and "text" in p and not p.get("thought")
+        ]
+        if not text_parts:
+            text_parts = [
+                p["text"]
+                for p in resp_parts
+                if isinstance(p, dict) and "text" in p
+            ]
+        raw = "\n".join(text_parts) if text_parts else ""
+        return _parse_json_payload(raw)
+
+    def _call_agy(self, images: List[Path], prompt: str) -> dict:
+        """Headless ``agy -p ... --output-format json`` VLM fallback."""
+        if shutil.which("agy") is None:
+            raise RuntimeError(
+                "agy CLI not found on PATH. Install agy, set an API key "
+                "(ANTHROPIC_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY), or "
+                "pass a `callback=`."
+            )
+        image_list = "\n".join(f"- {Path(p).resolve()}" for p in images)
+        full_prompt = (
+            "Inspect the following rendered image file(s) using read_file "
+            f"(do not guess without viewing):\n{image_list}\n\n{prompt}"
+        )
+        cmd = ["agy", "-p", full_prompt, "--output-format", "json"]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                timeout=self._effective_timeout(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"agy VLM invocation timed out after {self._effective_timeout():g}s"
+            ) from exc
+        except OSError as exc:
+            raise RuntimeError(f"agy VLM invocation failed: {exc}") from exc
+
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()[:300]
+            raise RuntimeError(
+                f"agy VLM failed (exit {proc.returncode}): {detail}"
+            )
+        outer = _parse_json_payload(proc.stdout)
+        if any(k in outer for k in ("scores", "findings", "critical_flags")):
+            return outer
+        for key in ("result", "response", "text", "content", "output"):
+            val = outer.get(key)
+            if isinstance(val, dict):
+                return val
+            if isinstance(val, str) and val.strip():
+                return _parse_json_payload(val)
+        return outer
 
     def _call_anthropic(self, images: List[Path], prompt: str) -> dict:
         """Default path: invoke the Anthropic SDK and return the JSON payload."""
@@ -594,6 +803,8 @@ def _parse_json_payload(text: str) -> dict:
 
 __all__ = [
     "DEFAULT_MODEL",
+    "DEFAULT_GEMINI_MODEL",
+    "DEFAULT_VLM_TIMEOUT_S",
     "VisionDimension",
     "VisionRubric",
     "VisionCritic",

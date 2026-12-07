@@ -692,3 +692,130 @@ def test_mmdc_launch_remediation_mentions_executable_path_fallback():
 
     assert "executablePath" in MMDC_LAUNCH_REMEDIATION
     assert "puppeteer" in MMDC_LAUNCH_REMEDIATION.lower()
+
+
+# ---------------------------------------------------------------------------
+# Subprocess timeouts & sandbox Puppeteer config (#1590)
+# ---------------------------------------------------------------------------
+
+
+def test_marp_timeout_raises_render_error(tmp_path, monkeypatch):
+    deck_md = tmp_path / "deck.md"
+    deck_md.write_text("# Hi\n")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/marp")
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired(["marp"], 5)
+        ),
+    )
+    with pytest.raises(RenderError, match="timed out"):
+        render_marp_to_pdf(deck_md, tmp_path / "out.pdf", timeout=5)
+
+
+def test_mmdc_timeout_raises_render_error(tmp_path, monkeypatch):
+    from anvil.lib.render import render_mermaid_to_png
+
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/mmdc")
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired(["mmdc"], 5)
+        ),
+    )
+    with pytest.raises(RenderError, match="timed out"):
+        render_mermaid_to_png(src, tmp_path / "out.png", timeout=5)
+
+
+def test_pdftoppm_timeout_raises_render_error(tmp_path, monkeypatch):
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/pdftoppm")
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired(["pdftoppm"], 5)
+        ),
+    )
+    with pytest.raises(RenderError, match="timed out"):
+        render_pdf_to_pngs(pdf, tmp_path / "out", timeout=5)
+
+
+def test_pandoc_timeout_raises_render_error(tmp_path, monkeypatch):
+    src = tmp_path / "doc.md"
+    src.write_text("# Hi\n")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/pandoc")
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired(["pandoc"], 5)
+        ),
+    )
+    with pytest.raises(RenderError, match="timed out"):
+        render_pandoc_to_pdf(src, tmp_path / "out.pdf", timeout=5)
+
+
+def test_render_respects_anvil_render_timeout_env(tmp_path, monkeypatch):
+    src = tmp_path / "doc.md"
+    src.write_text("# Hi\n")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/pandoc")
+    monkeypatch.setenv("ANVIL_RENDER_TIMEOUT_S", "42")
+    captured: dict = {}
+
+    def fake_run(cmd, **kw):
+        captured["timeout"] = kw.get("timeout")
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("anvil.lib.render.subprocess.run", fake_run)
+    render_pandoc_to_pdf(src, tmp_path / "out.pdf")
+    assert captured["timeout"] == 42.0
+
+
+def test_render_mermaid_injects_no_sandbox_puppeteer_config(tmp_path, monkeypatch):
+    import json
+    from anvil.lib.render import render_mermaid_to_png
+
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n")
+    out = tmp_path / "flow.png"
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/mmdc")
+    monkeypatch.setenv("ANVIL_CHROMIUM_NO_SANDBOX", "1")
+
+    captured: dict = {}
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = list(cmd)
+        idx = cmd.index("-p")
+        captured["puppeteer_json"] = json.loads(
+            Path(cmd[idx + 1]).read_text(encoding="utf-8")
+        )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("anvil.lib.render.subprocess.run", fake_run)
+    render_mermaid_to_png(src, out)
+    assert "-p" in captured["cmd"]
+    assert captured["puppeteer_json"] == {"args": ["--no-sandbox"]}
+
+
+def test_render_mermaid_preserves_explicit_puppeteer_config(tmp_path, monkeypatch):
+    from anvil.lib.render import render_mermaid_to_png
+
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n")
+    custom_p = tmp_path / "puppeteer.json"
+    custom_p.write_text('{"executablePath": "/usr/bin/chrome"}', encoding="utf-8")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/mmdc")
+    monkeypatch.setenv("ANTIGRAVITY_AGENT", "1")
+
+    captured: dict = {}
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = list(cmd)
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("anvil.lib.render.subprocess.run", fake_run)
+    render_mermaid_to_png(src, tmp_path / "flow.png", puppeteer_config=custom_p)
+    assert captured["cmd"].count("-p") == 1
+    assert captured["cmd"][captured["cmd"].index("-p") + 1] == str(custom_p)

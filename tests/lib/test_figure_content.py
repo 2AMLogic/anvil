@@ -867,6 +867,16 @@ class TestCommandDocs(unittest.TestCase):
         self.assertIn(CRITICAL_FIGURE_MISREPRESENTS_CLAIM, text)
         self.assertIn("name: report-figure-content", text)
 
+    def test_figure_content_docs_document_agent_mode_and_from_payload(self):
+        for rel in (
+            "anvil/skills/memo/commands/memo-figure-content.md",
+            "anvil/skills/report/commands/report-figure-content.md",
+        ):
+            text = self._read(rel)
+            self.assertIn("--from-payload", text, rel)
+            self.assertIn("vlm_mode", text, rel)
+            self.assertIn("agent", text, rel)
+
 
 # ---------------------------------------------------------------------------
 # VLM budget cap (no second call beyond budget)
@@ -889,6 +899,118 @@ class TestVLMBudget(unittest.TestCase):
             self.assertTrue(
                 any("budget" in r.lower() for r in result.reasons)
             )
+
+
+class TestFromPayloadAndFallback(unittest.TestCase):
+    """--from-payload JSON input and Gemini/agy VLM fallback (#1590)."""
+
+    def test_cli_from_payload_writes_review_without_api_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            version_dir = _make_version_dir(Path(tmp))
+            _write_figures_dir_png(version_dir, "hero.png", _PNG_NAVY_1x1)
+            _write_figures_dir_png(version_dir, "chart.png", _PNG_OFFBRAND_1x1)
+
+            payload_map = {
+                "figures/hero.png": _clean_payload(),
+                "figures/chart.png": _clean_payload(on_brand=1),
+            }
+            payload_file = Path(tmp) / "payload.json"
+            payload_file.write_text(json.dumps(payload_map), encoding="utf-8")
+
+            rc = main(
+                [
+                    str(version_dir),
+                    "--from-payload",
+                    str(payload_file),
+                    "--write-review",
+                    "--model",
+                    "gemini-2.5-pro",
+                ]
+            )
+            # chart.png scored on_brand=1 -> emits finding -> exit 1.
+            self.assertEqual(rc, 1)
+            review_file = (
+                version_dir.parent
+                / f"{version_dir.name}.{SIBLING_SUFFIX}"
+                / "_review.json"
+            )
+            self.assertTrue(review_file.is_file())
+            review = load_review(review_file.parent)
+            self.assertEqual(review.model, "gemini-2.5-pro")
+            scores = {s.dimension: s.score for s in review.scores}
+            # (5 + 1) / 2 = 3
+            self.assertEqual(scores[DIM_ON_BRAND], 3)
+
+    def test_cli_from_payload_single_payload_clean_returns_0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            version_dir = _make_version_dir(Path(tmp))
+            _write_figures_dir_png(version_dir, "hero.png", _PNG_NAVY_1x1)
+            payload_file = Path(tmp) / "payload.json"
+            payload_file.write_text(json.dumps(_clean_payload()), encoding="utf-8")
+
+            rc = main(
+                [
+                    str(version_dir),
+                    "--from-payload",
+                    str(payload_file),
+                    "--write-review",
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+    def test_cli_from_payload_missing_file_returns_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            version_dir = _make_version_dir(Path(tmp))
+            rc = main(
+                [
+                    str(version_dir),
+                    "--from-payload",
+                    str(Path(tmp) / "does-not-exist.json"),
+                ]
+            )
+            self.assertEqual(rc, 2)
+
+    def test_critique_version_dir_uses_gemini_when_anthropic_absent(self):
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as tmp:
+            version_dir = _make_version_dir(Path(tmp))
+            _write_figures_dir_png(version_dir, "hero.png", _PNG_NAVY_1x1)
+
+            class _FakeResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def read(self) -> bytes:
+                    return json.dumps(
+                        {
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "parts": [
+                                            {"text": json.dumps(_clean_payload())}
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    ).encode("utf-8")
+
+            env_patch = {
+                "GEMINI_API_KEY": "test-gemini-key",
+            }
+            with mock.patch.dict("os.environ", env_patch, clear=False):
+                with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": ""}, clear=False):
+                    with mock.patch.object(
+                        urllib.request, "urlopen", return_value=_FakeResp()
+                    ) as mock_open:
+                        result = critique_version_dir(version_dir)
+            self.assertTrue(result.passed())
+            self.assertEqual(result.vlm_calls, 1)
+            self.assertEqual(mock_open.call_count, 1)
 
 
 if __name__ == "__main__":

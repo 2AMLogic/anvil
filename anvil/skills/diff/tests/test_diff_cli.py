@@ -237,5 +237,120 @@ class TestCliDeslopMode(unittest.TestCase):
             self.assertIn("Replaced", out)
 
 
+class TestCliAgentNonBlockingGuard(unittest.TestCase):
+    def test_antigravity_agent_defaults_to_non_blocking_temp_file(self) -> None:
+        from unittest import mock
+
+        with TemporaryDirectory() as td:
+            left = Path(td) / "before.md"
+            right = Path(td) / "after.md"
+            left.write_text("Old sentence.\n", encoding="utf-8")
+            right.write_text("New sentence.\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}, clear=False):
+                with mock.patch("http.server.HTTPServer.serve_forever") as mock_serve:
+                    with contextlib.redirect_stdout(buf):
+                        rc = cli.main(
+                            ["files", str(left), str(right), "--lint", "none"]
+                        )
+            self.assertEqual(rc, 0)
+            mock_serve.assert_not_called()
+            out = buf.getvalue().strip()
+            self.assertTrue(out.startswith("wrote "), f"expected wrote <path>, got {out!r}")
+            written_path = Path(out.removeprefix("wrote ").strip())
+            try:
+                self.assertTrue(written_path.is_file())
+                self.assertIn("<!DOCTYPE html>", written_path.read_text(encoding="utf-8"))
+            finally:
+                written_path.unlink(missing_ok=True)
+
+    def test_antigravity_agent_with_explicit_out_writes_out_and_exits(self) -> None:
+        from unittest import mock
+
+        with TemporaryDirectory() as td:
+            left = Path(td) / "before.md"
+            right = Path(td) / "after.md"
+            out_path = Path(td) / "diff.html"
+            left.write_text("Old.\n", encoding="utf-8")
+            right.write_text("New.\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}, clear=False):
+                with mock.patch("http.server.HTTPServer.serve_forever") as mock_serve:
+                    with contextlib.redirect_stdout(buf):
+                        rc = cli.main(
+                            [
+                                "files",
+                                str(left),
+                                str(right),
+                                "--out",
+                                str(out_path),
+                                "--lint",
+                                "none",
+                            ]
+                        )
+            self.assertEqual(rc, 0)
+            mock_serve.assert_not_called()
+            self.assertTrue(out_path.is_file())
+            self.assertIn(str(out_path), buf.getvalue())
+
+    def test_serve_flag_overrides_antigravity_agent_guard(self) -> None:
+        from unittest import mock
+
+        with TemporaryDirectory() as td:
+            left = Path(td) / "before.md"
+            right = Path(td) / "after.md"
+            left.write_text("Old.\n", encoding="utf-8")
+            right.write_text("New.\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}, clear=False):
+                with mock.patch(
+                    "http.server.HTTPServer.serve_forever",
+                    side_effect=KeyboardInterrupt,
+                ) as mock_serve:
+                    with contextlib.redirect_stdout(buf):
+                        rc = cli.main(
+                            ["files", str(left), str(right), "--serve", "--lint", "none"]
+                        )
+            self.assertEqual(rc, 0)
+            mock_serve.assert_called_once()
+
+    def test_unset_antigravity_agent_serves_by_default(self) -> None:
+        from unittest import mock
+
+        with TemporaryDirectory() as td:
+            left = Path(td) / "before.md"
+            right = Path(td) / "after.md"
+            left.write_text("Old.\n", encoding="utf-8")
+            right.write_text("New.\n", encoding="utf-8")
+
+            env_without_agy = {
+                k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"
+            }
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, env_without_agy, clear=True):
+                with mock.patch(
+                    "http.server.HTTPServer.serve_forever",
+                    side_effect=KeyboardInterrupt,
+                ) as mock_serve:
+                    with contextlib.redirect_stdout(buf):
+                        rc = cli.main(
+                            ["files", str(left), str(right), "--lint", "none"]
+                        )
+            self.assertEqual(rc, 0)
+            mock_serve.assert_called_once()
+
+    def test_diff_docs_mention_non_blocking_and_is_daemon(self) -> None:
+        skill_md = (_HERE.parent / "SKILL.md").read_text(encoding="utf-8")
+        cmd_md = (_HERE.parent / "commands" / "diff.md").read_text(encoding="utf-8")
+        for doc in (skill_md, cmd_md):
+            self.assertIn("--no-serve", doc)
+            self.assertIn("--serve", doc)
+            self.assertIn("IsDaemon: true", doc)
+            self.assertIn("ANTIGRAVITY_AGENT", doc)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

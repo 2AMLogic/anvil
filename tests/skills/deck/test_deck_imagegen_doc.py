@@ -367,3 +367,9 @@ def test_deck_figures_references_imagegen_as_parallel_asset_path():
         "generative-imagery asset path) so readers see the full asset "
         "story without crawling SKILL.md"
     )
+
+
+def test_deck_imagegen_documents_gemini_and_agy_fallback():
+    body = _read(IMAGEGEN_MD)
+    assert "gemini_backend" in body
+    assert "image-generator" in body

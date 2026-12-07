@@ -104,12 +104,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from anvil.lib.figures.palette import (
     ANVIL_BG,
@@ -859,6 +860,7 @@ def critique_version_dir(
     *,
     callback: Optional[VisionCallback] = None,
     model: Optional[str] = None,
+    provider: Optional[str] = None,
     cache: Optional[FigureVLMCache] = None,
     vlm_budget_per_figure: int = DEFAULT_VLM_BUDGET_PER_FIGURE,
     figure_captions: Optional[Dict[str, str]] = None,
@@ -948,10 +950,19 @@ def critique_version_dir(
         )
         return result
 
+    effective_model = model
+    if (
+        effective_model is None
+        and provider in (None, "anthropic")
+        and (callback is not None or os.environ.get("ANTHROPIC_API_KEY"))
+    ):
+        effective_model = "claude-sonnet-4-5-20251022"
+
     critic = VisionCritic(
-        model=model or "claude-sonnet-4-5-20251022",
+        model=effective_model,
         callback=callback,
         critic_id=CRITIC_ID,
+        provider=provider,
     )
 
     for figure in records:
@@ -977,10 +988,10 @@ def critique_version_dir(
             if callback is not None:
                 payload = callback([figure.path], prompt)
             else:
-                # Lazy: call the critic's internal Anthropic path. We do
-                # not construct a Review here — we only need the payload
-                # so the per-figure aggregation can roll up later.
-                payload = critic._call_anthropic([figure.path], prompt)
+                # Dispatch via the VisionCritic backend (Anthropic, Gemini,
+                # or headless agy fallback) without constructing an inner
+                # Review so per-figure aggregation can roll up later.
+                payload = critic._call_vlm([figure.path], prompt)
             cache.put(figure.content_hash, payload)
             result.vlm_calls += 1
 
@@ -1037,6 +1048,91 @@ def write_review_dir(
 # ---------------------------------------------------------------------------
 
 
+def _build_payload_callback(
+    raw_payload: Any, version_dir: Path
+) -> VisionCallback:
+    """Adapt a JSON payload loaded via ``--from-payload`` into a VisionCallback.
+
+    Supports three convenient JSON shapes:
+    1. A single VLM payload dict (``{"scores": [...], ...}``) reused for all figures.
+    2. A mapping of figure label/filename/path -> VLM payload dict (either at top
+       level or under a ``"figures"`` key).
+    3. A list of VLM payload dicts (matching by ``label``/``figure`` or position).
+    """
+    if isinstance(raw_payload, dict) and (
+        "scores" in raw_payload
+        or "findings" in raw_payload
+        or "critical_flags" in raw_payload
+    ):
+        return lambda _images, _prompt: raw_payload
+
+    if isinstance(raw_payload, dict):
+        mapping = raw_payload.get("figures", raw_payload)
+        if not isinstance(mapping, dict):
+            raise ValueError(
+                "--from-payload JSON 'figures' entry must be an object mapping "
+                "figure labels to VLM payloads."
+            )
+
+        def _from_map(images: List[Path], _prompt: str) -> dict:
+            img = images[0]
+            candidates = [str(img), img.name]
+            try:
+                candidates.insert(0, str(img.resolve().relative_to(version_dir.resolve())))
+            except ValueError:
+                pass
+            if img.stem.startswith("page-"):
+                candidates.insert(0, img.stem)
+            for key in candidates:
+                if key in mapping:
+                    entry = mapping[key]
+                    if not isinstance(entry, dict):
+                        raise ValueError(
+                            f"--from-payload entry for {key!r} must be a JSON object."
+                        )
+                    return entry
+            raise ValueError(
+                f"--from-payload mapping missing figure {candidates[0]!r}; "
+                f"available keys: {sorted(mapping.keys())}"
+            )
+
+        return _from_map
+
+    if isinstance(raw_payload, list):
+        by_label = {
+            item.get("label") or item.get("figure"): item
+            for item in raw_payload
+            if isinstance(item, dict) and (item.get("label") or item.get("figure"))
+        }
+        idx_box = [0]
+
+        def _from_list(images: List[Path], _prompt: str) -> dict:
+            img = images[0]
+            for key in (img.stem, img.name, str(img)):
+                if key in by_label:
+                    return by_label[key]
+            try:
+                rel = str(img.resolve().relative_to(version_dir.resolve()))
+                if rel in by_label:
+                    return by_label[rel]
+            except ValueError:
+                pass
+            if idx_box[0] < len(raw_payload):
+                entry = raw_payload[idx_box[0]]
+                idx_box[0] += 1
+                if isinstance(entry, dict):
+                    return entry
+            raise ValueError(
+                f"--from-payload list exhausted or unmatched for figure {img}"
+            )
+
+        return _from_list
+
+    raise ValueError(
+        "--from-payload JSON must be an object or array of per-figure payloads."
+    )
+
+
 def _build_cli_parser() -> "object":
     """Build the argparse parser. Factored out for testability."""
     import argparse
@@ -1048,8 +1144,8 @@ def _build_cli_parser() -> "object":
             "report version dir (PDF page extraction via pdftoppm + "
             "figures/ dir sources) and scores three axes per figure: "
             "on-brand palette match, caption grounding, adjacency "
-            "grounding. Requires a callback for offline / CI use; otherwise "
-            "uses the Anthropic SDK (ANTHROPIC_API_KEY required)."
+            "grounding. Supports Anthropic, Gemini, headless agy fallback, "
+            "or pre-evaluated agent payloads via --from-payload."
         ),
     )
     p.add_argument(
@@ -1070,6 +1166,27 @@ def _build_cli_parser() -> "object":
         default=150,
         help="Rasterization DPI for PDF page extraction (default 150).",
     )
+    p.add_argument(
+        "--from-payload",
+        default=None,
+        help=(
+            "Path to a JSON file containing pre-evaluated per-figure (or "
+            "single) VLM critique payload(s) produced by an agent inspecting "
+            "figures directly via read_file. Runs validation, roll-up, and "
+            "--write-review with zero external VLM API calls."
+        ),
+    )
+    p.add_argument(
+        "--model",
+        default=None,
+        help="Optional model identifier to record on the generated _review.json.",
+    )
+    p.add_argument(
+        "--provider",
+        choices=["anthropic", "gemini", "agy"],
+        default=None,
+        help="Explicit VLM provider override (default: auto-detect from env).",
+    )
     return p
 
 
@@ -1080,21 +1197,36 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     - ``0``: clean pass (no findings, no critical flag).
     - ``1``: one or more findings (or a critical flag).
-    - ``2``: invocation error (missing version_dir).
+    - ``2``: invocation error (missing version_dir or invalid --from-payload).
     """
     parser = _build_cli_parser()
     args = parser.parse_args(argv)
+    version_dir = Path(args.version_dir)
+
+    callback: Optional[VisionCallback] = None
+    if args.from_payload is not None:
+        payload_path = Path(args.from_payload)
+        try:
+            raw_payload = json.loads(payload_path.read_text(encoding="utf-8"))
+            callback = _build_payload_callback(raw_payload, version_dir)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"error: invalid --from-payload ({payload_path}): {exc}", file=sys.stderr)
+            return 2
+
     try:
         result = critique_version_dir(
-            Path(args.version_dir),
+            version_dir,
+            callback=callback,
+            model=args.model,
+            provider=args.provider,
             pdf_dpi=args.pdf_dpi,
         )
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result.to_json(), indent=2))
     if args.write_review:
-        out = write_review_dir(Path(args.version_dir), result)
+        out = write_review_dir(version_dir, result, model=args.model)
         print(f"wrote {out}", file=sys.stderr)
     return 0 if result.passed() else 1
 

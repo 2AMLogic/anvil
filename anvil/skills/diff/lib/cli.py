@@ -28,7 +28,10 @@ only when that flag is passed. The default behavior (serve, or
 from __future__ import annotations
 
 import argparse
+import hashlib
+import os
 import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType
 from typing import Optional
@@ -107,12 +110,21 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         default=0,
         help="TCP port to bind (default: 0, an OS-assigned ephemeral port).",
     )
-    parser.add_argument(
+    serve_group = parser.add_mutually_exclusive_group()
+    serve_group.add_argument(
         "--no-serve",
         action="store_true",
         help=(
             "Do not start the localhost server; print the rendered HTML "
             "to stdout instead (or write it via --out)."
+        ),
+    )
+    serve_group.add_argument(
+        "--serve",
+        action="store_true",
+        help=(
+            "Start the localhost server even when ANTIGRAVITY_AGENT is set "
+            "(overrides the non-blocking agent default)."
         ),
     )
     parser.add_argument(
@@ -304,6 +316,16 @@ def main(argv: Optional[list] = None) -> int:
     if args.no_serve:
         if not args.out:
             print(page)
+        return 0
+
+    agy_env = os.environ.get("ANTIGRAVITY_AGENT", "").strip()
+    is_agy_agent = bool(agy_env) and agy_env.lower() not in ("0", "false")
+    if is_agy_agent and not args.serve:
+        if not args.out:
+            digest = hashlib.sha256(page.encode("utf-8")).hexdigest()[:12]
+            tmp_out = Path(tempfile.gettempdir()) / f"anvil-diff-{digest}.html"
+            tmp_out.write_text(page, encoding="utf-8")
+            print(f"wrote {tmp_out}")
         return 0
 
     httpd = server.build_server(page, port=args.port)
