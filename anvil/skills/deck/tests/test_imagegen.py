@@ -111,8 +111,8 @@ class _MockAdapter:
 
     Records every ``generate`` call for assertion. Returns a tiny but
     valid PNG so the dispatcher's signature check passes. The mock is
-    INTENTIONALLY tiny — anvil ships zero backends per the architect
-    proposal; this stand-in exists only to verify the dispatch loop's
+    INTENTIONALLY tiny — anvil ships only reference backends
+    (placeholder, gemini); this stand-in exists only to verify the dispatch loop's
     contract, not to test any real backend.
     """
 
