@@ -16,6 +16,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-07
 
+- **Issue #1582** (closed): slides import: every imported deck starts with an empty Marp slide
 - **Issue #1559** (closed): Linked install mode: decide the override and environment model, then build it
 
 ### 2026-12-06
