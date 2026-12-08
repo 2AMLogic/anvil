@@ -14,8 +14,17 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-08
+
+- **PR #1594**: feat(agy): add Gemini VLM/imagegen, non-blocking diff, and timeouts
+- **Issue #1590** (closed): feat(agy): add Gemini/agentic VLM & imagegen backends, non-blocking diff, and render timeouts
+
 ### 2026-12-07
 
+- **PR #1595**: refactor(skills): split 12 oversized Anvil docs below 46KB read cap
+- **Issue #1591** (closed): refactor(skills): split 12 oversized Anvil skill/command/rubric files below Antigravity read cap
+- **PR #1592**: feat(install): depth-1 .agents/skills links and Antigravity routing
+- **Issue #1589** (closed): feat(install): use depth-1 .agents/skills links, phase-routing shims, and Antigravity command hints
 - **PR #1587**: chore(deps): update pyyaml requirement from >=6.0.3 to >=6.0.4
 - **PR #1586**: chore(deps): update pydantic requirement from >=2.14.3 to >=2.14.4
 - **Issue #1582** (closed): slides import: every imported deck starts with an empty Marp slide
