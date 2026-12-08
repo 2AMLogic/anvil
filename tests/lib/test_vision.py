@@ -501,3 +501,296 @@ def test_palette_adherence_falls_back_to_internal_consistency():
     prompt = build_prompt(default_vision_rubric())
     assert "internal consistency" in prompt
     assert "Brand palette" in prompt
+
+
+# ---------------------------------------------------------------------------
+# Gemini & headless agy VLM backends (#1590)
+# ---------------------------------------------------------------------------
+
+
+def test_gemini_vlm_backend_via_gemini_api_key(tmp_path, monkeypatch):
+    """When ANTHROPIC_API_KEY is absent and GEMINI_API_KEY is set, VisionCritic
+    dispatches to Gemini generateContent using stdlib urllib.request."""
+    import io
+    import urllib.request
+
+    from anvil.lib.vision import DEFAULT_GEMINI_MODEL
+
+    img = tmp_path / "slide-1.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfakepng")
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    captured: dict = {}
+    payload = _clean_payload()
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self) -> bytes:
+            body = {
+                "candidates": [
+                    {"content": {"parts": [{"text": json.dumps(payload)}]}}
+                ]
+            }
+            return json.dumps(body).encode("utf-8")
+
+    def fake_urlopen(req, timeout=None):
+        captured["url"] = req.full_url
+        captured["headers"] = dict(req.header_items())
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        captured["timeout"] = timeout
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    critic = VisionCritic(critic_id="deck-vision")
+    review = critic.critique(
+        images=[img],
+        rubric=default_vision_rubric(),
+        version_dir="acme.1",
+        rendered_artifact="deck.pdf",
+    )
+
+    assert review.kind == Kind.VISION
+    assert review.model == DEFAULT_GEMINI_MODEL
+    assert review.total == 24
+    assert DEFAULT_GEMINI_MODEL in captured["url"]
+    assert ":generateContent" in captured["url"]
+    assert captured["headers"].get("X-goog-api-key") == "test-gemini-key"
+    parts = captured["body"]["contents"][0]["parts"]
+    assert parts[0]["inline_data"]["mime_type"] == "image/png"
+    assert isinstance(parts[0]["inline_data"]["data"], str)
+    assert "vertical_overflow" in parts[1]["text"]
+    assert captured["timeout"] is not None and captured["timeout"] > 0
+
+
+def test_gemini_rejects_candidate_without_critique_fields(tmp_path, monkeypatch):
+    import io
+
+    img = tmp_path / "page.png"
+    img.write_bytes(b"png")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    candidate = {"content": {"parts": [{"text": '{"error":"no response"}'}]}}
+    response = json.dumps({"candidates": [candidate]}).encode()
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(response))
+
+    with pytest.raises(ValueError, match="expected a critique"):
+        VisionCritic(provider="gemini").critique(
+            images=[img], rubric=default_vision_rubric(),
+            version_dir="acme.1", rendered_artifact="deck.pdf",
+        )
+
+
+def test_gemini_vlm_backend_via_google_api_key_and_explicit_model(tmp_path, monkeypatch):
+    """GOOGLE_API_KEY or explicit gemini-* model routes to Gemini."""
+    import urllib.request
+
+    img = tmp_path / "slide-1.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0fakejpg")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-ignored-because-gemini-model")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+
+    captured: dict = {}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": json.dumps(_clean_payload())}
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+
+    def fake_urlopen(req, timeout=None):
+        captured["url"] = req.full_url
+        captured["headers"] = dict(req.header_items())
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    critic = VisionCritic(model="gemini-2.5-flash", critic_id="deck-vision")
+    review = critic.critique(
+        images=[img],
+        rubric=default_vision_rubric(),
+        version_dir="acme.1",
+        rendered_artifact="deck.pdf",
+    )
+
+    assert review.model == "gemini-2.5-flash"
+    assert "gemini-2.5-flash:generateContent" in captured["url"]
+    assert captured["headers"].get("X-goog-api-key") == "test-google-key"
+    assert captured["body"]["contents"][0]["parts"][0]["inline_data"]["mime_type"] == "image/jpeg"
+
+
+def test_anthropic_takes_precedence_over_gemini_when_both_keys_set(tmp_path, monkeypatch):
+    """Existing Anthropic behavior is preserved when ANTHROPIC_API_KEY is set."""
+    import types
+
+    img = tmp_path / "slide-1.png"
+    img.write_bytes(b"\x89PNG")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+
+    called = {}
+
+    class _FakeMessages:
+        def create(self, **kwargs):
+            called["model"] = kwargs["model"]
+            block = types.SimpleNamespace(type="text", text=json.dumps(_clean_payload()))
+            return types.SimpleNamespace(content=[block])
+
+    class _FakeClient:
+        messages = _FakeMessages()
+
+    fake_anthropic = types.SimpleNamespace(Anthropic=lambda: _FakeClient())
+    monkeypatch.setitem(__import__("sys").modules, "anthropic", fake_anthropic)
+
+    critic = VisionCritic(critic_id="deck-vision")
+    review = critic.critique(
+        images=[img],
+        rubric=default_vision_rubric(),
+        version_dir="acme.1",
+        rendered_artifact="deck.pdf",
+    )
+    assert called["model"] == DEFAULT_MODEL
+    assert review.model == DEFAULT_MODEL
+
+
+def test_agy_cli_vlm_fallback_when_no_api_keys(tmp_path, monkeypatch):
+    """When no API keys are set and `agy` is on PATH, falls back to headless agy CLI."""
+    import shutil
+    import subprocess
+
+    img = tmp_path / "slide-1.png"
+    img.write_bytes(b"\x89PNG")
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setattr(
+        shutil, "which", lambda name: "/usr/local/bin/agy" if name == "agy" else None
+    )
+
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=0,
+            stdout=json.dumps({"result": json.dumps(_clean_payload())}),
+            stderr="",
+        )
+
+    monkeypatch.setattr("anvil.lib.vision.subprocess.run", fake_run)
+
+    critic = VisionCritic(critic_id="deck-vision")
+    review = critic.critique(
+        images=[img],
+        rubric=default_vision_rubric(),
+        version_dir="acme.1",
+        rendered_artifact="deck.pdf",
+    )
+
+    assert review.kind == Kind.VISION
+    assert review.total == 24
+    assert captured["cmd"][0] == "agy"
+    assert "-p" in captured["cmd"]
+    assert "--output-format" in captured["cmd"]
+    assert "json" in captured["cmd"]
+    prompt_arg = captured["cmd"][captured["cmd"].index("-p") + 1]
+    assert str(img.resolve()) in prompt_arg
+    assert captured["kwargs"].get("stdin") == subprocess.DEVNULL
+
+
+def test_all_vision_command_docs_document_agent_vlm_mode():
+    """All 6 vision command specs must document vlm_mode: agent (#1590)."""
+    repo_root = Path(__file__).resolve().parents[2]
+    vision_docs = [
+        repo_root / "anvil/skills/deck/commands/deck-vision.md",
+        repo_root / "anvil/skills/slides/commands/slides-vision.md",
+        repo_root / "anvil/skills/paper/commands/paper-vision.md",
+        repo_root / "anvil/skills/report/commands/report-vision.md",
+        repo_root / "anvil/skills/ip-uspto/commands/ip-uspto-vision.md",
+        repo_root / "anvil/skills/ip-uspto-provisional/commands/ip-uspto-provisional-vision.md",
+    ]
+    for doc in vision_docs:
+        text = doc.read_text(encoding="utf-8")
+        assert "vlm_mode" in text and "agent" in text, f"{doc} missing vlm_mode agent"
+
+
+def test_default_claude_model_is_not_silently_swapped_for_gemini(monkeypatch):
+    """An explicit claude model must never be recorded while Gemini evaluates."""
+    for var in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    critic = VisionCritic(model=DEFAULT_MODEL)
+    assert critic.provider == "anthropic"
+    assert critic.model == DEFAULT_MODEL
+
+
+@pytest.mark.parametrize(
+    "provider,model",
+    [("gemini", DEFAULT_MODEL), ("agy", "gemini-4-neon-high"), ("anthropic", "gemini-2.5-pro")],
+)
+def test_incompatible_provider_model_rejected_before_dispatch(provider, model):
+    with pytest.raises(ValueError, match="incompatible"):
+        VisionCritic(provider=provider, model=model)
+
+
+def test_gemini_request_uses_recorded_model(monkeypatch, tmp_path):
+    import io
+    import urllib.request
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    seen = {}
+    body = json.dumps(
+        {"candidates": [{"content": {"parts": [{"text": json.dumps({"scores": []})}]}}]}
+    ).encode()
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    img = tmp_path / "a.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    critic = VisionCritic(model="gemini-9-test")
+    critic._call_gemini([img], "p")
+    assert "gemini-9-test:generateContent" in seen["url"]
+    assert critic.model == "gemini-9-test"
+
+
+def test_critical_flag_must_be_json_boolean():
+    from anvil.lib.vision import validate_critique_payload
+
+    row = {"dimension": "d", "score": 5, "critical": "false"}
+    with pytest.raises(ValueError, match="boolean"):
+        validate_critique_payload({"scores": [row]})
+    row["critical"] = False
+    validate_critique_payload({"scores": [row]})

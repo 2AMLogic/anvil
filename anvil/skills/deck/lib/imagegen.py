@@ -1483,8 +1483,9 @@ def run_imagegen(
                 raise ImagegenError(hint)
             raise ImagegenError(
                 f"no ``deck.imagegen.backend`` registered in {cfg_path}. "
-                f"deck-imagegen needs a consumer-registered adapter — anvil "
-                f"ships zero backends. See commands/deck-imagegen-adapter.md "
+                f"deck-imagegen needs a registered adapter — anvil ships only "
+                f"reference backends (placeholder, gemini), no production "
+                f"default. See commands/deck-imagegen-adapter.md "
                 f"§ 'Consumer registration'."
             )
         adapter_obj = load_adapter(backend_spec)

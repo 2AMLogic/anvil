@@ -1083,6 +1083,53 @@ def test_compile_and_gate_pandoc_env_untouched(tmp_path, monkeypatch):
     assert captured["kwargs"].get("env") is None, "pandoc env must stay untouched"
 
 
+def test_compile_and_gate_timeout_returns_compile_failed(tmp_path, monkeypatch):
+    """Subprocess timeout converts cleanly to COMPILE_FAILED instead of hanging/raising."""
+    import subprocess
+
+    tex = tmp_path / "foo.tex"
+    tex.write_text(r"\documentclass{article}\begin{document}hi\end{document}")
+
+    monkeypatch.setattr(
+        _cag_mod.shutil, "which", lambda name: f"/usr/bin/{name}"
+    )
+
+    def fake_run(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 1))
+
+    monkeypatch.setattr(_cag_mod.subprocess, "run", fake_run)
+
+    r = compile_and_gate(tex, engine="xelatex", timeout=3.0)
+    assert r.compile_status == COMPILE_FAILED
+    assert r.compile_exit_code == -1
+    assert r.passed is False
+    assert DIM_COMPILE in r.failed_gates
+    assert any("timed out" in f.message.lower() for f in r.findings)
+
+
+def test_compile_and_gate_uses_default_and_env_timeout(tmp_path, monkeypatch):
+    """compile_and_gate forwards bounded timeout (default or ANVIL_RENDER_TIMEOUT_S)."""
+    tex = tmp_path / "foo.tex"
+    tex.write_text(r"\documentclass{article}\begin{document}hi\end{document}")
+
+    monkeypatch.setattr(
+        _cag_mod.shutil, "which", lambda name: f"/usr/bin/{name}"
+    )
+    monkeypatch.setattr(_cag_mod, "gate", _stub_gate)
+    monkeypatch.setenv("ANVIL_RENDER_TIMEOUT_S", "75")
+
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["timeout"] = kwargs.get("timeout")
+        return _FakeProc()
+
+    monkeypatch.setattr(_cag_mod.subprocess, "run", fake_run)
+
+    compile_and_gate(tex, engine="xelatex")
+    assert captured["timeout"] == 75.0
+
+
 # -----------------------------------------------------------------------------
 # GateResult.to_critical_flags directly
 # -----------------------------------------------------------------------------

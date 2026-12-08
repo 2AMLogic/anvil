@@ -27,6 +27,23 @@ from anvil.lib.render_gate.results import GateResult
 
 
 
+DEFAULT_COMPILE_TIMEOUT_S: float = 120.0
+
+
+def _resolve_compile_timeout(timeout: Optional[float]) -> float:
+    if timeout is not None:
+        return float(timeout)
+    raw = os.environ.get("ANVIL_RENDER_TIMEOUT_S", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_COMPILE_TIMEOUT_S
+
+
 def compile_and_gate(
     tex_path: Path,
     *,
@@ -39,6 +56,7 @@ def compile_and_gate(
     pdfinfo_path: Optional[str] = None,
     pdftotext_path: Optional[str] = None,
     pdfimages_path: Optional[str] = None,
+    timeout: Optional[float] = None,
 ) -> GateResult:
     """Compile ``tex_path`` with ``engine``, capture the log, then run the
     gate over the produced PDF.
@@ -129,6 +147,7 @@ def compile_and_gate(
         # every path stays contiguous; a caller-set value wins.
         engine_env = dict(os.environ)
         engine_env.setdefault("max_print_line", "10000")
+    effective_timeout = _resolve_compile_timeout(timeout)
     try:
         proc = subprocess.run(
             cmd,
@@ -137,6 +156,7 @@ def compile_and_gate(
             check=False,
             cwd=str(out_dir),
             env=engine_env,
+            timeout=effective_timeout,
         )
         exit_code = proc.returncode
         compile_status = COMPILE_OK if exit_code == 0 else COMPILE_FAILED
@@ -147,6 +167,18 @@ def compile_and_gate(
                 (proc.stderr or "") + ("\n" if proc.stderr and proc.stdout else "") + (proc.stdout or ""),
                 encoding="utf-8",
             )
+    except subprocess.TimeoutExpired:
+        exit_code = -1
+        compile_status = COMPILE_FAILED
+        timeout_line = f"! {engine} timed out after {effective_timeout:g}s.\n"
+        try:
+            if log_path.exists():
+                existing = log_path.read_text(encoding="utf-8", errors="replace")
+                log_path.write_text(existing + "\n" + timeout_line, encoding="utf-8")
+            else:
+                log_path.write_text(timeout_line, encoding="utf-8")
+        except OSError:
+            pass
     except (OSError, FileNotFoundError):
         exit_code = -1
         compile_status = COMPILE_FAILED

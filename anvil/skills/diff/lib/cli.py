@@ -19,16 +19,17 @@ Runnable as::
 (from a consumer install; from the anvil source repo the path is
 ``anvil/skills/diff/lib/cli.py``).
 
-Read-only over every INPUT path in all three modes -- the only path this
-CLI ever writes to is ``--out`` (an operator-chosen NEW output path), and
-only when that flag is passed. The default behavior (serve, or
-``--no-serve`` with no ``--out``) writes nothing to disk at all.
+Inputs are read-only in all three modes. Non-interactive runs report an
+output path, using a private temporary HTML file when ``--out`` is omitted.
+Explicit ``--no-serve`` without ``--out`` streams HTML to stdout.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType
 from typing import Optional
@@ -107,12 +108,21 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         default=0,
         help="TCP port to bind (default: 0, an OS-assigned ephemeral port).",
     )
-    parser.add_argument(
+    serve_group = parser.add_mutually_exclusive_group()
+    serve_group.add_argument(
         "--no-serve",
         action="store_true",
         help=(
             "Do not start the localhost server; print the rendered HTML "
             "to stdout instead (or write it via --out)."
+        ),
+    )
+    serve_group.add_argument(
+        "--serve",
+        action="store_true",
+        help=(
+            "Start the localhost server even when ANTIGRAVITY_AGENT is set "
+            "or stdout is redirected."
         ),
     )
     parser.add_argument(
@@ -304,6 +314,17 @@ def main(argv: Optional[list] = None) -> int:
     if args.no_serve:
         if not args.out:
             print(page)
+        return 0
+
+    agy_env = os.environ.get("ANTIGRAVITY_AGENT", "").strip()
+    is_agy_agent = bool(agy_env) and agy_env.lower() not in ("0", "false")
+    if not args.serve and (is_agy_agent or not sys.stdout.isatty()):
+        if not args.out:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", prefix="anvil-diff-", suffix=".html", delete=False
+            ) as output:
+                output.write(page)
+            print(f"wrote {output.name}")
         return 0
 
     httpd = server.build_server(page, port=args.port)

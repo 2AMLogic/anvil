@@ -54,10 +54,40 @@ with a message naming both options.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List, Optional
+
+
+DEFAULT_RENDER_TIMEOUT_S: float = 120.0
+
+
+def _resolve_timeout(timeout: Optional[float]) -> float:
+    """Resolve subprocess timeout: explicit arg > ANVIL_RENDER_TIMEOUT_S > default."""
+    if timeout is not None:
+        return float(timeout)
+    raw = os.environ.get("ANVIL_RENDER_TIMEOUT_S", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_RENDER_TIMEOUT_S
+
+
+def _needs_chromium_no_sandbox() -> bool:
+    """Return True when running inside an agent/container sandbox needing --no-sandbox."""
+    for var in ("ANTIGRAVITY_AGENT", "ANVIL_CHROMIUM_NO_SANDBOX"):
+        val = os.environ.get(var, "").strip().lower()
+        if val and val not in ("0", "false"):
+            return True
+    return False
 
 
 # Default Marp config path, resolved relative to THIS module file (not the
@@ -84,6 +114,8 @@ def render_marp_to_pdf(
     deck_md: Path,
     out_pdf: Path,
     config: Optional[Path] = None,
+    *,
+    timeout: Optional[float] = None,
 ) -> Path:
     """Render a Marp Markdown deck to PDF.
 
@@ -148,13 +180,20 @@ def render_marp_to_pdf(
         str(out_pdf),
     ]
 
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        check=False,
-        stdin=subprocess.DEVNULL,
-    )
+    effective_timeout = _resolve_timeout(timeout)
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=effective_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RenderError(
+            f"marp timed out after {effective_timeout:g}s"
+        ) from exc
     if result.returncode != 0:
         raise RenderError(
             f"marp failed (exit {result.returncode}): "
@@ -275,15 +314,22 @@ def check_mmdc_launchable(*, timeout: float = 30.0) -> bool:
         # Minimal valid mermaid grammar — a single-node flowchart. Enough to
         # force mmdc through the Puppeteer launch + SVG→PNG path.
         probe_mmd.write_text("flowchart TD\n  A[probe]\n", encoding="utf-8")
+        cmd = [
+            "mmdc",
+            "--input",
+            str(probe_mmd),
+            "--output",
+            str(probe_png),
+        ]
+        if _needs_chromium_no_sandbox():
+            puppeteer_cfg = Path(td) / "puppeteer-config.json"
+            puppeteer_cfg.write_text(
+                json.dumps({"args": ["--no-sandbox"]}), encoding="utf-8"
+            )
+            cmd.extend(["-p", str(puppeteer_cfg)])
         try:
             result = subprocess.run(
-                [
-                    "mmdc",
-                    "--input",
-                    str(probe_mmd),
-                    "--output",
-                    str(probe_png),
-                ],
+                cmd,
                 capture_output=True,
                 timeout=timeout,
             )
@@ -309,6 +355,8 @@ def render_mermaid_to_png(
     scale: int = 2,
     background_color: str = "white",
     config: Optional[Path] = None,
+    puppeteer_config: Optional[Path] = None,
+    timeout: Optional[float] = None,
 ) -> Path:
     """Render a Mermaid ``.mmd`` source to a PNG via the ``mmdc`` CLI.
 
@@ -408,9 +456,37 @@ def render_mermaid_to_png(
         str(config_path),
     ]
 
-    result = subprocess.run(
-        cmd, capture_output=True, text=True, check=False
-    )
+    effective_timeout = _resolve_timeout(timeout)
+    temp_puppeteer_dir: Optional[tempfile.TemporaryDirectory] = None
+    try:
+        if puppeteer_config is not None:
+            cmd.extend(["-p", str(puppeteer_config)])
+        elif _needs_chromium_no_sandbox():
+            temp_puppeteer_dir = tempfile.TemporaryDirectory(
+                prefix="anvil-mmdc-puppeteer-"
+            )
+            cfg_file = Path(temp_puppeteer_dir.name) / "puppeteer-config.json"
+            cfg_file.write_text(
+                json.dumps({"args": ["--no-sandbox"]}), encoding="utf-8"
+            )
+            cmd.extend(["-p", str(cfg_file)])
+
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=effective_timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RenderError(
+                f"mmdc timed out after {effective_timeout:g}s"
+            ) from exc
+    finally:
+        if temp_puppeteer_dir is not None:
+            temp_puppeteer_dir.cleanup()
+
     if result.returncode != 0:
         raise RenderError(
             f"mmdc failed (exit {result.returncode}): "
@@ -778,6 +854,8 @@ def render_pdf_to_pngs(
     pdf: Path,
     out_dir: Path,
     dpi: int = 150,
+    *,
+    timeout: Optional[float] = None,
 ) -> List[Path]:
     """Convert a PDF to one PNG per page.
 
@@ -816,6 +894,7 @@ def render_pdf_to_pngs(
         raise FileNotFoundError(f"PDF not found: {pdf}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    effective_timeout = _resolve_timeout(timeout)
     if shutil.which("pdftoppm") is not None:
         # Primary path.
         cmd = [
@@ -826,9 +905,18 @@ def render_pdf_to_pngs(
             str(pdf),
             str(out_dir / "page"),
         ]
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, check=False
-        )
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=effective_timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RenderError(
+                f"pdftoppm timed out after {effective_timeout:g}s"
+            ) from exc
         if result.returncode != 0:
             raise RenderError(
                 f"pdftoppm failed (exit {result.returncode}): "
@@ -839,6 +927,7 @@ def render_pdf_to_pngs(
     # Fallback: pdf2image (Python wrapper around the same library).
     try:
         from pdf2image import convert_from_path  # type: ignore
+        from pdf2image.exceptions import PDFPopplerTimeoutError  # type: ignore
     except ImportError as exc:
         raise RenderError(
             "Neither pdftoppm (poppler-utils) nor pdf2image is "
@@ -847,7 +936,10 @@ def render_pdf_to_pngs(
             "or `pip install pdf2image`."
         ) from exc
 
-    images = convert_from_path(str(pdf), dpi=dpi)
+    try:
+        images = convert_from_path(str(pdf), dpi=dpi, timeout=effective_timeout)
+    except PDFPopplerTimeoutError as exc:
+        raise RenderError(f"pdf2image timed out after {effective_timeout:g}s") from exc
     out_paths: List[Path] = []
     for i, image in enumerate(images, start=1):
         path = out_dir / f"page-{i}.png"
@@ -884,6 +976,8 @@ def render_pandoc_to_pdf(
     source_md: Path,
     out_pdf: Path,
     defaults: Optional[Path] = None,
+    *,
+    timeout: Optional[float] = None,
 ) -> Path:
     """Render a prose Markdown document to PDF via pandoc.
 
@@ -927,9 +1021,19 @@ def render_pandoc_to_pdf(
     if defaults is not None:
         cmd.extend(["--defaults", str(defaults)])
 
-    result = subprocess.run(
-        cmd, capture_output=True, text=True, check=False
-    )
+    effective_timeout = _resolve_timeout(timeout)
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=effective_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RenderError(
+            f"pandoc timed out after {effective_timeout:g}s"
+        ) from exc
     if result.returncode != 0:
         raise RenderError(
             f"pandoc failed (exit {result.returncode}): "
@@ -973,6 +1077,7 @@ __all__ = [
     "AUTO_SHRINK_REMEDIATION",
     "DEFAULT_MARP_CONFIG",
     "DEFAULT_MERMAID_THEME",
+    "DEFAULT_RENDER_TIMEOUT_S",
     "IMAGE_LINT_REMEDIATION",
     "MEMO_RENDERER_REMEDIATION",
     "MMDC_LAUNCH_REMEDIATION",
