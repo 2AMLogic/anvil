@@ -6,7 +6,17 @@ Anvil orchestrates iterative drafting, review, and revision of long-form artifac
 
 **Status:** v0.11.69. Installable — see the Skills table below for the current list. Actively developed against a real-world canary consumer ([2AM Logic Studio](https://2amlogic.com)) — the framework is sharpened by being used, not by being designed in isolation.
 
-**Sibling project:** [Loom](https://github.com/rjwalters/loom) does this for code (issues, PRs, forge coordination). Anvil does this for prose-and-graphics artifacts (filesystem coordination, no forge required). Both can be installed in the same repository.
+### The 2AM Logic Rig
+
+Five composable tools for agent-driven software and hardware engineering — **[2amlogic.com/rig](https://2amlogic.com/rig)**. All five install side by side in the same repository.
+
+| Tool | Role |
+| :--- | :--- |
+| **[`loom`](https://github.com/2AMLogic/loom)** | Forge loop — Rust-daemon worktree isolation, 4-lane label state machine, and adversarial PR review |
+| **[`anvil`](https://github.com/2AMLogic/anvil)** *(this repo)* | Artifact convergence — filesystem-versioned multi-critic drafting and audit across 24 document skills |
+| **[`squad`](https://github.com/2AMLogic/squad)** | Cross-harness room — zero-daemon SQLite WAL chat, shared goals, and evidence-gated Science Cards |
+| **[`loom-guard`](https://github.com/2AMLogic/loom-guard)** | Shell referee — stateless Rust `PreToolUse` destructive-command guard (`brush-parser` AST, 58 rules) |
+| **[`repo`](https://github.com/2AMLogic/repo)** | Repository hygiene — audit, public-surface scrub, CI optimization, and release skills |
 
 ## Skills
 
@@ -73,7 +83,7 @@ The research-paper skill was renamed from `anvil:pub` to `anvil:paper`. On your 
 The installer is designed to coexist with whatever already lives at the consumer root. A default copy install writes the following files and directories.
 
 - `.anvil/` — the framework + skills, self-contained, with its own `pyproject.toml`. `uv sync --project .anvil` resolves against that file only, so the anvil venv stays independent of the monorepo's own uv project (root `pyproject.toml` / `uv.lock` are never read or written). It also ships a self-contained `.anvil/.gitignore` (patterns `__pycache__/`, `*.py[cod]`, `.venv/`, `*.egg-info/`) so the Python bytecode caches, the uv venv, and the setuptools egg-info metadata `uv sync`'s editable install materializes never dirty `git status`; that file is written once (skip-if-exists) and your root `.gitignore` is never touched. Re-installing an older install does not rewrite it — a pattern added to the template after you installed is *appended* if missing, leaving your own additions verbatim and never duplicating a pattern you already added yourself.
-- `.claude/skills/anvil-<skill>/` and `.claude/agents/anvil-*.md` — per-skill directories and per-file copies, namespaced so pre-existing skills and agents (e.g. `loom-*` entries from a sibling [Loom](https://github.com/rjwalters/loom) install) are untouched.
+- `.claude/skills/anvil-<skill>/` and `.claude/agents/anvil-*.md` — per-skill directories and per-file copies, namespaced so pre-existing skills and agents (e.g. `loom-*` entries from a sibling [Loom](https://github.com/2AMLogic/loom) install) are untouched.
 - `.agents/skills/anvil-<skill>/SKILL.md` — a thin per-skill pointer file for Codex CLI discovery, mirroring the Claude shim above; it points back at the canonical `.anvil/skills/<skill>/SKILL.md` body rather than duplicating it, and is pruned in lockstep with the Claude shim when a skill is removed via `--skills=`.
 - `CLAUDE.md` and `AGENTS.md` — the only root-level files the installer writes. Each gets its own marker-bounded block (`<!-- BEGIN ANVIL --> … <!-- END ANVIL -->`) appended after existing content; re-installs replace that block in place rather than appending a duplicate. Everything outside the markers — including a Loom section — passes through verbatim. (One nuance: if the file ends in multiple blank lines, the first install normalizes that trailing run to a single blank line before the block.) The two files share the same runtime-neutral pointer prose; Claude's `/anvil:<skill>` slash-command syntax and Codex's `.agents/skills/anvil-<skill>/SKILL.md` path are isolated into their own per-runtime adapter line so neither leaks into the other file.
 
@@ -96,7 +106,7 @@ The generated `.anvil/pyproject.toml` declares the framework's base runtime deps
 
 ### Running critics from multiple git worktrees
 
-If your orchestration dispatches critics into sibling git worktrees of the same repo (e.g. a [Loom](https://github.com/rjwalters/loom) builder/critic layout where each issue gets its own worktree), two extra setup steps keep the anvil Python path clean:
+If your orchestration dispatches critics into sibling git worktrees of the same repo (e.g. a [Loom](https://github.com/2AMLogic/loom) builder/critic layout where each issue gets its own worktree), two extra setup steps keep the anvil Python path clean:
 
 - **Pre-sync each worktree.** A git worktree has its own checkout of `.anvil/`, so its `.anvil/.venv` starts empty. The first `uv run --project .anvil ...` in a fresh worktree triggers a cold `uv sync` — fine serially, but two critics dispatched into the *same* fresh worktree can race that first sync. Run `uv sync --project .anvil` as an explicit per-worktree setup step (e.g. from your dispatch/setup hook, before invoking any anvil command) rather than relying on lazy first-`uv run` sync:
 
