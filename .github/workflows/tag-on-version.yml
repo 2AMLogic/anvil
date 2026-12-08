@@ -1,0 +1,157 @@
+# Tag `v<VERSION>` for every VERSION that reaches main (issue #1599).
+#
+# Linked-install consumers (2AMLogic/2am `provision.sh --section linked_tools`
+# and the operator Macs' sync job) fetch the git tag `v<version>` of the
+# version the fleet store declares and run `scripts/install-anvil.sh --host`.
+# VERSION on main moves on every installed-surface PR (CLAUDE.md §
+# "Installed-surface VERSION discipline"), but tags used to be cut by hand, so
+# the newest tag fell 69 patch releases behind and no current version could be
+# declared. This workflow closes that gap: a push to main that changes VERSION
+# tags that commit `v<VERSION>`.
+#
+# Tag only -- no GitHub Release, no assets. A lightweight tag is created
+# through the git refs API, so the job needs no checkout and no third-party
+# action.
+#
+# "Only a commit whose CI passed": PRs reach main as merge commits, and the
+# required checks run on the PR head, not on the merge commit itself (which
+# typically carries only CodeQL). The gate therefore accepts a successful
+# `pytest` check-run on the pushed commit OR on the head of a PR associated with
+# it (merge-queue commits carry their own check-runs; merge/squash commits are
+# covered through the PR). No successful `pytest` run => no tag, the job fails
+# red, and a human can re-run it (workflow_dispatch) once CI is green.
+#
+# Idempotent: an existing tag is never moved. If `v<VERSION>` already points at
+# the target commit the run is a no-op; if it points elsewhere the run fails
+# loudly rather than rewriting a published tag.
+#
+# Backfill / retry: `workflow_dispatch` (from main) tags the dispatched
+# commit, or the optional `sha` input. The sha must be reachable from main.
+name: tag-on-version
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit to tag (40-hex, must be on main). Default: the dispatched ref's head."
+        required: false
+        type: string
+
+# Serialize tagging so two quick merges cannot race on the same ref; never
+# cancel a run mid-flight (a half-applied tag is worse than a queued one).
+concurrency:
+  group: tag-on-version
+  cancel-in-progress: false
+
+permissions:
+  contents: write # create the tag ref
+  pull-requests: read # associated-PR lookup for the CI gate
+  checks: read # pytest check-run lookup
+
+jobs:
+  tag:
+    name: tag v<VERSION>
+    # workflow_dispatch can be started from any branch; only main may tag.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Resolve target commit and VERSION
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          sha="${INPUT_SHA:-$EVENT_SHA}"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::target sha is not a full 40-hex commit id: $sha"
+            exit 1
+          fi
+
+          # The commit must be on main (a dispatch with a custom sha could name anything).
+          rel="$(gh api "repos/$REPO/compare/main...$sha" --jq .status)"
+          case "$rel" in
+            identical|behind) ;;
+            *) echo "::error::$sha is not reachable from main (compare status: $rel)"; exit 1 ;;
+          esac
+
+          version="$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$REPO/contents/VERSION?ref=$sha" | tr -d '[:space:]')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::VERSION at $sha is not X.Y.Z: '$version'"
+            exit 1
+          fi
+
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Target: v$version on $sha"
+
+      - name: Skip if the tag already exists
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.target.outputs.sha }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # `matching-refs` returns [] (not 404) for an absent tag.
+          existing="$(gh api "repos/$REPO/git/matching-refs/tags/$TAG" \
+            --jq "[.[] | select(.ref == \"refs/tags/$TAG\")] | first | .object.sha // empty")"
+          if [ -z "$existing" ]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # An annotated tag points at a tag object, not the commit; resolve it.
+          resolved="$(gh api "repos/$REPO/commits/$TAG" --jq .sha)"
+          if [ "$resolved" = "$SHA" ]; then
+            echo "$TAG already points at $SHA; nothing to do."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::$TAG already exists at $resolved, not $SHA. Published tags are never moved."
+            exit 1
+          fi
+
+      - name: Require a passing pytest run for the commit
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Candidates: the commit itself (merge-queue commits carry their own
+          # check-runs) plus the head of every PR associated with it.
+          candidates="$SHA"
+          for head in $(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[].head.sha'); do
+            candidates="$candidates $head"
+          done
+
+          for c in $candidates; do
+            ok="$(gh api "repos/$REPO/commits/$c/check-runs?filter=latest&per_page=100" \
+              --jq '[.check_runs[] | select(.name == "pytest" and .conclusion == "success")] | length')"
+            if [ "$ok" -gt 0 ]; then
+              echo "pytest passed on $c (covers $SHA)."
+              exit 0
+            fi
+          done
+          echo "::error::no successful 'pytest' check-run found for $SHA (checked: $candidates). Not tagging; re-run once CI is green."
+          exit 1
+
+      - name: Create the tag
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.target.outputs.sha }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" --jq .ref
+          echo "Tagged $TAG at $SHA" >> "$GITHUB_STEP_SUMMARY"
