@@ -16,6 +16,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-08
 
+- **PR #1602**: docs(readme): add 2AM Logic Rig sibling table and update Loom links
 - **Issue #1598** (closed): Guide docs tick hand-applied the WORK_PLAN plan-body region and hand-typed the WORK_PLAN check receipt (never-list #16436), costing the #15220 fast path
 - **PR #1594**: feat(agy): add Gemini VLM/imagegen, non-blocking diff, and timeouts
 - **Issue #1590** (closed): feat(agy): add Gemini/agentic VLM & imagegen backends, non-blocking diff, and render timeouts
