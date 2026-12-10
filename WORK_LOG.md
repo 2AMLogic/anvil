@@ -6,6 +6,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 - [2026-07](work_log/WORK_LOG_2026-07.md)
@@ -13,6 +14,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - [2026-05](work_log/WORK_LOG_2026-05.md)
 
 ## Entries
+
+### 2026-12-09
+
+- **PR #1601**: ci(release): tag v<VERSION> on main when VERSION changes
 
 ### 2026-12-08
 
@@ -269,18 +274,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #1363**: Remove Renovate config: Dependabot takes over
 - **PR #1364**: chore(deps): update pydantic requirement from >=2.13.4 to >=2.13.5
 - **PR #1362**: Dependabot: render dependabot.yml from the org policy
-
-### 2026-10-09
-
-- **PR #1357**: fix(deps): update dependency weasyprint to >=60.2 [security]
-
-### 2026-10-08
-
-- **PR #1319**: Adopt Renovate dependency security policy (14-day quarantine)
-- **PR #1352**: fix: split sentences after terminator plus closing quote in rhetoric_lint
-- **Issue #1348** (closed): rhetoric_lint: sentence splitter inflates long-sentence density
-- **PR #1351**: feat(essay): define one canonical word-count method for the length envelope
-- **Issue #1349** (closed): essay: define one canonical word-count method for the length envelope
 
 ### 2026-06-15 (epic close)
 
