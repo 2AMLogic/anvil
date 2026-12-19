@@ -15,6 +15,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-19
+
+- **Issue #1599** (closed): Tag a release (v<VERSION>) for each version bump, so linked installs can fetch it
+
 ### 2026-12-17
 
 - **PR #1605**: chore: bump Repo Skills from 0.26.1 to 0.29.20
