@@ -20,7 +20,7 @@
 #
 # This script consolidates that query shape into ONE file so the numeric
 # comparison and jq filtering live here, never on the Bash-tool command
-# line the guard scans. Its own invocation — `.loom/scripts/gh-since.sh
+# line the guard scans. Its own invocation — `.loom-project/scripts/gh-since.sh
 # <last-pr> <last-issue>` — has no shell metacharacter at all, so it is
 # registered under `guards.readOnlyFastPathExtra` in `.loom/config.json`
 # (the guard's own documented escape hatch,
@@ -32,7 +32,7 @@
 # follow-up.
 #
 # Usage:
-#   .loom/scripts/gh-since.sh <last-pr> <last-issue> [--exclude-guide-docs] [--json] [--limit N]
+#   .loom-project/scripts/gh-since.sh <last-pr> <last-issue> [--exclude-guide-docs] [--json] [--limit N]
 #
 #   <last-pr>              Required. Non-negative integer PR-number
 #                           watermark — only merged PRs numbered strictly
@@ -71,7 +71,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GH_READ="$SCRIPT_DIR/gh-cached"
+GH_READ="$SCRIPT_DIR/../../.loom/scripts/gh-cached"
 
 RED='\033[0;31m'
 NC='\033[0m'
@@ -82,7 +82,7 @@ show_help() {
 gh-since.sh — read-only "new merged PRs / new closed issues since watermark N"
 
 Usage:
-  .loom/scripts/gh-since.sh <last-pr> <last-issue> [--exclude-guide-docs] [--json] [--limit N]
+  .loom-project/scripts/gh-since.sh <last-pr> <last-issue> [--exclude-guide-docs] [--json] [--limit N]
 
   <last-pr>              Required, non-negative integer. Only merged PRs
                           numbered > this are reported.

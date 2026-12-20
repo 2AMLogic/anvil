@@ -1,6 +1,6 @@
 {
   "guards": {
-    "readOnlyFastPathExtra": [".loom/scripts/gh-since.sh"]
+    "readOnlyFastPathExtra": [".loom-project/scripts/gh-since.sh"]
   },
   "autonomous": {
     "roleRunner": {

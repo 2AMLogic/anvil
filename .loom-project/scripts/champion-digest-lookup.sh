@@ -54,7 +54,7 @@
 #      this case unchanged.
 #
 # Usage:
-#   .loom/scripts/champion-digest-lookup.sh "<digest title>" "<marker>" [--limit N]
+#   .loom-project/scripts/champion-digest-lookup.sh "<digest title>" "<marker>" [--limit N]
 #
 #   <title>   Required. Exact digest issue title, e.g.
 #             "Champion: Merge-Risk Hold Digest".
@@ -80,7 +80,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GH_READ="${GH_READ_BIN:-$SCRIPT_DIR/gh-cached}"
+GH_READ="${GH_READ_BIN:-$SCRIPT_DIR/../../.loom/scripts/gh-cached}"
 
 RED='\033[0;31m'
 NC='\033[0m'
@@ -93,7 +93,7 @@ preferring a marker-tagged body, with a title-only fallback that adopts a
 pre-marker digest issue instead of orphaning it (issue #1304).
 
 Usage:
-  .loom/scripts/champion-digest-lookup.sh "<title>" "<marker>" [--limit N]
+  .loom-project/scripts/champion-digest-lookup.sh "<title>" "<marker>" [--limit N]
 
 Prints the resolved issue number to stdout (empty if no title match at all).
 See the header comment in this file for the full rationale (issue #1304).

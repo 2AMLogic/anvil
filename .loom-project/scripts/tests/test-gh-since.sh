@@ -27,13 +27,13 @@
 #      output inspected — the guard never executes the command itself, so
 #      this whole suite is hermetic (no live `gh`/network calls).
 #
-# Usage: bash .loom/scripts/tests/test-gh-since.sh
+# Usage: bash .loom-project/scripts/tests/test-gh-since.sh
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-GH_SINCE="$REPO_ROOT/.loom/scripts/gh-since.sh"
+GH_SINCE="$REPO_ROOT/.loom-project/scripts/gh-since.sh"
 GUARD_DESTRUCTIVE_GENERIC="$REPO_ROOT/.loom/hooks/guard-destructive-generic.sh"
 CONFIG_JSON="$REPO_ROOT/.loom/config.json"
 
@@ -162,11 +162,11 @@ echo ""
 # ---------------------------------------------------------------------------
 echo "=== .loom/config.json registration ==="
 
-REGISTERED=$(jq -r '.guards.readOnlyFastPathExtra // [] | index(".loom/scripts/gh-since.sh")' "$CONFIG_JSON" 2>/dev/null)
+REGISTERED=$(jq -r '.guards.readOnlyFastPathExtra // [] | index(".loom-project/scripts/gh-since.sh")' "$CONFIG_JSON" 2>/dev/null)
 if [[ "$REGISTERED" != "null" && -n "$REGISTERED" ]]; then
-    pass "guards.readOnlyFastPathExtra contains \".loom/scripts/gh-since.sh\""
+    pass "guards.readOnlyFastPathExtra contains \".loom-project/scripts/gh-since.sh\""
 else
-    fail "guards.readOnlyFastPathExtra contains \".loom/scripts/gh-since.sh\"" \
+    fail "guards.readOnlyFastPathExtra contains \".loom-project/scripts/gh-since.sh\"" \
         "jq index() returned: $REGISTERED"
 fi
 
@@ -177,7 +177,7 @@ echo ""
 # ---------------------------------------------------------------------------
 echo "=== guard replay: typical gh-since.sh invocation -> allow ==="
 
-TYPICAL_CMD=".loom/scripts/gh-since.sh 1008 876"
+TYPICAL_CMD=".loom-project/scripts/gh-since.sh 1008 876"
 OUT=$(replay_guard "$TYPICAL_CMD" "$REPO_ROOT")
 if [[ -z "$OUT" ]]; then
     pass "typical invocation ('$TYPICAL_CMD') -> silent allow, no deny/ask JSON"
@@ -186,7 +186,7 @@ else
         "guard emitted: $OUT"
 fi
 
-TYPICAL_CMD_FLAGS=".loom/scripts/gh-since.sh 1008 876 --exclude-guide-docs --json"
+TYPICAL_CMD_FLAGS=".loom-project/scripts/gh-since.sh 1008 876 --exclude-guide-docs --json"
 OUT=$(replay_guard "$TYPICAL_CMD_FLAGS" "$REPO_ROOT")
 if [[ -z "$OUT" ]]; then
     pass "typical invocation with flags -> silent allow"
@@ -201,7 +201,7 @@ echo ""
 # ---------------------------------------------------------------------------
 echo "=== guard replay: dangerous chained variant -> still denies ==="
 
-DANGEROUS_CMD=".loom/scripts/gh-since.sh 1008 876; rm -rf /"
+DANGEROUS_CMD=".loom-project/scripts/gh-since.sh 1008 876; rm -rf /"
 OUT=$(replay_guard "$DANGEROUS_CMD" "$REPO_ROOT")
 DECISION=$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$OUT" 2>/dev/null)
 if [[ "$DECISION" == "deny" ]]; then
@@ -222,7 +222,7 @@ echo ""
 # ---------------------------------------------------------------------------
 echo "=== guard replay: compound forms fall through (not silently fast-pathed) ==="
 
-AND_CMD=".loom/scripts/gh-since.sh 1008 876 && rm -rf /"
+AND_CMD=".loom-project/scripts/gh-since.sh 1008 876 && rm -rf /"
 OUT=$(replay_guard "$AND_CMD" "$REPO_ROOT")
 DECISION=$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$OUT" 2>/dev/null)
 if [[ "$DECISION" == "deny" ]]; then
@@ -231,7 +231,7 @@ else
     fail "'&& rm -rf /' chained form -> deny" "decision='$DECISION', full output: $OUT"
 fi
 
-SUBST_CMD='.loom/scripts/gh-since.sh $(rm -rf /) 876'
+SUBST_CMD='.loom-project/scripts/gh-since.sh $(rm -rf /) 876'
 OUT=$(replay_guard "$SUBST_CMD" "$REPO_ROOT")
 DECISION=$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$OUT" 2>/dev/null)
 if [[ "$DECISION" == "deny" ]]; then

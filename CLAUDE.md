@@ -228,12 +228,12 @@ Do not invent a bump to satisfy the gate when the marker is the honest answer, a
 
 **This lives here, in `CLAUDE.md`, for the same reason the Changelog discipline section above does.** The natural homes for this guidance — `.loom/roles/auditor.md` (the standing-policy doc) and `.loom/docs/guard-hooks.md` (the fast-path mechanism's own reference doc) — are both *vendored copies*, refreshed wholesale by `.loom/scripts/resync-installed.sh`; a direct edit to either survives only until the next resync. `.loom/hooks/guard-destructive-generic.sh` itself is vendored too and was **not** edited — the underlying slow-path masking bug is real but belongs upstream (`rjwalters/repo`/`rjwalters/loom`), not as a local patch to a synced file.
 
-**The fix**: `.loom/scripts/gh-since.sh <last-pr> <last-issue>` (anvil-owned, not vendored) consolidates the query — every numeric comparison and jq filter lives inside the script file, never on the Bash-tool command line — so its own invocation has no guard-sensitive shell metacharacter at all. `.loom/config.json` registers its path under `guards.readOnlyFastPathExtra` (the guard's own documented escape hatch, `.loom/docs/guard-hooks.md` § "Read-Only Fast-Path Guard Toggle"), so it is admitted at the fast path instead of ever reaching the buggy slow-path masking logic.
+**The fix**: `.loom-project/scripts/gh-since.sh <last-pr> <last-issue>` (anvil-owned, not vendored) consolidates the query — every numeric comparison and jq filter lives inside the script file, never on the Bash-tool command line — so its own invocation has no guard-sensitive shell metacharacter at all. `.loom/config.json` registers its path under `guards.readOnlyFastPathExtra` (the guard's own documented escape hatch, `.loom/docs/guard-hooks.md` § "Read-Only Fast-Path Guard Toggle"), so it is admitted at the fast path instead of ever reaching the buggy slow-path masking logic.
 
 **Use it instead of the ad-hoc pattern**: whenever a session (Auditor tick, WORK_LOG/changelog cross-reference, or otherwise) needs "new merged PRs / new closed issues since #N", run
 
 ```bash
-.loom/scripts/gh-since.sh <last-pr> <last-issue> [--exclude-guide-docs] [--json]
+.loom-project/scripts/gh-since.sh <last-pr> <last-issue> [--exclude-guide-docs] [--json]
 ```
 
 rather than composing a fresh multi-line `gh-cached` + `jq` + shell-loop script — that shape is the one that trips the guard. `--exclude-guide-docs` drops the Guide role's automated `docs/guide-update-*` doc-sync PRs, matching the exclusion variant seen in several of the logged incidents.
@@ -244,15 +244,15 @@ rather than composing a fresh multi-line `gh-cached` + `jq` + shell-loop script 
 
 **This lives here, in `CLAUDE.md`, for the same reason the two sections above do.** `.claude/commands/loom/champion-pr-merge.md` is a *vendored copy* refreshed wholesale by `.loom/scripts/resync-installed.sh`; a direct edit to its Step 0 jq filter would not survive the next resync. The underlying defect is real but belongs upstream — filed as [`rjwalters/loom#7338`](https://github.com/rjwalters/loom/issues/7338) — not as a local patch to the synced file.
 
-**The fix**: `.loom/scripts/champion-digest-lookup.sh <title> <marker>` (anvil-owned, not vendored) resolves the digest issue in two steps: prefer an open issue whose title matches and whose body starts with `<marker>`; if none of the title matches carry the marker, fall back to the oldest (lowest-numbered) open title match instead of returning empty. When more than one open issue matches the title, the marker-tagged one always wins regardless of issue-number ordering. No separate migration step is needed — Champion's own Step 2 always overwrites the resolved issue's body with a marker-prefixed body on the very next write, so an adopted pre-marker issue is migrated in place on the same pass that finds it.
+**The fix**: `.loom-project/scripts/champion-digest-lookup.sh <title> <marker>` (anvil-owned, not vendored) resolves the digest issue in two steps: prefer an open issue whose title matches and whose body starts with `<marker>`; if none of the title matches carry the marker, fall back to the oldest (lowest-numbered) open title match instead of returning empty. When more than one open issue matches the title, the marker-tagged one always wins regardless of issue-number ordering. No separate migration step is needed — Champion's own Step 2 always overwrites the resolved issue's body with a marker-prefixed body on the very next write, so an adopted pre-marker issue is migrated in place on the same pass that finds it.
 
 **Use it instead of the inline jq filter**: whenever a Champion pass reaches Held-PR Census Step 0, resolve the digest issue with
 
 ```bash
-DIGEST_ISSUE=$(.loom/scripts/champion-digest-lookup.sh "$DIGEST_TITLE" "$DIGEST_MARKER")
+DIGEST_ISSUE=$(.loom-project/scripts/champion-digest-lookup.sh "$DIGEST_TITLE" "$DIGEST_MARKER")
 ```
 
-rather than the vendored snippet's own `"$GH_READ" issue list --search ... --jq "[.[] | select(.body | startswith(...))] | first | .number // empty"` — that shape is the one with no pre-marker fallback. Regression coverage: `.loom/scripts/tests/test-champion-digest-lookup.sh`.
+rather than the vendored snippet's own `"$GH_READ" issue list --search ... --jq "[.[] | select(.body | startswith(...))] | first | .number // empty"` — that shape is the one with no pre-marker fallback. Regression coverage: `.loom-project/scripts/tests/test-champion-digest-lookup.sh`.
 
 ### Per-skill install staleness (`check-install-staleness.sh`)
 

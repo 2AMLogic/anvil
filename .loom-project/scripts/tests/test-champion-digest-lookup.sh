@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-champion-digest-lookup.sh — regression tests for
-# .loom/scripts/champion-digest-lookup.sh (issue #1304).
+# .loom-project/scripts/champion-digest-lookup.sh (issue #1304).
 #
 # Coverage:
 #   1. Argument validation: missing/empty title or marker, bad --limit,
@@ -19,13 +19,13 @@
 # All cases stub the underlying read command via GH_READ_BIN (a tiny local
 # script that echoes canned JSON) — hermetic, no live `gh`/network call.
 #
-# Usage: bash .loom/scripts/tests/test-champion-digest-lookup.sh
+# Usage: bash .loom-project/scripts/tests/test-champion-digest-lookup.sh
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-LOOKUP="$REPO_ROOT/.loom/scripts/champion-digest-lookup.sh"
+LOOKUP="$REPO_ROOT/.loom-project/scripts/champion-digest-lookup.sh"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
