@@ -3,10 +3,25 @@
 For each chapter slug, resolve the thread's current version dir via the
 canonical ``.latest`` resolver
 (``anvil/lib/latest_resolution.py::resolve_latest``), derive its
-lifecycle state, locate the highest-N ``.review`` / ``.audit`` critic
-siblings, read the review score, and compute the recommended next
-command. The result feeds both the staging step (which files to copy /
-placeholder) and the build report.
+lifecycle state, read the review score and audit state from **that
+version's own** ``.review`` / ``.audit`` critic siblings, and compute the
+recommended next command. The result feeds both the staging step (which
+files to copy / placeholder) and the build report.
+
+**Critic evidence is tied to the staged version (#1629).** A critic
+sibling records the result for exactly one version — the one whose
+directory name it extends (``anvil/lib/snippets/version_layout.md``). So
+only ``<staged version>.review/`` and ``<staged version>.audit/`` feed the
+staged chapter's score, audit state, AUDITED promotion, quality warnings
+and next command. The thread's highest-N review / audit is still read
+when it describes some *other* version — a chapter revised after its
+audit, or a ``.latest`` pin at an older version than the one last
+reviewed — but it is carried separately as
+:attr:`ThreadInfo.other_review` / :attr:`ThreadInfo.other_audit`, tagged
+with the version it describes, and never counted toward the staged
+chapter. Before #1629 the highest-N sibling was applied to whichever
+version was staged, so a clean audit of ``<slug>.1`` reported a revised,
+unread ``<slug>.2`` as AUDITED.
 
 The configured ``chapter_filename`` is a **per-thread template** (#864):
 the literal token ``{slug}`` is replaced with the thread's own slug via
@@ -22,8 +37,8 @@ file, is not an error — it is recorded on the returned
 emit a placeholder chapter and the report can flag it. The compile never
 hard-fails on a missing thread.
 
-Score reading composes the framework critic primitives: the highest-N
-``<slug>.<N>.review/`` sibling is loaded via
+Score reading composes the framework critic primitives: a review sibling
+is loaded via
 ``anvil/lib/critics.py::load_review`` + ``aggregate`` for the numerator,
 and its ``_meta.json`` supplies ``rubric_total`` (the denominator) and
 ``advance_threshold`` (the below-threshold warning boundary). Every read
@@ -93,9 +108,41 @@ def resolve_chapter_filename(template: str, slug: str) -> str:
     return template.replace(CHAPTER_SLUG_TOKEN, slug)
 
 
+@dataclass(frozen=True)
+class ReviewEvidence:
+    """A review sibling's result, tagged with the version it describes.
+
+    ``version`` is the version-dir name the sibling extends
+    (``00-introduction.4`` for ``00-introduction.4.review/``) — the same
+    shape as :attr:`ThreadInfo.resolved_name`, so the two compare directly.
+    """
+
+    version: str
+    score: Optional[int] = None
+    rubric_total: Optional[int] = None
+    advance_threshold: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class AuditEvidence:
+    """An audit sibling's result, tagged with the version it describes.
+
+    ``state`` is ``"clean"`` / ``"flagged"`` / ``"present"`` (see
+    :func:`_read_audit_state`); ``version`` is as on
+    :class:`ReviewEvidence`.
+    """
+
+    version: str
+    state: str
+
+
 @dataclass
 class ThreadInfo:
     """Collected state for one chapter slug.
+
+    ``score`` / ``rubric_total`` / ``advance_threshold`` / ``audit_state``
+    describe the **staged version only** (``resolved_name``); results for
+    any other version live in ``other_review`` / ``other_audit`` (#1629).
 
     Attributes
     ----------
@@ -115,17 +162,27 @@ class ThreadInfo:
     state
         Lifecycle state label (one of the ``STATE_*`` constants).
     score
-        Aggregated review numerator (e.g. ``41``), or ``None`` when no
-        readable review sibling exists.
+        Aggregated review numerator (e.g. ``41``) from the staged
+        version's own ``.review`` sibling, or ``None`` when that version
+        has no readable review.
     rubric_total
-        Review denominator from the review sibling's ``_meta.json``
+        Review denominator from that review sibling's ``_meta.json``
         (e.g. ``44``), or ``None``.
     advance_threshold
         The below-threshold warning boundary from ``_meta.json``, or
         ``None``.
     audit_state
-        ``"clean"`` / ``"flagged"`` / ``"present"`` when an ``.audit``
-        sibling exists, else ``None`` (rendered as ``—``).
+        ``"clean"`` / ``"flagged"`` / ``"present"`` when the staged
+        version has its own ``.audit`` sibling, else ``None`` (rendered
+        as ``—``).
+    other_review
+        The thread's highest-N review when it describes a version other
+        than the staged one (and has a readable score), else ``None``.
+        Reference only: never feeds ``state``, ``warnings`` or
+        ``next_command``.
+    other_audit
+        The thread's highest-N audit when it describes a version other
+        than the staged one, else ``None``. Reference only, as above.
     next_command
         Recommended next lifecycle command string, or ``None`` when the
         thread is quality-clear (rendered as ``—``).
@@ -146,6 +203,8 @@ class ThreadInfo:
     rubric_total: Optional[int] = None
     advance_threshold: Optional[int] = None
     audit_state: Optional[str] = None
+    other_review: Optional[ReviewEvidence] = None
+    other_audit: Optional[AuditEvidence] = None
     next_command: Optional[str] = None
     needs_placeholder: bool = True
     warnings: List[str] = field(default_factory=list)
@@ -178,6 +237,50 @@ def _highest_sibling(thread_dir: Path, slug: str, tag: str) -> Optional[Path]:
             best_n = n
             best = child
     return best
+
+
+def _own_sibling(version_dir: Path, tag: str) -> Optional[Path]:
+    """Return ``version_dir``'s own ``<version>.<tag>/`` sibling, or ``None``.
+
+    The sibling that describes a version is the one whose name extends
+    that version dir's name. ``version_dir`` must already be dereferenced
+    (a pinned ``<slug>.latest -> <slug>.3`` looks up ``<slug>.3.<tag>/``).
+
+    An alias is not evidence under its own name: for a real (non-symlink)
+    ``<slug>.latest/`` dir the framework still maintains the convenience
+    link ``<slug>.latest.review -> <slug>.<N>.review``, and that link
+    describes version N, not the ``.latest`` dir. Hence the dereferenced
+    name must match. Non-throwing.
+    """
+    candidate = version_dir.parent / f"{version_dir.name}.{tag}"
+    try:
+        if candidate.is_dir() and candidate.resolve().name == candidate.name:
+            return candidate
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def _other_version_sibling(
+    thread_dir: Path, slug: str, tag: str, own: Optional[Path]
+) -> Optional[tuple[Path, str]]:
+    """Return the thread's highest-N ``<tag>`` sibling if it is not ``own``.
+
+    ``own`` is the staged version's sibling from :func:`_own_sibling` (or
+    ``None``). Returns ``(sibling_dir, described_version_name)`` — e.g.
+    ``(<thread>/a.1.audit, "a.1")`` — or ``None`` when the thread has no
+    such sibling or its highest one *is* the staged version's.
+    """
+    latest = _highest_sibling(thread_dir, slug, tag)
+    if latest is None:
+        return None
+    if own is not None:
+        try:
+            if latest.resolve() == own.resolve():
+                return None
+        except (OSError, RuntimeError):
+            return None
+    return latest, latest.name[: -(len(tag) + 1)]
 
 
 def _read_progress_state(version_dir: Path) -> str:
@@ -358,16 +461,17 @@ def collect_thread(
             f"`{resolved_filename}` — a placeholder chapter was staged."
         )
 
-    # Score from the highest-N review sibling.
-    review_dir = _highest_sibling(thread_dir, slug, "review")
+    # Score from the staged version's own review sibling (#1629): a
+    # review of any other version scored different text.
+    review_dir = _own_sibling(resolved, "review")
     if review_dir is not None:
         score, rubric_total, advance_threshold = _read_review_score(review_dir)
         info.score = score
         info.rubric_total = rubric_total
         info.advance_threshold = advance_threshold
 
-    # Audit state from the highest-N audit sibling.
-    audit_dir = _highest_sibling(thread_dir, slug, "audit")
+    # Audit state from the staged version's own audit sibling (#1629).
+    audit_dir = _own_sibling(resolved, "audit")
     if audit_dir is not None:
         info.audit_state = _read_audit_state(audit_dir)
         # A clean audit promotes the reported state to AUDITED (the
@@ -381,6 +485,27 @@ def collect_thread(
             STATE_READY,
         ):
             info.state = STATE_AUDITED
+
+    # The thread's latest critic results, when they describe some other
+    # version, are kept for reference tagged with that version. They are
+    # read after — and never feed — the state / warnings / next command.
+    other = _other_version_sibling(thread_dir, slug, "review", review_dir)
+    if other is not None:
+        other_dir, other_version = other
+        score, rubric_total, advance_threshold = _read_review_score(other_dir)
+        if score is not None:
+            info.other_review = ReviewEvidence(
+                version=other_version,
+                score=score,
+                rubric_total=rubric_total,
+                advance_threshold=advance_threshold,
+            )
+    other = _other_version_sibling(thread_dir, slug, "audit", audit_dir)
+    if other is not None:
+        other_dir, other_version = other
+        info.other_audit = AuditEvidence(
+            version=other_version, state=_read_audit_state(other_dir)
+        )
 
     # Quality warnings (recorded, never blocking).
     if info.state not in _QUALITY_CLEAR_STATES:
@@ -404,7 +529,9 @@ def collect_thread(
 
 
 __all__ = [
+    "AuditEvidence",
     "CHAPTER_SLUG_TOKEN",
+    "ReviewEvidence",
     "STATE_AUDITED",
     "STATE_DRAFTED",
     "STATE_EMPTY",
