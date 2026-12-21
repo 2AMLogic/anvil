@@ -234,10 +234,10 @@ rubric-stamping fields (`"rubric_id": "anvil-memoir-v1"`, `"rubric_total":
 
 Follow `anvil/lib/snippets/git_sync.md`. Skip this step unless the
 consumer's `.anvil/config.json` enables `git.commit_per_phase`. Once all
-required siblings are published, commit their six-file manifests together.
-This recovers files published before an interruption, even when `pending`
-was empty on entry. Limit both staging and committing to those paths so
-other phases can keep their own staged work.
+required siblings are published, commit the tracked and non-ignored new
+files from their manifests together. This recovers files published before
+an interruption, even when `pending` was empty on entry. Limit staging
+and committing to those files so other phases can keep their staged work.
 
 Run this Bash script in the consumer checkout. Pass `version_dir`, the
 configured `git.push` value (`true` or `false`, default `false`), then
@@ -251,8 +251,14 @@ push=$2
 shift 2
 files=()
 for sibling in "$@"; do
-    files+=("$sibling"/{verdict.md,findings.md,comments.md,_summary.md,_meta.json,_progress.json})
+    for file in "$sibling"/{verdict.md,findings.md,comments.md,_summary.md,_meta.json,_progress.json}; do
+        eligible=$(git --literal-pathspecs ls-files --cached --others --exclude-standard -- "$file")
+        if [[ -n $eligible ]]; then
+            files+=("$file")
+        fi
+    done
 done
+[[ ${#files[@]} -gt 0 ]] || exit 0
 git --literal-pathspecs add -- "${files[@]}"
 changed=$(git --literal-pathspecs diff --cached --name-only -- "${files[@]}")
 [[ -n $changed ]] || exit 0

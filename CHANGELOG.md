@@ -25,7 +25,7 @@
 
 ### Fixed
 
-- **Memoir audits resume after an interruption (#1617).** Rerunning `memoir-audit` completes whichever required audit is missing for the chapter version. Previously published general and corpus audits remain byte-identical. With per-phase Git commits enabled, a retry also commits any audit files published before the interruption.
+- **Memoir audits resume after an interruption (#1617).** Rerunning `memoir-audit` completes whichever required audit is missing for the chapter version. Previously published general and corpus audits remain byte-identical. With per-phase Git commits enabled, a retry recovers published audit files and respects the consumer's Git ignore rules.
 
 - **Copy installs preserve edits to deselected and retired skills (#1647).** If a skill body differs from its recorded install hash, preview and apply both stop before changing the consumer tree. The installer names the skill so you can save your edits, restore the installed body, and rerun to remove it and its registrations.
 

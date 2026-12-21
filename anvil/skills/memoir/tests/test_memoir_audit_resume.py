@@ -95,8 +95,15 @@ def test_resume_audit(tmp_path, corpus, published, expected):
     assert version.with_name(f"{version.name}.corpus-audit").is_dir() == has_corpus
 
 
-@pytest.mark.parametrize("published_count", [1, 2], ids=["after-general", "after-both"])
-def test_git_sync_after_interruption(tmp_path, published_count):
+@pytest.mark.parametrize(
+    ("published_count", "ignored_file"),
+    [
+        pytest.param(1, None, id="after-general"),
+        pytest.param(2, None, id="after-both"),
+        pytest.param(2, "_progress.json", id="after-both-with-ignore"),
+    ],
+)
+def test_git_sync_after_interruption(tmp_path, published_count, ignored_file):
     project = tmp_path / "my memoir"
     shutil.copytree(
         EXAMPLE, project, ignore=shutil.ignore_patterns("*.audit", "*.corpus-audit")
@@ -108,6 +115,9 @@ def test_git_sync_after_interruption(tmp_path, published_count):
     git("init", "--quiet")
     git("config", "user.name", "Memoir Test")
     git("config", "user.email", "memoir@example.invalid")
+    if ignored_file:
+        (project / ".gitignore").write_text(f"{ignored_file}\n")
+        git("add", "--", ".gitignore")
     git("add", "--", "BRIEF.md", str(CHAPTER))
     git("commit", "-qm", "Start chapter")
 
@@ -155,6 +165,7 @@ def test_git_sync_after_interruption(tmp_path, published_count):
         str(final.relative_to(project) / name)
         for final in required
         for name in MANIFEST.split(",")
+        if name != ignored_file
     }
     assert set(git("diff", "--name-only", "HEAD^", "HEAD").splitlines()) == expected
     assert (
@@ -165,6 +176,9 @@ def test_git_sync_after_interruption(tmp_path, published_count):
     for path, (contents, mtime) in preserved.items():
         assert path.read_bytes() == contents
         assert path.stat().st_mtime_ns == mtime
+        if path.name == ignored_file:
+            assert git("ls-files", "--", str(path.relative_to(project))) == ""
+            continue
         assert (
             subprocess.check_output(
                 ["git", "show", f"HEAD:{path.relative_to(project)}"], cwd=project
