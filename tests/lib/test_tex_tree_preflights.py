@@ -267,6 +267,22 @@ class TestPendingGateAcrossIncludes:
         assert result.markers == []
         assert "files" not in result.to_json()
 
+    def test_unterminated_row_keeps_parent_comment_boundary(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        # A child ending in a backslash with no final newline must not make
+        # the parent's ``%`` read as an escaped percent sign.
+        parent = (
+            PREAMBLE + "\\begin{tabular}{ll}\n"
+            "\\input{row}% [PENDING bench]\n\\end{tabular}\n" + END
+        )
+        for name, row in (("bare", "Control & 42 \\\\"), ("nl", "Control & 42 \\\\\n")):
+            version_dir = _thread(tmp_path / name, {"main.tex": parent, "row.tex": row})
+            assert pending_marker.main([str(version_dir), "--write-review"]) == 0, name
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["resolved_sources"] == ["bench"], name
+            assert payload["outstanding_sources"] == [], name
+
 
 # ---------------------------------------------------------------------------
 # Numeric-consistency check
@@ -277,6 +293,25 @@ RESULTS_PAIR = "\\section{Results}\n\nThe headline errors are 2.70/4.11 for lift
 
 
 class TestNumericCheckAcrossIncludes:
+    def test_unterminated_row_keeps_parent_comment_boundary(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        parent = INLINE["main.tex"].replace(
+            "\\section{Intro}\n\nMean turbulence intensity reached 3.14 \\% downstream.\n",
+            "\\section{Intro}\n\n\\input{row}% Mean turbulence intensity reached 3.14 \\% downstream.\n",
+        )
+        assert "\\input{row}%" in parent
+        counts = []
+        for name, row in (("bare", "Control & 42 \\\\"), ("nl", "Control & 42 \\\\\n")):
+            version_dir = _thread(tmp_path / name, {"main.tex": parent, "row.tex": row})
+            assert numeric_consistency.main([str(version_dir)]) == 0, name
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["findings"] == [], name
+            counts.append(payload["numbers_extracted"])
+        # The unterminated row extracts exactly what the terminated one does.
+        assert counts[0] == counts[1], counts
+
+
     def test_value_in_inline_include_keeps_unit_and_source(self, tmp_path: Path, capsys) -> None:
         files = {
             "doc/main.tex": INLINE["main.tex"].replace("3.14", r"\input{../main}"),

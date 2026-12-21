@@ -423,6 +423,11 @@ def flatten_tex_inputs(
                 elif _LATEX_COMMENT_RE.search(last):
                     if next_char and next_char != "\n" and not last.endswith("\n"):
                         pieces[-1] += "\n"
+                elif next_char == "%" and not last.endswith("\n"):
+                    # The parent's comment delimiter must stay a delimiter: a
+                    # child ending in a backslash would otherwise read as an
+                    # escaped ``\%`` once the files are concatenated.
+                    pieces[-1] += "\n"
                 elif next_char.isspace() and last.strip() and last.endswith("\n"):
                     pieces[-1] = last[:-1]
         emit(real, text, cursor, len(text))
