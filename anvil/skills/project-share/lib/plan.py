@@ -239,9 +239,7 @@ def _resolve_cover(
     AC's explicit collision requirement) or any other reserved top-level
     export-root name (``research/``, a planned ``NN-<slug>/`` doc dir —
     defense-in-depth, same posture as :func:`_check_out_collisions`), or
-    when ``export.cover`` does not resolve to an existing file under
-    ``project_dir``. All checks here are pure config checks (no
-    filesystem I/O) and run before the filesystem check.
+    when the cover source is missing or lies inside the output directory.
     """
     if config.cover is None:
         return None
@@ -254,7 +252,17 @@ def _resolve_cover(
             f"directory) — refusing. Suggested fix: choose a different "
             f"`export.cover_as` name."
         )
-    source = (project_dir / config.cover).resolve()
+    cover_path = project_dir / config.cover
+    source = cover_path.resolve()
+    out_dir = project_dir / config.out
+    # The rebuild must preserve both the configured path and its target.
+    if cover_path.is_relative_to(out_dir) or source.is_relative_to(out_dir.resolve()):
+        raise ValueError(
+            f"export.cover={config.cover!r} is inside or points into the "
+            f"output directory {config.out!r}, which is deleted on rebuild. "
+            f"Move the cover to a durable project location outside {config.out!r} "
+            f"and update `export.cover` in BRIEF.md."
+        )
     if not source.is_file():
         raise ValueError(
             f"export.cover={config.cover!r} does not resolve to a file at "
@@ -278,8 +286,8 @@ def build_plan(
         colliding with a source-of-truth directory, an ``export.cover_as``
         colliding with a reserved top-level export-root name (the
         ``EXPORT.md`` marker, ``research/``, or a planned document
-        directory), or an ``export.cover`` path that does not resolve to
-        an existing file.
+        directory), or an ``export.cover`` source that is missing or lies
+        inside the output directory.
     """
     project_dir = Path(project_dir).resolve()
     _check_out_collisions(project_dir, brief, config)

@@ -193,6 +193,21 @@ class TestGuards(unittest.TestCase):
 
 
 class TestCover(unittest.TestCase):
+    def test_cover_link_and_target_must_both_survive_rebuild(self) -> None:
+        with TemporaryDirectory() as td:
+            project = build_full_project(Path(td))
+            out = project / "SHARE"
+            out.mkdir()
+            for source, link in (
+                (out / "note.md", project / "link-to-export.md"),
+                (project / "note.md", out / "link-to-project.md"),
+            ):
+                with self.subTest(link=link):
+                    source.write_text("Recipient note\n", encoding="utf-8")
+                    link.symlink_to(source)
+                    with self.assertRaisesRegex(ValueError, r"export\.cover"):
+                        _plan_for(project, cover=str(link.relative_to(project)))
+
     def test_no_cover_configured_yields_no_cover_file(self) -> None:
         with TemporaryDirectory() as td:
             project = build_full_project(Path(td))
