@@ -532,7 +532,7 @@ def _consumer_modified_note(s: SkillInfo) -> str:
 def _skill_bullet(s: SkillInfo) -> str:
     line = f"- **{s.name}** — {s.description or '(no description)'}"
     if s.consumer_modified:
-        line += f" _**(consumer-modified:** {_consumer_modified_note(s)}_)_"
+        line += f" _(**consumer-modified:** {_consumer_modified_note(s)})_"
     return line
 
 

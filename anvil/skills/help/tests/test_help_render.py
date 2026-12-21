@@ -125,7 +125,8 @@ def test_overview_marks_a_consumer_modified_skill(tmp_path):
     text = introspect.render_help(tmp_path)
 
     (essay,) = _bullets(text, "essay")
-    assert "consumer-modified" in essay
+    assert " _(**consumer-modified:** this body is your edit" in essay
+    assert essay.endswith("overwrites))_")
     assert "0.8.0" in essay
     assert "--force" in essay
     (memo,) = _bullets(text, "memo")
