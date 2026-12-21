@@ -9,6 +9,13 @@ mirroring the SHA-256 zero-mutation discipline
 `anvil:deslop`/`anvil:project-photos`/`anvil:project-scout` use for
 their own read-only contracts.
 
+Issue #1628 closed the one way that contract could still be broken: an
+explicit ``--out`` naming an input. The second half of this file aims the
+export at every protected input in each mode (through plain, relative,
+symlinked and hard-linked spellings) and asserts the run fails with the
+conflicting path named and the whole input tree byte-identical, while an
+export to a separate report file keeps working.
+
 Test filename is distinct per the #58 packaging convention.
 """
 
@@ -19,9 +26,14 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Dict, List, Optional, Tuple
+from unittest import mock
+
+import pytest
 
 _HERE = Path(__file__).resolve().parent
 _CLI_PY = _HERE.parent / "lib" / "cli.py"
@@ -162,3 +174,320 @@ def test_out_flag_only_ever_writes_the_named_output_path(tmp_path: Path) -> None
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
         ["before.md", "after.md", "view.html"]
     )
+
+
+# ---------------------------------------------------------------------------
+# `--out` must never land on an input (issue #1628)
+# ---------------------------------------------------------------------------
+
+
+def _snapshot(root: Path) -> Dict[str, Optional[str]]:
+    """Every path under ``root`` -> its SHA-256 (``None`` for a directory).
+
+    Comparing two snapshots catches a rewritten input AND a stray new
+    file, so "the input tree is byte-identical" is one equality.
+    """
+
+    return {
+        str(path.relative_to(root)): (_sha256(path) if path.is_file() else None)
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def _run(argv: List[str]) -> Tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(argv)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def _assert_refused(
+    result: Tuple[int, str, str], *, names: Path, root: Path, before: dict
+) -> None:
+    rc, out, err = result
+    assert rc == 1, f"expected a refusal, got rc={rc} stdout={out!r} stderr={err!r}"
+    assert "--out" in err and "refusing" in err, err
+    assert str(names) in err, f"error must name the conflicting input: {err!r}"
+    assert "wrote" not in out
+    assert _snapshot(root) == before, "a refused export must not touch the inputs"
+
+
+def _files_pair(root: Path) -> Tuple[Path, Path]:
+    left = root / "before.md"
+    right = root / "after.md"
+    left.write_text("The original draft.\n", encoding="utf-8")
+    right.write_text("The revised draft.\n", encoding="utf-8")
+    return left, right
+
+
+def _versions_thread(root: Path) -> Path:
+    """A thread with three versions; v1 and v2 each carry a critic sibling.
+
+    ``acme.2.handout`` has no ``_review.json`` -- the viewer's overlay skips
+    it, but ``<thread>.{N}.<tag>/`` siblings are immutable by layout
+    convention whatever they hold, so it is protected all the same.
+    """
+
+    thread_dir = root / "thread"
+    for n, body in ((1, "First version.\n"), (2, "Second version.\n"), (3, "Third.\n")):
+        version_dir = thread_dir / f"acme.{n}"
+        (version_dir / "figures").mkdir(parents=True)
+        (version_dir / "acme.md").write_text(body, encoding="utf-8")
+    for name in ("acme.1.review", "acme.2.review"):
+        review_dir = thread_dir / name
+        review_dir.mkdir()
+        (review_dir / "_review.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": "1",
+                    "kind": "judgment",
+                    "version_dir": name.rsplit(".", 1)[0],
+                    "critic_id": "diff-test",
+                    "scores": [{"dimension": "1_evidence", "score": 6, "max": 7}],
+                    "findings": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+    handout = thread_dir / "acme.2.handout"
+    handout.mkdir()
+    (handout / "handout.md").write_text("Terminal export.\n", encoding="utf-8")
+    return thread_dir
+
+
+def _deslop_run(root: Path, *, rationale: bool = True) -> Tuple[Path, Path]:
+    origin = root / "site-copy.md"
+    origin.write_text("Original sloppy copy.\n", encoding="utf-8")
+    thread_dir = root / "scratch"
+    emit_dir = thread_dir / "emit"
+    emit_dir.mkdir(parents=True)
+    (emit_dir / "cleaned.txt").write_text("Cleaned copy.\n", encoding="utf-8")
+    if rationale:
+        (emit_dir / "rationale.md").write_text(
+            "# Deslop rationale\n\n- Tightened.\n", encoding="utf-8"
+        )
+    return thread_dir, origin
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_files_mode_refuses_out_aimed_at_either_compared_file(
+    tmp_path: Path, side: str
+) -> None:
+    """The reported incident: a typo'd ``--out`` replaced the draft's first
+    line with ``<!DOCTYPE html>`` and the run exited 0."""
+
+    left, right = _files_pair(tmp_path)
+    victim = left if side == "left" else right
+    before = _snapshot(tmp_path)
+
+    result = _run(["files", str(left), str(right), "--no-serve", "--out", str(victim)])
+
+    _assert_refused(result, names=victim, root=tmp_path, before=before)
+
+
+@pytest.mark.parametrize("spelling", ["relative", "dotdot", "symlink", "hardlink"])
+def test_files_mode_refuses_out_that_aliases_a_compared_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """The guard compares filesystem identity, not the typed string."""
+
+    left, right = _files_pair(tmp_path)
+    (tmp_path / "sub").mkdir()
+    if spelling == "relative":
+        monkeypatch.chdir(tmp_path)
+        out_arg = "before.md"
+    elif spelling == "dotdot":
+        out_arg = str(tmp_path / "sub" / ".." / "before.md")
+    else:
+        alias = tmp_path / "sub" / "alias.md"
+        try:
+            if spelling == "symlink":
+                alias.symlink_to(left)
+            else:
+                os.link(left, alias)
+        except (OSError, NotImplementedError):
+            pytest.skip(f"{spelling} not supported on this filesystem")
+        out_arg = str(alias)
+    before = _snapshot(tmp_path)
+
+    result = _run(["files", str(left), str(right), "--no-serve", "--out", out_arg])
+
+    _assert_refused(result, names=left, root=tmp_path, before=before)
+
+
+@pytest.mark.parametrize("serve_flag", [[], ["--serve"]])
+def test_out_conflict_is_refused_on_the_serving_paths_too(
+    tmp_path: Path, serve_flag: List[str]
+) -> None:
+    """``--out`` writes in every serve mode, so the refusal cannot be a
+    ``--no-serve``-only check -- and it fires before a server starts."""
+
+    left, right = _files_pair(tmp_path)
+    before = _snapshot(tmp_path)
+
+    with mock.patch(
+        "http.server.HTTPServer.serve_forever",
+        side_effect=AssertionError("must not serve after a refused --out"),
+    ):
+        result = _run(["files", str(left), str(right), "--out", str(right), *serve_flag])
+
+    _assert_refused(result, names=right, root=tmp_path, before=before)
+
+
+@pytest.mark.parametrize(
+    ("target", "conflict"),
+    [
+        ("acme.2/view.html", "acme.2"),  # a NEW file in a selected version dir
+        ("acme.1/view.html", "acme.1"),
+        ("acme.2/acme.md", "acme.2"),  # the compared body itself
+        ("acme.2/figures/view.html", "acme.2"),  # nested, still inside
+        ("acme.2.review/view.html", "acme.2.review"),  # a critic sibling
+        ("acme.2.review/_review.json", "acme.2.review"),
+        ("acme.1.review/view.html", "acme.1.review"),
+        ("acme.2.handout/view.html", "acme.2.handout"),  # payload-less sibling
+    ],
+)
+@pytest.mark.parametrize("overlay_flag", [[], ["--no-review-overlay"]])
+def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
+    tmp_path: Path, target: str, conflict: str, overlay_flag: List[str]
+) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    before = _snapshot(tmp_path)
+
+    result = _run(
+        [
+            "versions",
+            str(thread_dir),
+            "acme",
+            "--from",
+            "1",
+            "--to",
+            "2",
+            "--no-serve",
+            "--out",
+            str(thread_dir / target),
+            *overlay_flag,
+        ]
+    )
+
+    _assert_refused(result, names=thread_dir / conflict, root=tmp_path, before=before)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "acme.latest/view.html",  # through the pin
+        "acme.2/view.html",  # the directory the pin resolves to
+        "acme.latest.review/view.html",  # through the sibling pin
+        "acme.2.review/view.html",  # the sibling of the resolved directory
+    ],
+)
+def test_versions_mode_refuses_out_through_a_pinned_latest_symlink(
+    tmp_path: Path, target: str
+) -> None:
+    """A ``.latest`` pin selects ``acme.2`` under another name; both names
+    (and both spellings of its critic sibling) reach the same input."""
+
+    thread_dir = _versions_thread(tmp_path)
+    try:
+        (thread_dir / "acme.latest").symlink_to("acme.2")
+        (thread_dir / "acme.latest.review").symlink_to("acme.2.review")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+    before = _snapshot(tmp_path)
+
+    rc, out, err = _run(
+        [
+            "versions",
+            str(thread_dir),
+            "acme",
+            "--no-serve",
+            "--out",
+            str(thread_dir / target),
+        ]
+    )
+
+    assert rc == 1, f"expected a refusal, got rc={rc} stdout={out!r} stderr={err!r}"
+    assert "refusing" in err and str(thread_dir) in err, err
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("target", ["origin", "cleaned", "rationale"])
+def test_deslop_mode_refuses_out_aimed_at_an_input(tmp_path: Path, target: str) -> None:
+    thread_dir, origin = _deslop_run(tmp_path)
+    victim = {
+        "origin": origin,
+        "cleaned": thread_dir / "emit" / "cleaned.txt",
+        "rationale": thread_dir / "emit" / "rationale.md",
+    }[target]
+    before = _snapshot(tmp_path)
+
+    result = _run(
+        [
+            "deslop",
+            str(thread_dir),
+            "--origin",
+            str(origin),
+            "--no-serve",
+            "--out",
+            str(victim),
+        ]
+    )
+
+    _assert_refused(result, names=victim, root=tmp_path, before=before)
+
+
+def test_deslop_mode_refuses_out_at_the_rationale_slot_when_absent(
+    tmp_path: Path,
+) -> None:
+    """``emit/rationale.md`` is an input slot whether or not this run has
+    one: HTML written there would be read back as rationale next time."""
+
+    thread_dir, origin = _deslop_run(tmp_path, rationale=False)
+    slot = thread_dir / "emit" / "rationale.md"
+    before = _snapshot(tmp_path)
+
+    result = _run(
+        ["deslop", str(thread_dir), "--origin", str(origin), "--no-serve", "--out", str(slot)]
+    )
+
+    _assert_refused(result, names=slot, root=tmp_path, before=before)
+    assert not slot.exists()
+
+
+def test_out_to_a_separate_report_still_writes_html_in_every_mode(
+    tmp_path: Path,
+) -> None:
+    """The guard is narrow: a destination that is not an input -- beside
+    the compared files, in the thread dir next to the version dirs, in the
+    deslop scratch thread, or somewhere else entirely -- exports as before."""
+
+    files_root = tmp_path / "files"
+    files_root.mkdir()
+    left, right = _files_pair(files_root)
+    thread_dir = _versions_thread(tmp_path)
+    scratch, origin = _deslop_run(tmp_path)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    before = _snapshot(tmp_path)
+
+    runs = [
+        (["files", str(left), str(right)], files_root / "view.html"),
+        (["files", str(left), str(right)], reports / "files.html"),
+        (["versions", str(thread_dir), "acme", "--from", "1", "--to", "2"],
+         thread_dir / "acme-1-vs-2.html"),
+        (["versions", str(thread_dir), "acme", "--from", "1", "--to", "2"],
+         reports / "versions.html"),
+        (["deslop", str(scratch), "--origin", str(origin)], scratch / "report.html"),
+        (["deslop", str(scratch), "--origin", str(origin)], reports / "deslop.html"),
+    ]
+    for argv, out_path in runs:
+        rc, out, err = _run([*argv, "--no-serve", "--out", str(out_path)])
+        assert rc == 0, f"{argv} -> {out_path}: rc={rc} stderr={err!r}"
+        assert f"wrote {out_path}" in out
+        assert out_path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+    after = _snapshot(tmp_path)
+    written = {str(out_path.relative_to(tmp_path)) for _, out_path in runs}
+    assert set(after) - set(before) == written, "only the named reports are new"
+    assert {k: v for k, v in after.items() if k not in written} == before

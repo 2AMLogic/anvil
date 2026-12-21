@@ -21,7 +21,10 @@ Runnable as::
 
 Inputs are read-only in all three modes. Non-interactive runs report an
 output path, using a private temporary HTML file when ``--out`` is omitted.
-Explicit ``--no-serve`` without ``--out`` streams HTML to stdout.
+Explicit ``--no-serve`` without ``--out`` streams HTML to stdout. An
+``--out`` that names an input of the selected mode -- or a path inside a
+selected version dir or one of its critic siblings -- is refused with
+exit 1 before anything is written (issue #1628).
 """
 
 from __future__ import annotations
@@ -131,7 +134,10 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         help=(
             "Also write the rendered HTML to this path. This is the ONLY "
             "path anvil:diff ever writes to -- an operator-chosen new "
-            "output location, never an input path."
+            "output location, never an input path: a path that is one "
+            "of this run's inputs (a compared file, a selected version "
+            "dir or its critic siblings, the deslop rationale) is "
+            "refused with exit 1 and nothing is written."
         ),
     )
 
@@ -242,6 +248,8 @@ def main(argv: Optional[list] = None) -> int:
     left_overlay: list = []
     right_overlay: list = []
     rationale_notes: list = []
+    # Every path --out must not land on, collected per mode (issue #1628).
+    protected: list = []
 
     try:
         if args.mode == "versions":
@@ -261,6 +269,16 @@ def main(argv: Optional[list] = None) -> int:
                 )
             left_label = args.left_label or from_path.name
             right_label = args.right_label or to_path.name
+            # The body files are named on their own as well as through
+            # their version dirs: a body that is a symlink resolves
+            # outside the tree that would otherwise cover it. They come
+            # first so an --out on a body reports the file, not its dir.
+            protected += [
+                sources.ProtectedInput(left_file, "left body file"),
+                sources.ProtectedInput(right_file, "right body file"),
+            ]
+            protected += sources.version_dir_inputs(from_path)
+            protected += sources.version_dir_inputs(to_path)
             if not args.no_review_overlay:
                 left_overlay += overlay.load_review_overlay(from_path)
                 right_overlay += overlay.load_review_overlay(to_path)
@@ -273,6 +291,7 @@ def main(argv: Optional[list] = None) -> int:
             left_file, right_file = origin, cleaned
             left_label = args.left_label or "origin"
             right_label = args.right_label or "cleaned"
+            protected += sources.deslop_inputs(thread_dir, origin)
             rationale_notes = _rationale_notes(rationale, overlay)
 
         else:  # files
@@ -283,8 +302,19 @@ def main(argv: Optional[list] = None) -> int:
                 raise sources.VersionPairError(f"file not found: {right_file}")
             left_label = args.left_label or left_file.name
             right_label = args.right_label or right_file.name
+            protected += [
+                sources.ProtectedInput(left_file, "left input file"),
+                sources.ProtectedInput(right_file, "right input file"),
+            ]
 
-    except sources.VersionPairError as exc:
+        # Refuse an --out aimed at an input here -- once the inputs are
+        # resolved, before the compared text is read, the page is rendered
+        # or a server is started -- so the refusal covers every serve mode
+        # and leaves nothing half-done.
+        if args.out:
+            sources.check_output_path(Path(args.out), protected)
+
+    except (sources.VersionPairError, sources.OutputConflictError) as exc:
         print(f"diff cli: {exc}", file=sys.stderr)
         return 1
 

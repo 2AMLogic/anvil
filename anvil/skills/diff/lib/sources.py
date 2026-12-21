@@ -15,24 +15,40 @@ module is filesystem-shape-only, mirroring ``anvil.lib.critics
 3. **Two arbitrary files** — the escape hatch; the CLI just diffs two
    paths directly and never touches this module.
 
+It also owns the **output guard** (issue #1628). The CLI's one write is
+the operator-chosen ``--out`` HTML export, and an ``--out`` that named an
+input used to be written anyway -- the compared draft became
+``<!DOCTYPE html>`` and the run exited 0. Knowing which paths are inputs
+is this module's job, so the guard lives here: ``version_dir_inputs`` /
+``deslop_inputs`` name the protected paths for a mode and
+``check_output_path`` refuses a destination that is one of them, or lies
+inside one, before anything is written.
+
 Read-only, non-mutating: every function here only stats/lists/reads
 directory entries. Nothing is written, ever.
 """
 
 from __future__ import annotations
 
+import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from anvil.lib.latest_resolution import resolve_latest
 
 __all__ = [
     "VersionPairError",
+    "OutputConflictError",
+    "ProtectedInput",
     "resolve_body_file",
     "enumerate_versions",
     "resolve_version_pair",
     "resolve_deslop_pair",
+    "version_dir_inputs",
+    "deslop_inputs",
+    "check_output_path",
 ]
 
 
@@ -43,6 +59,32 @@ class VersionPairError(ValueError):
     missing, or what flag to pass) -- this is a "clean error", not a
     crash; the CLI turns it into a one-line stderr message + exit 1.
     """
+
+
+class OutputConflictError(ValueError):
+    """Raised when an ``--out`` destination is, or lies inside, an input.
+
+    Carries a message naming both the destination and the input it
+    collides with. Like :class:`VersionPairError` it is a "clean error":
+    the CLI prints it on stderr and exits 1 with nothing written.
+    """
+
+
+@dataclass(frozen=True)
+class ProtectedInput:
+    """One path an ``--out`` export must not land on (issue #1628).
+
+    ``role`` is the operator-facing description printed beside the path
+    in the refusal message ("left input file", "selected version
+    directory", ...).
+    ``tree=False`` protects exactly ``path``; ``tree=True`` protects
+    ``path`` and everything at or under it, so a *new* file inside an
+    immutable version dir or critic sibling is refused too.
+    """
+
+    path: Path
+    role: str
+    tree: bool = False
 
 
 _VERSION_DIR_RE = re.compile(r"^(?P<slug>.+)\.(?P<n>\d+)$")
@@ -194,6 +236,14 @@ def resolve_version_pair(
     return from_path, to_path
 
 
+def _deslop_cleaned(thread_dir: Path) -> Path:
+    return Path(thread_dir) / "emit" / "cleaned.txt"
+
+
+def _deslop_rationale(thread_dir: Path) -> Path:
+    return Path(thread_dir) / "emit" / "rationale.md"
+
+
 def resolve_deslop_pair(
     thread_dir: Path, origin: Path
 ) -> Tuple[Path, Path, Optional[Path]]:
@@ -214,7 +264,7 @@ def resolve_deslop_pair(
     thread_dir = Path(thread_dir)
     origin = Path(origin)
 
-    cleaned = thread_dir / "emit" / "cleaned.txt"
+    cleaned = _deslop_cleaned(thread_dir)
     if not cleaned.is_file():
         raise VersionPairError(
             f"{cleaned} does not exist -- run the deslop `emit` step first"
@@ -222,5 +272,146 @@ def resolve_deslop_pair(
     if not origin.is_file():
         raise VersionPairError(f"origin file not found: {origin}")
 
-    rationale = thread_dir / "emit" / "rationale.md"
+    rationale = _deslop_rationale(thread_dir)
     return origin, cleaned, (rationale if rationale.is_file() else None)
+
+
+# ---------------------------------------------------------------------------
+# Output guard (issue #1628)
+# ---------------------------------------------------------------------------
+
+
+def _sibling_dirs(version_dir: Path) -> List[Path]:
+    """Every existing ``<version_dir>.<tag>/`` directory next to it.
+
+    Same shape rule as ``anvil.lib.critics.discover_critics`` (one tag
+    segment, so ``acme.2.1`` and ``acme.20`` are not siblings of
+    ``acme.2``) but WITHOUT its "holds a recognizable review" filter:
+    ``anvil/lib/snippets/version_layout.md`` makes every
+    ``<thread>.{N}.<tag>/`` sibling immutable once written -- critic,
+    pre-draft and terminal alike -- so a payload-less or malformed one is
+    protected as well. Non-throwing: an unreadable parent yields ``[]``.
+    """
+
+    prefix = f"{version_dir.name}."
+    found: List[Path] = []
+    try:
+        children = sorted(version_dir.parent.iterdir())
+    except OSError:
+        return found
+    for child in children:
+        if not child.name.startswith(prefix):
+            continue
+        tag = child.name[len(prefix):]
+        if not tag or "." in tag:
+            continue
+        try:
+            if child.is_dir():
+                found.append(child)
+        except OSError:
+            continue
+    return found
+
+
+def version_dir_inputs(version_dir: Path) -> List[ProtectedInput]:
+    """The protected trees for one selected version dir.
+
+    The version dir itself and each of its ``<version_dir>.<tag>/``
+    siblings. When ``version_dir`` is a ``.latest`` pin (a symlink --
+    ``resolve_version_pair`` returns the pin, not its target) the
+    directory it resolves to and *that* directory's siblings are listed
+    too: ``acme.latest`` -> ``acme.2`` makes ``acme.2.review`` an input
+    even when no ``acme.latest.review`` link exists.
+
+    Siblings are protected whether or not this run reads them (i.e. also
+    under ``--no-review-overlay``): the flag chooses what is rendered, not
+    which directories the framework treats as immutable.
+    """
+
+    version_dir = Path(version_dir)
+    inputs: List[ProtectedInput] = []
+    seen = set()
+    for candidate in (version_dir, Path(os.path.realpath(version_dir))):
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        inputs.append(
+            ProtectedInput(candidate, "selected version directory", tree=True)
+        )
+        for sibling in _sibling_dirs(candidate):
+            inputs.append(
+                ProtectedInput(
+                    sibling, f"sibling directory of {candidate.name}", tree=True
+                )
+            )
+    return inputs
+
+
+def deslop_inputs(thread_dir: Path, origin: Path) -> List[ProtectedInput]:
+    """The protected files for a deslop run: origin, cleaned, rationale.
+
+    ``emit/rationale.md`` is listed whether or not it exists. It is the
+    slot this viewer reads rationale from, so HTML exported there would be
+    parsed as rationale bullets by the next run (and overwritten by the
+    next deslop ``emit``). The rest of the scratch thread is not an input:
+    an export beside ``emit/`` stays available. The two ``emit/`` paths
+    come from the same helpers ``resolve_deslop_pair`` reads through, so
+    what is protected cannot drift from what is read.
+    """
+
+    return [
+        ProtectedInput(Path(origin), "deslop origin file"),
+        ProtectedInput(_deslop_cleaned(thread_dir), "deslop cleaned file"),
+        ProtectedInput(_deslop_rationale(thread_dir), "deslop rationale file"),
+    ]
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` name one filesystem object.
+
+    ``os.path.samefile`` compares device + inode, so it sees through
+    symlinks, hard links and a case-insensitive filesystem's alternate
+    spellings -- but it needs both paths to exist. The resolved-path
+    comparison covers a path that does not exist yet.
+    """
+
+    try:
+        if os.path.samefile(a, b):
+            return True
+    except OSError:
+        pass
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
+    """Refuse an ``--out`` destination that would write to an input.
+
+    Raises :class:`OutputConflictError` when ``out`` is one of the
+    ``protected`` paths, or lies at or under one marked ``tree=True``.
+    Identity is decided on the filesystem, not on the typed string: a
+    relative path, a ``..`` detour, a symlink (dangling or not) and a hard
+    link to an input are all the input. ``out`` is resolved first so that
+    ``..`` is applied after symlinks, then each of its ancestors is
+    compared against the protected trees -- which is what catches a file
+    that does not exist yet inside a version dir.
+
+    A destination outside every protected path returns ``None``; nothing
+    is created, opened or written here either way.
+    """
+
+    out = Path(out)
+    resolved = Path(os.path.realpath(out))
+    for item in protected:
+        if _same_path(resolved, item.path):
+            relation = "it is"
+        elif item.tree and any(
+            _same_path(ancestor, item.path) for ancestor in resolved.parents
+        ):
+            relation = "it is inside"
+        else:
+            continue
+        raise OutputConflictError(
+            f"refusing to write --out {out}: {relation} {item.path} "
+            f"({item.role}), an input of this diff. anvil:diff never "
+            "writes to an input path -- pass a different --out location."
+        )
