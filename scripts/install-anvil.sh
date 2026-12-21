@@ -1064,15 +1064,33 @@ if [[ "$COPY_SWITCH" == true && ${#COPY_SWITCH_LINKS[@]} -gt 0 ]]; then
   fi
 fi
 
-# Mirror of `dir_hash` that EXCLUDES the lib/ subdir from the digest. Used
-# for both `dirs_identical` and the recorded-hash comparison so override-
-# detection operates on the body-only view (consumers don't override the
-# importable Python under the skill's lib/).
+# Compute a stable content hash for a skill directory's BODY: every file
+# under it except the lib/ subdir. Used to record the "as-installed" snapshot
+# at install time (the manifest's `skill_hashes`) and to compare against the
+# current destination on re-install, so the installer can tell apart:
+#   - consumer never touched the install (dst hash == recorded hash) → safe
+#     to auto-upgrade even when the dst now differs from source (source moved
+#     forward in a later release)
+#   - consumer modified the install (dst hash != recorded hash) → preserve
+#     the modifications by skipping unless --force
 #
-# Also excludes __pycache__/*.pyc/.DS_Store (issue #818) — see `dir_hash`'s
-# comment for why the digest must be invariant to dev-machine build artifacts
-# that `copy_skill_body_excluding_lib`'s post-copy strip never lets reach the
-# installed destination.
+# EXCLUDES the lib/ subdir from the digest so override-detection operates on
+# the body-only view (consumers don't override the importable Python under
+# the skill's lib/, which always refreshes). `dirs_identical_body_only` is
+# the byte-diff over the same view.
+#
+# Implementation: sorted list of relative file paths, each fed through
+# `shasum -a 256`, then the concatenated digests fed through one more
+# `shasum -a 256`. `shasum -a 256` is present on macOS and Linux by default;
+# no new dependencies (subprocess-only philosophy per pyproject.toml).
+#
+# Also excludes __pycache__/*.pyc/.DS_Store (issue #818) for the same reason
+# as `dirs_identical`: the hash is computed over the SOURCE tree (which may
+# carry dev-machine build artifacts) and compared against the installed
+# destination (which never does — `copy_skill_body_excluding_lib`'s post-copy
+# strip never lets them reach it) — the digest must be invariant to that
+# cruft or every "unmodified since install" skill would spuriously read as
+# consumer-modified on the very next run.
 #
 # Defined here, ahead of the mode dispatch, because --link reuses it to tell
 # a consumer-modified copy install from an untouched one before linking.
@@ -1241,36 +1259,6 @@ dirs_identical() {
   diff -r -q --exclude=__pycache__ --exclude='*.pyc' --exclude=.DS_Store "$a" "$b" >/dev/null 2>&1
 }
 
-# Compute a stable content hash for a directory tree. Used to record the
-# "as-installed" snapshot at install time and to compare against the current
-# destination on re-install, so the installer can tell apart:
-#   - consumer never touched the install (dst hash == recorded hash) → safe
-#     to auto-upgrade even when the dst now differs from source (source moved
-#     forward in a later release)
-#   - consumer modified the install (dst hash != recorded hash) → preserve
-#     the modifications by skipping unless --force
-#
-# Implementation: sorted list of relative file paths, each fed through
-# `shasum -a 256`, then the concatenated digests fed through one more
-# `shasum -a 256`. `shasum -a 256` is present on macOS and Linux by default;
-# no new dependencies (subprocess-only philosophy per pyproject.toml).
-#
-# Excludes __pycache__/*.pyc/.DS_Store (issue #818) for the same reason as
-# `dirs_identical` above: the hash is computed over the SOURCE tree (which may
-# carry dev-machine build artifacts) and compared against the installed
-# destination (which never does, post-strip) — the digest must be invariant
-# to that cruft or every "unmodified since install" skill would spuriously
-# read as consumer-modified on the very next run.
-dir_hash() {
-  local d="$1"
-  [[ -d "$d" ]] || { echo ""; return; }
-  ( cd "$d" && find . -type f -not -path '*/__pycache__/*' \
-      -not -name '*.pyc' -not -name '.DS_Store' -print0 \
-    | LC_ALL=C sort -z | xargs -0 shasum -a 256 ) \
-    | shasum -a 256 \
-    | awk '{print $1}'
-}
-
 # Documented consumer-override targets under the lib tree (issue #490). These
 # are the asset files the memo README sanctions editing in place
 # (`anvil/lib/<skill>/<asset>`). The Stage 5 override-detection / skip-with-
@@ -1295,9 +1283,9 @@ LIB_OVERRIDE_TARGETS=(
 
 # Compute a stable content hash over ONLY the lib override-target files
 # (LIB_OVERRIDE_TARGETS) that exist under the given lib root. Mirrors
-# `dir_hash`'s two-pass shasum pipeline but restricts the file set to the
-# documented override surface, so the recorded baseline doesn't churn when
-# unrelated framework code (or a newly-added schema file) moves upstream.
+# `dir_hash_body_only`'s two-pass shasum pipeline but restricts the file set
+# to the documented override surface, so the recorded baseline doesn't churn
+# when unrelated framework code (or a newly-added schema file) moves upstream.
 # Emits "" when the lib root is absent or none of the targets exist.
 lib_override_hash() {
   local root="$1" t existing=()
@@ -3482,9 +3470,9 @@ LIB_HASH=""
 # Surfaced in the Stage 11 summary, mirroring SKIPPED_OVERRIDES for skills.
 SKIPPED_LIB=false
 # Per-skill "as-installed" content hashes. Keys are skill names, values are
-# hex digests from `dir_hash`. Recorded under `skill_hashes` in the manifest
-# so a subsequent re-install can tell apart "consumer modified the install"
-# from "source moved forward in a later release."
+# hex digests from `dir_hash_body_only`. Recorded under `skill_hashes` in the
+# manifest so a subsequent re-install can tell apart "consumer modified the
+# install" from "source moved forward in a later release."
 #
 # Bash 3.x (the macOS default) does not have associative arrays, so we use
 # two parallel indexed arrays. The pair is emitted in order at manifest-
