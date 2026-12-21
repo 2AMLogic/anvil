@@ -191,6 +191,7 @@ from typing import List, Optional, Tuple
 
 from anvil.lib.body_resolution import record_body_path, resolve_body_path
 from anvil.lib.convergence import PENDING_DEPENDENCY_FLAG_TYPE
+from anvil.lib.lint_disable import disabled_lines_next_line
 from anvil.lib.review_schema import (
     CriticalFlag,
     Finding,
@@ -239,12 +240,6 @@ SEVERITY_SUPPRESSED = "nit"
 BRIEF_FILENAME = "BRIEF.md"
 """Thread-root brief filename read for the optional ``pending_sources``
 frontmatter key (parsed by ``anvil/lib/project_brief/``)."""
-
-# Suppression directive (shared shape with numeric_consistency / render_gate).
-# A directive on line L suppresses a marker on line L or line L+1.
-_LINT_DISABLE_RE = re.compile(
-    r"<!--\s*anvil-lint-disable:\s*(?P<rules>[a-zA-Z0-9_,\-\s]+?)\s*-->",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -295,23 +290,6 @@ def _line_of(offset: int, text: str) -> int:
     return text.count("\n", 0, offset) + 1
 
 
-def _suppressed_lines(text: str) -> frozenset:
-    """1-based line numbers covered by a ``pending_marker`` lint-disable.
-
-    A directive on line L suppresses a marker on line L and line L+1
-    (same-line or line-immediately-above placement, the shared
-    deterministic-checks-family lint-disable convention).
-    """
-    suppressed = set()
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        for m in _LINT_DISABLE_RE.finditer(line):
-            rules = {r.strip() for r in m.group("rules").split(",")}
-            if CHECK_NAME in rules:
-                suppressed.add(lineno)
-                suppressed.add(lineno + 1)
-    return frozenset(suppressed)
-
-
 @dataclass(frozen=True)
 class PendingMarker:
     """One well-formed ``[PENDING <source>]`` marker found in the body.
@@ -347,7 +325,8 @@ def find_pending_markers(text: str, *, latex: bool = False) -> List[PendingMarke
     returned with ``suppressed=True`` (callers exclude them from gating).
     """
     masked = _mask_text(text, latex=latex)
-    suppressed_lines = _suppressed_lines(text)
+    # A directive on line L suppresses a marker on line L and line L+1.
+    suppressed_lines = disabled_lines_next_line(text, CHECK_NAME)
     markers: List[PendingMarker] = []
     for m in _PENDING_MARKER_RE.finditer(masked):
         source = m.group("source").strip()

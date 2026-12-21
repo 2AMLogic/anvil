@@ -14,7 +14,7 @@ shipping ``.pyc`` files compiled under the wrong Python version.
 The fix adds a shared ``strip_pycache_artifacts`` helper, invoked at the end
 of every tree-copy helper, that removes any ``__pycache__`` dir, ``*.pyc``
 file, or ``.DS_Store`` file from the destination post-copy. It also makes the
-override-detection hash/diff helpers (``dir_hash``, ``dir_hash_body_only``,
+override-detection hash/diff helpers (``dir_hash_body_only``,
 ``dirs_identical``, ``dirs_identical_body_only``) exclude the same patterns,
 so a source tree that itself carries stray build artifacts still compares
 "unmodified" against its (always cruft-free) installed copy.
