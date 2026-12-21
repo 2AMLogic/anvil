@@ -2,7 +2,7 @@
 
 **Mission**: Make iterative AI-assisted authoring of long-form artifacts as principled as software engineering is — versioned, reviewable, resumable, and audit-trailed.
 
-**Status as of 2026-12-05, `main` @ `8ab33563`** (VERSION `0.11.62`). This pass moved the finished Now / Next items to [Done since 2026-11-13](#done-since-2026-11-13), renumbered what remains, and re-matched § Blocked and waiting to the live tracker. The 2026-11-13 pass (`15440f27`) replaced the stale "Near-Term Themes" list with Now / Next / Later and moved the per-skill and `anvil/lib/` tables to the files that own them ([README.md](README.md) § Skills, [anvil/lib/README.md](anvil/lib/README.md)); the "Core Challenges" table was dropped as a restatement of the README's design principles. What changed in substance is noted inline as *(corrected)*.
+**Status as of 2026-12-21, `main` @ `b8469b0c`** (VERSION `0.11.71`). This pass removed the finished Next item and three closed blockers, added the issue-tracked work merged since 2026-12-05 to [Done since 2026-11-13](#done-since-2026-11-13), and replaced the counts of dispatchable issues and open PRs with a pointer to [WORK_PLAN.md](WORK_PLAN.md). The 2026-11-13 pass (`15440f27`) replaced the stale "Near-Term Themes" list with Now / Next / Later and moved the per-skill and `anvil/lib/` tables to the files that own them ([README.md](README.md) § Skills, [anvil/lib/README.md](anvil/lib/README.md)); the "Core Challenges" table was dropped as a restatement of the README's design principles. What changed in substance is noted inline as *(corrected)*.
 
 ## Design Philosophy
 
@@ -31,16 +31,15 @@
 - **Codex registration and the essay claim ledger are shipped** (#1000, #1198; docs marked in PR #1473).
 - **Tests:** the `pytest` suite runs on every pull request and every merge group over both test trees (`tests/` and `anvil/skills/*/tests/`), with no path filter (`.github/workflows/pytest.yml`; #1485, #1488, #1525). Before that workflow the only check was `version-bump-gate.yml`, which is how the `setuptools`-floor failure (#1480) reached `main`.
 - *(corrected)* The old theme "cross-skill lint sharing" is done: `marp_lint` was promoted to `anvil/lib/marp_lint.py` (#318), and the deck and slides copies are 26-line re-exports.
-- **Tracker:** no open issue carries `loom:issue`, so nothing is dispatchable to a Builder today; one open PR (#1360). See [Blocked and waiting](#blocked-and-waiting).
+- **Tracker:** the live queue is in [WORK_PLAN.md](WORK_PLAN.md), which the Guide role regenerates from label state: issues carrying `loom:issue`, work in progress, and open PRs with their review state. This file keeps no count of them. What waits on a person is under [Blocked and waiting](#blocked-and-waiting).
 
 ## Now
 
-Nothing is dispatchable today: no open issue carries `loom:issue`. The two items that were here have landed (see [Done since 2026-11-13](#done-since-2026-11-13)); everything still open is waiting in [Blocked and waiting](#blocked-and-waiting).
+No roadmap item is listed here: the one that remains is under [Next](#next) and waits on an attended run. Day-to-day dispatchable work is in [WORK_PLAN.md](WORK_PLAN.md).
 
 ## Next
 
-1. **Settle reader-flow acceptance clause 2 (#1396).** Unblocked by the ruling on #1441. If the ruling is "multi-read union per side": extend `anvil/skills/paper/lib/readerflow_recurrence.py`, re-measure the three papers, and update the results record and its fixtures. *Done when* the record states pass or fail under the ruled measure and #1396 closes or is re-scoped.
-2. **Finish live verification of `slides-import` (#1381).** Part A (skip-gated real-poppler test) merged in #1382. Part B needs `pdftotext`, `pdftoppm` and Marp on the machine that runs it. *Done when* the three checks in #1381 are posted with results, or the issue is closed under its ruling.
+1. **Settle reader-flow acceptance clause 2 (#1396).** The measure is chosen: multi-read union per side, option (a) on #1441, selected 2026-12-06. The `union_findings` helper is in `anvil/skills/paper/lib/readerflow_recurrence.py`. What is left under #1441 is the measurement: twelve fresh-context reader reads (three papers, the pre-flow and the flow-revised version of each, two new reads per version), which need an attended run; then the twelve fixtures, the union R values with a pass or fail call per paper, a dated research record, and an outcome comment on #1396. Those reads use the step 4j brief pinned at `25bcafef`. The doc split has since condensed the installed text, and #1632 restores the measured brief so that the lens #1396 accepts is the lens that ships. *Done when* the record states pass or fail under the union measure and #1396 closes or is re-scoped.
 
 ## Later
 
@@ -81,13 +80,10 @@ Explicitly **not** their own class (fold into an existing skill — recorded so 
 
 ## Blocked and waiting
 
-**Nothing in the tracker is dispatchable today**: no open issue carries `loom:issue`. Two linked-install items are held for a maintainer, #1559 and #1570.
+Nothing here is Builder work: each item waits on a person or is a standing tracker. For what is dispatchable, see [WORK_PLAN.md](WORK_PLAN.md).
 
-- **#1441** (`loom:operator`): how to handle reader-flow clause 2, given that cross-version recurrence is not separable from the same-version noise floor. Blocks #1396 (`loom:blocked`).
-- **#1381** (`loom:operator`): how Part B of the `slides-import` verification is run.
-- **#1570** (`loom:operator`): a live Claude Code session check that subagent registrations are discovered through the symlinked `.claude/agents/anvil` directory the linked layout commits (#1562). Blocks #1559 (`loom:blocked`).
-- **#1559** (linked-install override and environment model, `loom:blocked`): its four build parts landed (#1560–#1563, see [Done since 2026-11-13](#done-since-2026-11-13)); the four open questions in its body are not yet answered, and it is parked on #1570.
-- **PR #1360** (Renovate, opened 2026-10-12, now conflicting) and **#1355** (Dependency Dashboard, `loom:blocked`): the repo has no Renovate config and takes updates through `.github/dependabot.yml` (PRs #1447, #1475). Waiting on a maintainer decision to close both.
+- **#1441** (`loom:operator`): held for an attended run. The measure is chosen and its helper has merged; the twelve fresh-context reader reads that remain could not be taken by the unattended step that drew the issue, because its runtime cannot dispatch fresh-context subagents. Blocks #1396 (`loom:blocked`).
+- **PR #1360** (Renovate, opened 2026-10-12, now conflicting) and **#1355** (Dependency Dashboard, `loom:blocked`): the repo has no Renovate config and takes updates through `.github/dependabot.yml`. Waiting on a maintainer decision to close both.
 - **#1224** (Champion merge-risk hold digest, `loom:blocked`): a standing tracker issue, not work.
 
 ## Done since 2026-11-13
@@ -99,6 +95,13 @@ Moved out of Now / Next, plus the other work merged in the same window. Issue �
 - **`pytest` runs on every pull request and merge group**, over both test trees, with no path filter (#1485 → #1487, #1488 → #1490, #1525 → #1526).
 - **Linked install mode**, four parts under #1559: the copy-mode installer refuses symlinked destinations (#1560 → #1564); `install.sh --host` with immutable version trees and atomic channels (#1561 → #1565); `install.sh --link` consumer mode and `--copy` to switch back (#1562 → #1571); linked-mode resync, `install.sh --uninstall`, staleness check and `anvil:help` (#1563 → #1572). `--host --prune` keeps every spelling of a channel's target (#1566 → #1567).
 - **Merge-time `--pr` re-check** in `scripts/check-surface-version-bump.sh` (#1540 → #1574).
+- **Shellcheck guard for `scripts/`**: two `pipefail` `grep -q` races fixed, and `tests/scripts/test_shellcheck.py` added (#1577 → #1580).
+- **Live verification of `slides-import` finished** (#1381): the operator ran Part B against real poppler and Marp output. The one defect it found, an empty leading slide in every imported deck, is fixed (#1582 → #1583).
+- **Linked install confirmed live** (#1570): a logged-in Claude Code session listed all 72 agents through the symlinked `.claude/agents/anvil` directory. #1559, the tracker for the four linked-install parts, then closed with its four questions answered.
+- **Antigravity CLI support**: depth-1 `.agents/skills` links and phase-routing shims (#1589 → #1592); Gemini and `agy` VLM backends with render timeouts (#1590 → #1594); twelve oversized skill, command, rubric and library docs split below Antigravity's 46 KB read cap (#1591 → #1595).
+- **A `v<VERSION>` tag for every version bump**, pushed by `.github/workflows/tag-on-version.yml` so linked installs can fetch it (#1599 → #1601).
+- **Reader-flow multi-read union helper**, `union_findings` in `anvil/skills/paper/lib/readerflow_recurrence.py`, merged before any new read was taken (first increment of #1441 → #1611).
+- **Two simplifications**: the uncalled `dir_hash` removed from the installer (#1621 → #1625); `anvil-lint-disable` parsed in one shared lib module (#1614 → #1627).
 
 ---
 
