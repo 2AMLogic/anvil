@@ -50,10 +50,14 @@ per the #58 packaging convention.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from anvil.lib.testing import assert_ok as _assert_ok
+from anvil.lib.testing import tree_hash
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = REPO_ROOT / "scripts" / "install-anvil.sh"
@@ -64,14 +68,14 @@ INSTALLER = REPO_ROOT / "scripts" / "install-anvil.sh"
 # ---------------------------------------------------------------------------
 
 
-def _run(*args: str) -> subprocess.CompletedProcess[str]:
+def _run(*args: str, installer: Path = INSTALLER) -> subprocess.CompletedProcess[str]:
     """Invoke the installer with ``args`` and capture text stdout+stderr.
 
     ``--no-sync`` keeps the tests independent of uv availability and fast.
     """
 
     return subprocess.run(
-        ["bash", str(INSTALLER), "-y", "--no-sync", *args],
+        ["bash", str(installer), "-y", "--no-sync", *args],
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
@@ -161,6 +165,54 @@ def _assert_all_families_gone(target: Path, name: str) -> None:
         f"agent shims for removed skill '{name}' survived the prune: "
         f"{sorted(p.name for p in _agent_shims(target, name))}"
     )
+
+
+@pytest.mark.parametrize("removal", ["deselected", "retired"])
+def test_edited_body_blocks_prune_until_restored(tmp_path: Path, removal: str) -> None:
+    target = tmp_path / "consumer"
+    target.mkdir()
+    _assert_ok(_run("--skills=memo,help", str(target)))
+
+    installer = INSTALLER
+    selection = ["--skills=help"]
+    if removal == "retired":
+        # Reinstall from a release that no longer ships memo, with no filter.
+        checkout = tmp_path / "upstream"
+        shutil.copytree(REPO_ROOT / "anvil", checkout / "anvil", symlinks=True)
+        shutil.rmtree(checkout / "anvil/skills/memo")
+        for agent in (checkout / "anvil/agents").glob("anvil-memo-*.md"):
+            agent.unlink()
+        for name in ("CLAUDE.md", "VERSION"):
+            shutil.copy(REPO_ROOT / name, checkout / name)
+        (checkout / "scripts").mkdir()
+        installer = checkout / "scripts/install-anvil.sh"
+        shutil.copy(INSTALLER, installer)
+        shutil.copy(REPO_ROOT / "scripts/resync-installed.sh", installer.parent)
+        selection = []
+
+    body = target / ".anvil/skills/memo/SKILL.md"
+    original = body.read_bytes()
+    body.write_bytes(original + b"\nHouse editorial rule.\n")
+    # Stage 5 would refresh this file even before Stage 7.5 removes agents.
+    (target / ".anvil/anvil/__init__.py").write_text("# pending refresh\n")
+    edited = tree_hash(target)
+    for flags in (["--dry-run"], [], ["--force"]):
+        result = _run(*flags, *selection, str(target), installer=installer)
+        assert result.returncode != 0
+        assert ".anvil/skills/memo" in result.stderr
+        assert tree_hash(target) == edited
+
+    body.write_bytes(original)
+    restored = tree_hash(target)
+    preview = _run("--dry-run", *selection, str(target), installer=installer)
+    _assert_ok(preview)
+    assert "would prune 1" in preview.stdout
+    assert tree_hash(target) == restored
+
+    _assert_ok(_run(*selection, str(target), installer=installer))
+    _assert_all_families_gone(target, "memo")
+    assert "memo" not in _read_installed_skills(target)
+    assert "help" in _read_installed_skills(target)
 
 
 # ---------------------------------------------------------------------------
