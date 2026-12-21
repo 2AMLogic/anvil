@@ -264,8 +264,8 @@ def main(argv: Optional[list] = None) -> int:
             left_label = args.left_label or from_path.name
             right_label = args.right_label or to_path.name
             if not args.no_review_overlay:
-                left_overlay += overlay.load_review_overlay(left_version)
-                right_overlay += overlay.load_review_overlay(right_version)
+                left_overlay += overlay.load_review_overlay(left_version, left_file)
+                right_overlay += overlay.load_review_overlay(right_version, right_file)
 
         elif args.mode == "deslop":
             thread_dir = Path(args.thread_dir)
