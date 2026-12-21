@@ -64,7 +64,11 @@ already owns the word "export" for an unrelated meaning.
 - **Generates** `SHARE/EXPORT.md`: project name, UTC build timestamp,
   ordering source, and a per-doc table with resolved version-dir name,
   resolution mode, and PDF filename + SHA-256 — so the recipient can tell at
-  a glance what they got and the sender can prove provenance later.
+  a glance what they got and the sender can prove provenance later. The PDF
+  column is derived from the strip-filtered copy plan, so it lists only the
+  packaged PDFs and their hashes. The `--dry-run` PDF list uses the same
+  selection. A doc with no packaged PDF reads `(no PDF included)` in the
+  index and gets a note without filenames in the preview (issue #1661).
 - **Lints for dangling citations** (issue #758): scans every exported
   markdown file for references (markdown links, `../` paths, bare
   backticked/prose filenames) to repo-relative files that are NOT part of
@@ -72,10 +76,11 @@ already owns the word "export" for an unrelated meaning.
   document like `STRATEGIC-OPTIONS.md`. This is the export-time analog of
   the memo skill's refs back-check: references should resolve within the
   world the reader receives. Report-only (never blocks) since the citation
-  may be deliberate — findings appear in the run summary and in
-  `EXPORT.md`.
-- **No re-rendering**: purely a packaging step. A missing PDF is noted in
-  `EXPORT.md`, never an error and never a render trigger.
+  may be deliberate. The run summary includes full citation details. For
+  a PDF excluded by `export.strip`, the generated `EXPORT.md` names only
+  the citing file in the finding. Packaged Markdown is copied verbatim.
+- **No re-rendering**: purely a packaging step. A doc with no packaged PDF
+  is noted in `EXPORT.md`, never an error and never a render trigger.
 
 ## Configuration (BRIEF.md `export:` block — all optional)
 
@@ -182,8 +187,10 @@ single invocation; the on-disk evidence is the rebuilt `SHARE/` tree and its
   thread (the exporter calls `.resolve()` to dereference; the helper returns
   the `.latest` path itself by contract).
 - Skill-local `lib/`: `config.py` (ExportConfig), `collect.py` (per-doc
-  resolution + refs + PDF fingerprints), `plan.py` (ordering, strip
-  filtering, collision/guard checks), `citations.py` (dangling-citation
+  resolution + refs + a raw inventory of on-disk PDF fingerprints),
+  `plan.py` (ordering, strip filtering, collision/guard checks, and
+  `DocPlan.pdfs` — the packaged-PDF selection derived from the filtered
+  copy manifest), `citations.py` (dangling-citation
   lint, issue #758), `apply.py` (marker-guarded rebuild, EXPORT.md, zip),
   `verify.py` (post-write layout + leak checks), `orchestrate.py` (single
   `run()` entry), `cli.py` (the runnable argparse entry point wrapping
@@ -221,6 +228,10 @@ PR #362 / #372 precedent):
   filename + markdown-link detection, exported-sibling non-flagging,
   clean-project no-findings, and report-only surfacing in the run
   summary + `EXPORT.md`.
+- `test_project_share_pdf_index.py` — the `EXPORT.md` index and the
+  `--dry-run` PDF list use the copy plan, the kept PDF's hash matches the
+  archived bytes, and an empty PDF selection has a note without filenames.
+  Citation details for stripped PDFs stay in the run summary (issue #1661).
 - `test_project_share_cli.py` — the runnable `lib/cli.py` entry point:
   stdlib-only module imports (standalone-import discipline), `main()`
   dry-run / apply / `--zip` / unresolved-doc / bad-dir exit codes, an
