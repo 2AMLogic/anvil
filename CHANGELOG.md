@@ -25,7 +25,7 @@
 
 ### Fixed
 
-- **Memoir audits resume after an interruption (#1617).** Rerunning `memoir-audit` completes whichever required audit is missing for the chapter version. Previously published general and corpus audits remain byte-identical.
+- **Memoir audits resume after an interruption (#1617).** Rerunning `memoir-audit` completes whichever required audit is missing for the chapter version. Previously published general and corpus audits remain byte-identical. With per-phase Git commits enabled, a retry also commits any audit files published before the interruption.
 
 - **`slides-import` decks no longer open with an empty Marp slide (#1582).** `render_deck_md` in `anvil/skills/slides/lib/import_pdf.py` joined the YAML front matter and the page slides as one list with Marp's `---` separator, so a separator sat directly after the front matter's closing `---` and Marp opened an empty slide before page 1 — a 2-page PDF import rendered 3 slides, the first blank. The front matter is now joined to slide 1 without a separator and `---` appears only between page slides, matching the blank-line-then-content layout of `templates/deck.md.j2`. Two regression tests count the `---` separators after the front matter (a 2-page import must give 2 Marp slides); the existing lint-based assertion could not catch this because `marp_lint` prunes effectively-empty slides before reporting.
 

@@ -69,7 +69,7 @@ checkpoint for retries of the same version.
    ```
 
    An existing final directory satisfies its audit. If `pending` is empty,
-   report the published verdicts and return before cleanup, staging, or git sync.
+   go directly to step 5. The opt-in Git sync still applies.
 
 2. **For each pending sibling**, read the body, matching BRIEF `documents:`
    entry, drafter's `_progress.json`, `<thread>/refs/`, and shared `research/`.
@@ -204,7 +204,8 @@ checkpoint for retries of the same version.
    minor chapter-internal note); corpus tier active, corpus-audit clean
    (22 claims: 18 VERIFIED, 3 PARAPHRASE_OK, 1 NOT_FOUND — 0
    fabrication-class flags). Next: memoir-revise 00-introduction (after
-   memoir-review)`.
+   memoir-review)`. Finish with the Git sync step below, including on a retry
+   that found all required verdicts already published.
 
 ## What memoir-audit does NOT do
 
@@ -231,15 +232,32 @@ rubric-stamping fields (`"rubric_id": "anvil-memoir-v1"`, `"rubric_total":
 
 ## Git sync (opt-in, off by default)
 
-Per `anvil/lib/snippets/git_sync.md`: if `.anvil/config.json` exists and
-`git.commit_per_phase` is `true`, end this phase: stage only the dirs
-this phase wrote, commit as `anvil(<skill>/<phase>): <thread>.{N}
-[<state>]`, push if `git.push` is `true`. Git failures warn and
-continue. Default off.
+Follow `anvil/lib/snippets/git_sync.md`. Skip this step unless the
+consumer's `.anvil/config.json` enables `git.commit_per_phase`. Once all
+required siblings are published, commit their six-file manifests together.
+This recovers files published before an interruption, even when `pending`
+was empty on entry. Limit both staging and committing to those paths so
+other phases can keep their own staged work.
 
-This phase's specifics:
+Run this Bash script in the consumer checkout. Pass `version_dir`, the
+configured `git.push` value (`true` or `false`, default `false`), then
+each directory in step 1's `required` list as a separate argument.
+On failure, warn with the Git error and continue reporting the audit verdicts.
 
-- **Ordering**: after publishing all pending siblings (issue #350).
-- **Staging target**: only the siblings published in this invocation.
-- **Commit**: `anvil(memoir/audit): <thread>.{N} [AUDITED]` — a single
-  commit covering both siblings when both were written this pass.
+```bash
+set -e
+version_dir=$1
+push=$2
+shift 2
+files=()
+for sibling in "$@"; do
+    files+=("$sibling"/{verdict.md,findings.md,comments.md,_summary.md,_meta.json,_progress.json})
+done
+git --literal-pathspecs add -- "${files[@]}"
+changed=$(git --literal-pathspecs diff --cached --name-only -- "${files[@]}")
+[[ -n $changed ]] || exit 0
+git --literal-pathspecs commit --only -m "anvil(memoir/audit): ${version_dir##*/} [AUDITED]" -- "${files[@]}"
+if [[ $push == true ]]; then
+    git push
+fi
+```

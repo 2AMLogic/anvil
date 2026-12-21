@@ -431,4 +431,6 @@ in an installed consumer repo): a repo-level `.anvil/config.json` with
 `git.commit_per_phase: true` has each write-bearing memoir command end its
 phase by staging only the dirs it wrote and committing as
 `anvil(memoir/<phase>): <thread>.{N} [<state>]`. Default off; the read-only
-`memoir` status orchestrator is exempt by definition.
+`memoir` status orchestrator is exempt by definition. A resumed `memoir-audit`
+includes the required audit files published before the interruption in its
+phase commit. If they are all committed already, it skips the commit.

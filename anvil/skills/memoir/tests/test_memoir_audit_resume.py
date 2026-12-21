@@ -2,6 +2,7 @@
 
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from textwrap import dedent
 
@@ -13,6 +14,19 @@ SKILL = Path(__file__).resolve().parents[1]
 EXAMPLE = SKILL / "examples" / "grani-memoir-mini"
 CHAPTER = Path("00-introduction/00-introduction.1")
 MANIFEST = "verdict.md,findings.md,comments.md,_summary.md,_meta.json,_progress.json"
+
+
+def command_block(language):
+    command = (SKILL / "commands/memoir-audit.md").read_text()
+    block = re.search(rf"```{language}\n(.*?)```", command, re.DOTALL)
+    assert block, f"memoir-audit needs its {language} procedure"
+    return dedent(block[1]).strip()
+
+
+def audit_plan(project):
+    inputs = {"project_dir": project, "version_dir": project / CHAPTER}
+    exec(command_block("python"), inputs)  # noqa: S102 - exercise the shipped command
+    return inputs["required"], inputs["pending"]
 
 
 @pytest.mark.parametrize(
@@ -63,12 +77,7 @@ def test_resume_audit(tmp_path, corpus, published, expected):
         staging = sidecar.stage_enter(version.with_name(f"{version.name}.{kind}"))
         (staging / "partial").touch()
 
-    command = (SKILL / "commands/memoir-audit.md").read_text()
-    plan = re.search(r"```python\n(.*?)```", command, re.DOTALL)
-    assert plan, "memoir-audit needs its read-only sibling selection step"
-    inputs = {"project_dir": project, "version_dir": version}
-    exec(dedent(plan[1]).strip(), inputs)  # noqa: S102 - exercise the shipped command
-    pending = inputs["pending"]
+    _, pending = audit_plan(project)
     assert pending == [version.with_name(f"{version.name}.{kind}") for kind in expected]
 
     for final in pending:
@@ -84,3 +93,86 @@ def test_resume_audit(tmp_path, corpus, published, expected):
     assert version.with_name(f"{version.name}.audit").is_dir()
     has_corpus = corpus in ("resolved", "partially-resolved")
     assert version.with_name(f"{version.name}.corpus-audit").is_dir() == has_corpus
+
+
+@pytest.mark.parametrize("published_count", [1, 2], ids=["after-general", "after-both"])
+def test_git_sync_after_interruption(tmp_path, published_count):
+    project = tmp_path / "my memoir"
+    shutil.copytree(
+        EXAMPLE, project, ignore=shutil.ignore_patterns("*.audit", "*.corpus-audit")
+    )
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=project, text=True).strip()
+
+    git("init", "--quiet")
+    git("config", "user.name", "Memoir Test")
+    git("config", "user.email", "memoir@example.invalid")
+    git("add", "--", "BRIEF.md", str(CHAPTER))
+    git("commit", "-qm", "Start chapter")
+
+    def publish(final):
+        with sidecar.staged_sidecar(
+            final, required_files=MANIFEST.split(",")
+        ) as staging:
+            for name in MANIFEST.split(","):
+                shutil.copyfile(
+                    EXAMPLE / CHAPTER.parent / final.name / name, staging / name
+                )
+
+    required, pending = audit_plan(project)
+    for final in pending[:published_count]:
+        publish(final)
+    preserved = {
+        path: (path.read_bytes(), path.stat().st_mtime_ns)
+        for final in pending[:published_count]
+        for path in final.iterdir()
+    }
+    (required[0] / "personal-notes.md").touch()
+    (project / "other-phase.md").touch()
+    git("add", "--", "other-phase.md")
+
+    def resume():
+        required, pending = audit_plan(project)
+        for final in pending:
+            publish(final)
+        subprocess.run(
+            [
+                "bash",
+                "-c",
+                command_block("bash"),
+                "git-sync",
+                str(CHAPTER),
+                "false",
+                *required,
+            ],
+            cwd=project,
+            check=True,
+        )
+
+    resume()
+    expected = {
+        str(final.relative_to(project) / name)
+        for final in required
+        for name in MANIFEST.split(",")
+    }
+    assert set(git("diff", "--name-only", "HEAD^", "HEAD").splitlines()) == expected
+    assert (
+        git("log", "-1", "--format=%s")
+        == "anvil(memoir/audit): 00-introduction.1 [AUDITED]"
+    )
+    assert git("diff", "--cached", "--name-only") == "other-phase.md"
+    for path, (contents, mtime) in preserved.items():
+        assert path.read_bytes() == contents
+        assert path.stat().st_mtime_ns == mtime
+        assert (
+            subprocess.check_output(
+                ["git", "show", f"HEAD:{path.relative_to(project)}"], cwd=project
+            )
+            == contents
+        )
+
+    synced = git("rev-parse", "HEAD")
+    resume()
+    assert git("rev-parse", "HEAD") == synced
+    assert git("diff", "--cached", "--name-only") == "other-phase.md"
