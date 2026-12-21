@@ -208,6 +208,45 @@ class TestCover(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, r"export\.cover"):
                         _plan_for(project, cover=str(link.relative_to(project)))
 
+    def test_cover_directory_case_follows_the_filesystem(self) -> None:
+        import pytest
+
+        Patcher = pytest.importorskip("pyfakefs.fake_filesystem_unittest").Patcher
+
+        for case_sensitive in (False, True):
+            with self.subTest(case_sensitive=case_sensitive), Patcher() as patcher:
+                patcher.fs.is_case_sensitive = case_sensitive
+                project = build_full_project(Path("/projects"))
+                out = project / "SHARE"
+                out.mkdir()
+                source_dir = project / "share"
+                source_dir.mkdir(exist_ok=True)
+                source = source_dir / "note.md"
+                source.write_text("Recipient note", encoding="utf-8")
+                self.assertEqual(out.samefile(source_dir), not case_sensitive)
+
+                if case_sensitive:
+                    share_plan = _plan_for(project, cover="share/note.md")
+                    self.assertEqual(share_plan.cover_file.source, source)
+                else:
+                    with self.assertRaisesRegex(ValueError, r"export\.cover"):
+                        _plan_for(project, cover="share/note.md")
+
+    def test_cover_link_target_traverses_another_link_in_export(self) -> None:
+        with TemporaryDirectory() as td:
+            project = build_full_project(Path(td))
+            (project / "recipient.md").write_text("Recipient note", encoding="utf-8")
+            out = project / "SHARE"
+            out.mkdir()
+            (out / "note.md").symlink_to("../recipient.md")
+            (project / "covers").symlink_to("SHARE", target_is_directory=True)
+            (project / "preferred.md").symlink_to("covers/note.md")
+
+            for cover in ("covers/note.md", "preferred.md"):
+                with self.subTest(cover=cover):
+                    with self.assertRaisesRegex(ValueError, r"export\.cover"):
+                        _plan_for(project, cover=cover)
+
     def test_no_cover_configured_yields_no_cover_file(self) -> None:
         with TemporaryDirectory() as td:
             project = build_full_project(Path(td))
