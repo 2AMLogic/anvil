@@ -315,8 +315,8 @@ def main(argv: Optional[list] = None) -> int:
         return 1
 
     if args.mode == "versions" and not args.no_review_overlay:
-        left_overlay += overlay.load_review_overlay(from_path)
-        right_overlay += overlay.load_review_overlay(to_path)
+        left_overlay += overlay.load_review_overlay(from_path, left_file)
+        right_overlay += overlay.load_review_overlay(to_path, right_file)
     elif args.mode == "deslop":
         rationale_notes = _rationale_notes(rationale)
 
