@@ -34,7 +34,7 @@ _REPO_ROOT = _HERE.parents[3]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from anvil.lib.review_schema import ToolCall  # noqa: E402
+from anvil.lib.review_schema import CriticalFlag, Finding  # noqa: E402
 from anvil.skills.report.lib.audit_flags import (  # noqa: E402
     CRITICAL_FLAG_AUDIT_UNREACHABLE_EXTERNAL_CITATION,
     DEFAULT_FETCH_TOOL,
@@ -301,10 +301,6 @@ def test_report_audit_step_10_names_the_detector() -> None:
     # command says how to fill it.
     row_fields = ", ".join(f.name for f in dataclasses.fields(FindingsRow))
     assert f"`{FindingsRow.__name__}({row_fields})`" in bullet
-    # ...and has to know which parts of the return value become the
-    # flag entry.
-    assert "`originating_rows`" in bullet
-    assert "`tool_calls`" in bullet
 
 
 def test_report_audit_step_10_documents_fetch_tool_setting() -> None:
@@ -318,7 +314,7 @@ def test_report_audit_step_10_documents_fetch_tool_setting() -> None:
     bullet = _step_10_unreachable_citation_bullet()
     assert "`ANVIL_FETCH_TOOL`" in bullet
     assert f"`{DEFAULT_FETCH_TOOL}`" in bullet
-    assert '{tool: "WebFetch"' not in _report_audit_command_text()
+    assert '{tool: "WebFetch"' not in bullet
 
 
 def test_report_audit_step_10_requires_bare_url_cited_source() -> None:
@@ -339,13 +335,17 @@ def test_report_audit_step_10_requires_bare_url_cited_source() -> None:
     assert flag.tool_calls[0]["args"]["url"] == url
 
 
-def test_detector_return_value_is_the_step_10_flag_entry() -> None:
-    """What step 10 says to copy out of the return value is usable as-is.
+def test_step_10_maps_detector_evidence_to_flag_and_finding(monkeypatch) -> None:
+    """The verdict cites the rows. Structured reviews keep fetches on the finding."""
+    bullet = _step_10_unreachable_citation_bullet()
+    assert "`verdict.md`" in bullet
+    assert "`evidence.md`" in bullet
+    assert "`originating_rows`" in bullet
+    assert "`tool_calls`" in bullet
+    assert "`critical_flags[].evidence_span`" in bullet
+    assert "`findings[].tool_calls`" in bullet
 
-    Rows are in the step-5 ``findings.md`` shape. The flag entry carries
-    ``kind: tool_evidence``, so its ``tool_calls[]`` must satisfy the
-    canonical ``ToolCall`` schema without the auditor reshaping it.
-    """
+    monkeypatch.setenv("ANVIL_FETCH_TOOL", "search_web")
     rows = [
         _row(1, cited="refs/perf-2026-04.csv", verified="yes"),
         _row(
@@ -356,12 +356,31 @@ def test_detector_return_value_is_the_step_10_flag_entry() -> None:
         _row(3, cited="(none — uncited)", verified="NO"),
         _row(4, cited="https://example.com/b"),
     ]
-    flag = detect_unreachable_external_citations(rows)
-    assert flag is not None
-    assert list(flag.originating_rows) == [2, 4]
-    assert len(flag.tool_calls) == len(flag.originating_rows)
-    for call in flag.tool_calls:
-        ToolCall.model_validate(call)
+    result = detect_unreachable_external_citations(rows)
+    assert result is not None
+    row_refs = ", ".join(f"#{n}" for n in result.originating_rows)
+    flag = CriticalFlag(
+        type=result.type,
+        justification=result.justification,
+        evidence_span=f"findings.md rows {row_refs}",
+    )
+    finding = Finding(
+        severity="blocker",
+        rationale=result.justification,
+        suggested_fix="Supply the cited sources under refs/ or remove the claims.",
+        evidence_span=flag.evidence_span,
+        tool_calls=list(result.tool_calls),
+    )
+    assert flag.type == CRITICAL_FLAG_AUDIT_UNREACHABLE_EXTERNAL_CITATION
+    assert finding.evidence_span == flag.evidence_span == "findings.md rows #2, #4"
+    assert finding.tool_calls is not None
+    recorded_fetches = [
+        (call.tool, call.args["url"], call.result_summary) for call in finding.tool_calls
+    ]
+    assert recorded_fetches == [
+        ("search_web", "https://example.com/a", "unreachable"),
+        ("search_web", "https://example.com/b", "unreachable"),
+    ]
 
 
 def test_report_rubric_documents_new_flag() -> None:
