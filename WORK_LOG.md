@@ -17,6 +17,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-21
 
+- **PR #1625**: refactor(installer): remove uncalled dir_hash, repoint its comments
+- **Issue #1621** (closed): Remove dead dir_hash() from install-anvil.sh: uncalled since #269, and live comments still cite it as the source of skill_hashes
 - **PR #1611**: feat(paper): add multi-read union helper for reader-flow recurrence
 
 ### 2026-12-19
