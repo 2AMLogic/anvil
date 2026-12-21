@@ -166,6 +166,33 @@ class TestCliApply(unittest.TestCase):
 
 
 class TestCliErrors(unittest.TestCase):
+    def test_cover_in_output_preserves_previous_export(self) -> None:
+        from anvil.lib.testing import tree_hash
+
+        for out in ("SHARE", "recipient-package"):
+            for flags in (["--dry-run"], []):
+                with self.subTest(out=out, flags=flags), TemporaryDirectory() as td:
+                    cover = f"{out}/README.md"
+                    block = f"export:\n  cover: {cover}\n"
+                    if out != "SHARE":
+                        block += f"  out: {out}\n"
+                    project = build_full_project(Path(td), export_block=block)
+                    previous = project / out
+                    previous.mkdir()
+                    (previous / "EXPORT.md").write_bytes(b"previous marker\n")
+                    (previous / "old.pdf").write_bytes(b"previous document\n")
+                    (project / cover).write_bytes(b"recipient note\n")
+                    before = tree_hash(previous)
+
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc = cli.main([str(project), *flags])
+
+                    self.assertEqual(tree_hash(previous), before)
+                    self.assertEqual(rc, 1)
+                    self.assertIn(cover, err.getvalue())
+                    self.assertIn("BRIEF.md", err.getvalue())
+
     def test_missing_project_dir_exits_one_with_stderr(self) -> None:
         with TemporaryDirectory() as td:
             missing = Path(td) / "does-not-exist"

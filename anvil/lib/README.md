@@ -85,7 +85,7 @@ anvil/lib/
   scorecard_check.py           Deterministic scorecard arithmetic validation (#392).
   sidecar.py                   `staged_sidecar` context manager + atomic rename (#350).
   skill_lib_loader.py          Shared loader for a skill's hyphenated `lib/` package (#879).
-  tex_includes.py              Recursive `\input`/`\include` resolver for LaTeX threads.
+  tex_includes.py              Recursive `\input`/`\include` resolver for LaTeX threads; reading-order flattener that maps character offsets to source files and lines (#1634).
   theme.py                     Per-company theme primitive (#322).
   vocab_reminder.py            Precision-vocabulary REMINDER tool (#579).
   atomic_write.py              Atomic tmp-sibling + `os.replace` writes (#1104).
