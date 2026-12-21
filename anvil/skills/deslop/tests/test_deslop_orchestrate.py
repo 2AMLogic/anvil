@@ -42,6 +42,96 @@ def test_init_thread_write_read_version_roundtrip(tmp_path: Path) -> None:
     assert orchestrate.version_dir_name(thread_dir, 1) == "landing-copy.1"
 
 
+_ABOUT_CLEAN = "# About\n\nOur team builds tools.\n"
+_PRICING_CLEAN = "# Pricing\n\nPlans start at ten dollars.\n"
+
+
+def _ingest_and_emit(
+    scratch_root: Path, src: Path, cleaned: str
+) -> orchestrate.EmitResult:
+    item = ingest.ingest_path(src)
+    thread_dir = orchestrate.init_thread(scratch_root, orchestrate.slugify(item.label))
+    return orchestrate.emit(thread_dir, item, cleaned, [f"rewrote {src.parent.name}"])
+
+
+def test_same_basename_inputs_get_separate_threads(tmp_path: Path) -> None:
+    about_src = tmp_path / "about" / "index.md"
+    pricing_src = tmp_path / "pricing" / "index.md"
+    about_src.parent.mkdir()
+    pricing_src.parent.mkdir()
+    about_src.write_text("# About\n\nOur team unlocks value.\n", encoding="utf-8")
+    pricing_src.write_text("# Pricing\n\nOur plans unlock value.\n", encoding="utf-8")
+    scratch_root = tmp_path / "scratch"
+
+    about = _ingest_and_emit(scratch_root, about_src, _ABOUT_CLEAN)
+    pricing = _ingest_and_emit(scratch_root, pricing_src, _PRICING_CLEAN)
+
+    assert about.thread_dir == scratch_root / "index"
+    assert pricing.thread_dir == scratch_root / "index-2"
+    assert sorted(p.name for p in scratch_root.iterdir()) == ["index", "index-2"]
+
+    assert about.diff_path != pricing.diff_path
+    about_diff = about.diff_path.read_text(encoding="utf-8")
+    pricing_diff = pricing.diff_path.read_text(encoding="utf-8")
+    assert "-Our team unlocks value." in about_diff
+    assert "+Our team builds tools." in about_diff
+    assert "unlocks value" not in pricing_diff
+    assert "-Our plans unlock value." in pricing_diff
+    assert "+Plans start at ten dollars." in pricing_diff
+
+    assert about.cleaned_text_path.read_text(encoding="utf-8") == _ABOUT_CLEAN
+    assert "about" in about.rationale_path.read_text(encoding="utf-8")
+    assert "pricing" in pricing.rationale_path.read_text(encoding="utf-8")
+
+
+def test_same_stem_different_suffix_inputs_get_separate_threads(tmp_path: Path) -> None:
+    md_src = tmp_path / "about.md"
+    html_src = tmp_path / "about.html"
+    md_src.write_text("# About\n\nOur team unlocks value.\n", encoding="utf-8")
+    html_src.write_text(
+        "<html><body><p>Our team unlocks value.</p></body></html>\n", encoding="utf-8"
+    )
+    scratch_root = tmp_path / "scratch"
+
+    md = _ingest_and_emit(scratch_root, md_src, _ABOUT_CLEAN)
+    html = _ingest_and_emit(scratch_root, html_src, "Our team builds tools.\n")
+
+    assert md.thread_dir == scratch_root / "about"
+    assert html.thread_dir == scratch_root / "about-2"
+    assert md.diff_path != html.diff_path
+    assert "+Our team builds tools." in md.diff_path.read_text(encoding="utf-8")
+    html_diff = html.diff_path.read_text(encoding="utf-8")
+    assert "apply manually to the HTML source" in html_diff
+    assert "+Our team builds tools." in html_diff
+
+
+def test_init_thread_takes_next_free_suffix_and_versions_follow(tmp_path: Path) -> None:
+    scratch_root = tmp_path / "scratch"
+    first = orchestrate.init_thread(scratch_root, "index")
+    second = orchestrate.init_thread(scratch_root, "index")
+    third = orchestrate.init_thread(scratch_root, "index")
+    assert [first, second, third] == [
+        scratch_root / "index",
+        scratch_root / "index-2",
+        scratch_root / "index-3",
+    ]
+
+    orchestrate.write_version(second, 1, SLOPPY_MARKDOWN)
+    assert orchestrate.read_version(second, 1) == SLOPPY_MARKDOWN
+    assert (second / "index-2.1" / "index-2.md").is_file()
+    review = orchestrate.new_review(
+        version_dir_name=orchestrate.version_dir_name(second, 1),
+        rhetorical_economy=6,
+        voice_adherence=None,
+    )
+    critic_dir = orchestrate.write_critic_review(second, 1, review)
+    assert critic_dir == second / "index-2.1.critic"
+    assert orchestrate.aggregate_reviews(second, 1).total == 6
+
+    # A different slug is unaffected by the suffix sequence.
+    assert orchestrate.init_thread(scratch_root, "pricing") == scratch_root / "pricing"
+
+
 # ---------------------------------------------------------------------------
 # Deterministic lint pass
 # ---------------------------------------------------------------------------
