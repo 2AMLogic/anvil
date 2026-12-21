@@ -33,7 +33,7 @@ from __future__ import annotations
 import fnmatch
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, List, Optional, Sequence, Set, Tuple
 
 from .collect import (
     REFS_DIRNAME,
@@ -101,11 +101,10 @@ class DocPlan:
 
         Derived from the strip-filtered copy manifest (``files``), not
         from the collector's raw on-disk inventory
-        (:attr:`DocCollection.pdfs`), so a PDF removed by an
-        ``export.strip`` pattern is never named in the dry-run report or
-        in ``EXPORT.md`` (issue #1661). Only PDFs that are direct
-        children of the resolved version dir count — a PDF under an
-        asset subdir or ``refs/`` is not a rendered document PDF.
+        (:attr:`DocCollection.pdfs`). Both the dry-run PDF list and
+        the ``EXPORT.md`` PDF table use this selection (issue #1661).
+        Only direct children of the resolved version dir count as
+        rendered document PDFs.
         """
         resolved = self.collection.resolved_dir
         if resolved is None:
@@ -138,6 +137,7 @@ class SharePlan:
     research_files: List[FilePlan] = field(default_factory=list)
     cover_file: Optional[FilePlan] = None
     notes: List[str] = field(default_factory=list)
+    stripped_pdfs: Set[Path] = field(default_factory=set)
 
     @property
     def failed_docs(self) -> List[DocPlan]:
@@ -195,15 +195,18 @@ def _manifest_for_tree(
     target_root: Path,
     strip: Sequence[str],
     *,
+    stripped_pdfs: Set[Path],
     top_level_only: bool = False,
 ) -> List[FilePlan]:
-    """Build the strip-filtered copy manifest for one source tree."""
+    """Build the copy manifest and record PDFs excluded by strip."""
     files: List[FilePlan] = []
     for path in sorted(source_root.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(source_root)
         if is_stripped(rel.parts, strip):
+            if path.suffix.lower() == ".pdf":
+                stripped_pdfs.add(path)
             continue
         if top_level_only and len(rel.parts) > 1:
             continue
@@ -352,6 +355,7 @@ def build_plan(
             collection.resolved_dir,
             Path(target_dirname),
             config.strip,
+            stripped_pdfs=plan.stripped_pdfs,
             top_level_only=not config.include_assets,
         )
         if not config.include_assets:
@@ -360,19 +364,7 @@ def build_plan(
                 "were skipped (top-level files only)."
             )
         if not doc.pdfs:
-            if collection.pdfs:
-                # Operator-facing only (dry-run report): tell the author
-                # what strip removed. Never reaches the recipient index.
-                doc.notes.append(
-                    "no PDF included: every rendered PDF matched an "
-                    "`export.strip` pattern and was left out ("
-                    + ", ".join(f"`{p.filename}`" for p in collection.pdfs)
-                    + ")."
-                )
-            else:
-                doc.notes.append(
-                    "no rendered PDF in the resolved version dir."
-                )
+            doc.notes.append("no PDF included.")
 
         if config.include_refs and collection.refs_dir is not None:
             doc.files.extend(
@@ -380,6 +372,7 @@ def build_plan(
                     collection.refs_dir,
                     Path(target_dirname) / REFS_DIRNAME,
                     config.strip,
+                    stripped_pdfs=plan.stripped_pdfs,
                 )
             )
         plan.docs.append(doc)
@@ -391,6 +384,7 @@ def build_plan(
                 research_dir,
                 Path(RESEARCH_DIRNAME),
                 config.strip,
+                stripped_pdfs=plan.stripped_pdfs,
             )
 
     return plan

@@ -102,9 +102,8 @@ on disk before any strip pattern applies.
   doc dir — named `cover_as` (default `README.md`).
 - The per-doc **packaged PDF** selection (`DocPlan.pdfs`), derived from
   the filtered manifest above rather than the collector's raw inventory.
-  Every PDF the report or the index names comes from this selection, so a
-  PDF removed by `export.strip` is absent from the package and from
-  `EXPORT.md` alike (issue #1661).
+  The preview's PDF list and the `EXPORT.md` PDF table both use this
+  selection (issue #1661).
 
 Hard errors at this step: `export.order` naming a slug not in `documents:`;
 `export.out` colliding with a document slug, `research/`, or `refs/`;
@@ -123,9 +122,8 @@ Print the markdown report: project root, out dir + its current guard state,
 ordering source, per-doc sections (resolved version + resolution mode, file
 counts, refs counts, packaged PDF fingerprints, notes), and the cover-note
 source + destination when `export.cover` is configured. In `--dry-run` mode
-the command stops here — nothing is written. A doc whose every PDF was
-removed by `export.strip` carries an operator-facing note naming them; that
-note stays in this report and never reaches `EXPORT.md`.
+the command writes nothing. A doc with no packaged PDF gets a
+“no PDF included” note without filenames.
 
 ### 4. Apply (marker-guarded blow-away rebuild)
 
@@ -162,9 +160,10 @@ filenames — that resolve to a real file in the project tree which is NOT
 part of this export's copy set (e.g. a thread body citing a project-root
 working document like `STRATEGIC-OPTIONS.md`). This runs against the
 plan's already-collected source files, so it fires in `--dry-run` mode
-too. Findings are **reported, never blocking** — the citation may be
-deliberate — and appear both in the run summary and in `EXPORT.md`'s
-`## Citations` section.
+too. Findings are advisory. The run summary includes the citation and
+resolved path. In `EXPORT.md`'s `## Citations` section, a finding for a
+PDF excluded by `export.strip` identifies the citing file and omits the
+target details. Packaged Markdown is copied verbatim.
 
 ## Output
 

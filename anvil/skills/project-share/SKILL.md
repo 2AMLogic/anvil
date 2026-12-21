@@ -66,10 +66,9 @@ already owns the word "export" for an unrelated meaning.
   resolution mode, and PDF filename + SHA-256 — so the recipient can tell at
   a glance what they got and the sender can prove provenance later. The PDF
   column is derived from the strip-filtered copy plan, so it lists only the
-  PDFs actually packaged: one withheld by `export.strip` is left out of the
-  package *and* out of the index — neither its name nor its hash reaches the
-  recipient — and a doc with no packaged PDF reads `(no PDF included)`
-  (issue #1661). The `--dry-run` report uses the same selection.
+  packaged PDFs and their hashes. The `--dry-run` PDF list uses the same
+  selection. A doc with no packaged PDF reads `(no PDF included)` in the
+  index and gets a note without filenames in the preview (issue #1661).
 - **Lints for dangling citations** (issue #758): scans every exported
   markdown file for references (markdown links, `../` paths, bare
   backticked/prose filenames) to repo-relative files that are NOT part of
@@ -77,8 +76,9 @@ already owns the word "export" for an unrelated meaning.
   document like `STRATEGIC-OPTIONS.md`. This is the export-time analog of
   the memo skill's refs back-check: references should resolve within the
   world the reader receives. Report-only (never blocks) since the citation
-  may be deliberate — findings appear in the run summary and in
-  `EXPORT.md`.
+  may be deliberate. The run summary includes full citation details. For
+  a PDF excluded by `export.strip`, the generated `EXPORT.md` names only
+  the citing file in the finding. Packaged Markdown is copied verbatim.
 - **No re-rendering**: purely a packaging step. A doc with no packaged PDF
   is noted in `EXPORT.md`, never an error and never a render trigger.
 
@@ -229,11 +229,9 @@ PR #362 / #372 precedent):
   clean-project no-findings, and report-only surfacing in the run
   summary + `EXPORT.md`.
 - `test_project_share_pdf_index.py` — the `EXPORT.md` index and the
-  `--dry-run` report list only the PDFs actually packaged: a PDF withheld
-  by `export.strip` is named nowhere the recipient reads (neither its
-  filename nor its hash), the kept PDF's hash matches the archived bytes,
-  and a doc with every PDF withheld says so without naming them (issue
-  #1661).
+  `--dry-run` PDF list use the copy plan, the kept PDF's hash matches the
+  archived bytes, and an empty PDF selection has a note without filenames.
+  Citation details for stripped PDFs stay in the run summary (issue #1661).
 - `test_project_share_cli.py` — the runnable `lib/cli.py` entry point:
   stdlib-only module imports (standalone-import discipline), `main()`
   dry-run / apply / `--zip` / unresolved-doc / bad-dir exit codes, an

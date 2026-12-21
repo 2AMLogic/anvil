@@ -156,6 +156,11 @@ def render_export_md(
         )
         lines.append("")
         for f in citations.findings:
+            if f.stripped_pdf:
+                lines.append(
+                    f"- `{f.source_rel}` cites a PDF omitted from this export."
+                )
+                continue
             lines.append(
                 f"- `{f.source_rel}` cites `{f.citation_text}` -> "
                 f"`{f.resolved_rel}`, which is not part of this export"

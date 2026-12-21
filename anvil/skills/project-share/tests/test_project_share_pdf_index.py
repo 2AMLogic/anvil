@@ -8,10 +8,10 @@ to read that raw inventory — so a PDF the author deliberately withheld
 from a data-room export was left out of the package yet still named, with
 its SHA-256, in the index the recipient reads.
 
-The reported selection is now derived from the strip-filtered copy plan
-(``DocPlan.pdfs``): a withheld PDF's name and hash reach neither the
-dry-run nor the index, the kept PDF's hash matches the archived bytes,
-and a document whose every PDF is withheld says so without naming them.
+The PDF lists follow the strip-filtered copy plan (``DocPlan.pdfs``).
+Packaged PDFs carry hashes matching their archived bytes. A document
+with no packaged PDFs has a note without filenames. Citation findings
+for stripped PDFs retain details in the operator's report.
 """
 
 from __future__ import annotations
@@ -146,6 +146,38 @@ class TestOnePdfWithheldByName(unittest.TestCase):
             self.assertNotIn(WITHHELD_PDF, zipped_index)
             self.assertNotIn(dropped, zipped_index)
 
+    def test_index_omits_stripped_pdf_details_from_citation_findings(self) -> None:
+        with TemporaryDirectory() as td:
+            project = self._project(td)
+            source = _DECK_VDIR / "deck.md"
+            citation = f"./{WITHHELD_PDF}"
+            body = f"# Series A deck\n\nSee [the estimate]({citation}).\n"
+            (project / source).write_text(body, encoding="utf-8")
+
+            preview = orchestrate.run(project, dry_run=True, now=NOW)
+            self.assertTrue(preview.success, preview.report)
+            result = orchestrate.run(project, zip_output=True, now=NOW)
+            self.assertTrue(result.success, result.report)
+            details = (
+                f"`{source}` cites `{citation}` -> "
+                f"`{_DECK_VDIR / WITHHELD_PDF}`"
+            )
+            self.assertIn(details, preview.report)
+            self.assertIn(details, result.report)
+
+            assert result.apply_result is not None
+            zip_path = result.apply_result.zip_path
+            assert zip_path is not None
+            index = (project / "SHARE" / "EXPORT.md").read_text(encoding="utf-8")
+            self.assertIn(f"`{source}` cites a PDF omitted from this export", index)
+            self.assertNotIn(WITHHELD_PDF, index)
+            self.assertNotIn(_withheld_hash(project)[:12], index)
+            with zipfile.ZipFile(zip_path) as zf:
+                self.assertEqual(zf.read("SHARE/EXPORT.md").decode("utf-8"), index)
+                self.assertEqual(
+                    zf.read("SHARE/00-series-a-deck/deck.md").decode("utf-8"), body
+                )
+
 
 class TestAllPdfsExcluded(unittest.TestCase):
     """Every top-level PDF withheld by a pattern."""
@@ -162,8 +194,8 @@ class TestAllPdfsExcluded(unittest.TestCase):
             self.assertTrue(result.success, result.report)
             self.assertNotIn("- PDF:", result.report)
             self.assertIn("no PDF included", result.report)
-            # The operator (the author) is still told what strip removed.
-            self.assertIn(f"`{WITHHELD_PDF}`", result.report)
+            self.assertNotIn(KEPT_PDF, result.report)
+            self.assertNotIn(WITHHELD_PDF, result.report)
             self.assertFalse((project / "SHARE").exists())
 
     def test_index_says_no_pdf_is_included_and_names_nothing(self) -> None:
