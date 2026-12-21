@@ -238,7 +238,7 @@ The legacy adapter in `anvil/lib/critics.py` reads exactly one audit
 shape today (#1677): a sibling that writes `_summary.md` + `findings.md`
 + `_meta.json` with **no scorecard** and records `audit_clean` — in a
 `_summary.md` JSON block, or on a `verdict.md` line when no block
-carries it. `load_review` returns it as an `unscored` review: it owns no
+carries it (quoted lines and code-block excerpts are not read). `load_review` returns it as an `unscored` review: it owns no
 rubric dimension, so it adds no row to the composite scorecard and does
 not change the total; `audit_clean: true` raises no critical flag, and
 `audit_clean: false` raises one blocking flag (`audit_not_clean`) that

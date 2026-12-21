@@ -806,13 +806,23 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
 # The commands' prose spells it three ways — ``**audit_clean: true.**``,
 # ``**audit_clean: TRUE**`` and `` `audit_clean: true` `` — so the label,
 # the value and any wrapping emphasis or backticks are tolerated. Only a
-# declaration that *opens* its line counts (list, quote and heading markers
-# aside): a mid-sentence mention, such as a note on what an earlier audit
-# recorded, is not this audit's verdict.
+# declaration that *opens* its line counts (list and heading markers aside):
+# a mid-sentence mention, such as a note on what an earlier audit recorded,
+# is not this audit's verdict. Neither is an excerpt of one, so quoted
+# lines, indented code (four or more columns) and fenced blocks are skipped.
 _AUDIT_CLEAN_LINE = re.compile(
-    r"^[ \t]*(?:(?:[-+*>]|#{1,6})[ \t]+)*"
+    r"^[ ]{0,3}(?:(?:[-+*]|#{1,6})[ \t]+)*"
     r"[*_`]*audit_clean[*_`]*[ \t]*:[ \t*_`]*(true|false)(?![a-z0-9])",
     re.IGNORECASE | re.MULTILINE,
+)
+
+# A closed fenced code block. A fence that never closes is left in place, so
+# a stray one cannot hide the verdict written after it.
+_FENCED_BLOCK = re.compile(
+    r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)\n"
+    r"(?:.*\n)*?"
+    r"[ \t]*(?:\1`*|\2~*)[ \t]*$",
+    re.MULTILINE,
 )
 
 # CriticalFlag type the adapter raises for ``audit_clean: false``. The
@@ -828,9 +838,10 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     machine-readable record and wins (the first block that has it); the
     ``verdict.md`` line is read only when no block does — the memoir
     ``corpus-audit`` sibling records it there alone. A non-bool value in
-    a block is not a record and falls through the same way. If several
-    ``verdict.md`` lines declare the field, any ``false`` wins, so a
-    quoted earlier ``true`` cannot clear a block.
+    a block is not a record and falls through the same way. Quoted and
+    code-block excerpts in ``verdict.md`` are ignored; if several of the
+    remaining lines declare the field, any ``false`` wins, so an earlier
+    ``true`` cannot clear a block.
     """
     for block in _iter_summary_json_blocks(summary_md):
         if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):
@@ -838,7 +849,8 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     verdict_path = critic_dir / "verdict.md"
     if not verdict_path.exists():
         return None
-    values = _AUDIT_CLEAN_LINE.findall(verdict_path.read_text())
+    current = _FENCED_BLOCK.sub("", verdict_path.read_text())
+    values = _AUDIT_CLEAN_LINE.findall(current)
     if not values:
         return None
     return all(value.lower() == "true" for value in values)

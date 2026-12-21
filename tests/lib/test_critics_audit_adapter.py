@@ -332,6 +332,50 @@ def test_earlier_mention_does_not_override_the_verdict_line(tmp_path, verdict):
     assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
 
 
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "> **audit_clean: false.**\n",
+        "```text\n> **audit_clean: false.**\n```\n",
+        "```text\naudit_clean: false\n```\n",
+        "~~~~\n~~~\naudit_clean: false\n~~~~\n",
+        "- Before:\n\n    ```\n    audit_clean: false\n    ```\n",
+        "    audit_clean: false\n",
+    ],
+)
+def test_historical_excerpt_does_not_block_a_clean_verdict(tmp_path, excerpt):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"total_claims": 5, "verified": 5}],
+        verdict="**audit_clean: true.**\n\n## Notes\n\n"
+        "The previous round reported:\n\n" + excerpt,
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert review.critical_flags == []
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "```text\naudit_clean: true\n```\n\n",
+        # A fence that never closes hides nothing.
+        "```text\n\n",
+    ],
+)
+def test_fences_do_not_hide_the_current_verdict(tmp_path, before):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"total_claims": 5, "verified": 3}],
+        verdict=before + "**audit_clean: false.**\n",
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
+
+
 def test_summary_block_is_read_before_the_verdict_line(tmp_path):
     critic_dir = _write_audit_dir(
         tmp_path / "thread.1.audit",
