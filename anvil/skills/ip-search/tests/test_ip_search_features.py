@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from _ip_search_fixtures import BRIEF_TEXT, make_thread
+from _ip_search_fixtures import BRIEF_TEXT, INTAKE_BRIEF_TEXT, make_thread
 from _ip_search_skill_lib import brief_features, query
 
 
@@ -59,6 +59,189 @@ def test_stopwords_and_patent_boilerplate_are_dropped():
 def test_max_terms_caps_the_vocabulary():
     feats = brief_features.parse_features(BRIEF_TEXT, max_terms=4)
     assert all(len(f.terms) <= 4 for f in feats)
+
+
+# ---------------------------------------------------------------------------
+# Non-provisional intake shape (``ip-uspto-intake`` bullet list)
+# ---------------------------------------------------------------------------
+
+_INTAKE_TITLE = (
+    "Passive thermal compensation network for a piezoresistive pressure sensor"
+)
+
+
+def _intake_brief(features: str) -> str:
+    """The intake's ``## 3. Key inventive features`` section over
+    ``features``, followed by a ranges section whose bullet opens with a
+    decimal."""
+
+    return (
+        "---\n"
+        "thread: acme-widget\n"
+        f"title: {_INTAKE_TITLE}\n"
+        "---\n"
+        "\n"
+        "## 3. Key inventive features\n"
+        f"{features}"
+        "\n"
+        "## 5. Ranges and alternatives\n"
+        "- 0.4 to 1.2 PTAT-to-constant-current ratio; preferred 0.7.\n"
+    )
+
+
+def test_intake_bullets_are_read_as_numbered_features():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    assert [f.ident for f in feats] == ["3.1", "3.2", "3.3"]
+    assert [f.label for f in feats] == [
+        "Split-path excitation network",
+        "Self-referencing offset node",
+        "Single trim-once span resistor",
+    ]
+
+
+def test_intake_range_bullet_in_a_later_section_is_not_a_feature():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    idents = [f.ident for f in feats]
+    assert "title" not in idents
+    assert all(ident.startswith("3.") for ident in idents)
+    assert all("ptat-to-constant-current" not in f.terms for f in feats)
+
+
+def test_intake_bullet_label_runs_to_the_first_colon():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    assert feats[0].text == (
+        "the bridge supply is divided into a constant-current leg and a "
+        "PTAT leg. It cancels span drift without firmware."
+    )
+    assert feats[0].terms[:3] == ["split-path", "excitation", "network"]
+    assert "leg" in feats[0].terms
+
+
+def test_intake_bullet_without_a_colon_takes_its_leading_sentence_as_label():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Single trim-once span resistor sets span at room temperature. "
+            "No temperature soak is needed.\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1"]
+    assert feats[0].label == (
+        "Single trim-once span resistor sets span at room temperature"
+    )
+    assert feats[0].text == "No temperature soak is needed."
+
+
+def test_intake_bullet_label_stops_at_a_sentence_end():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- It cancels span drift. The supply splits: a constant-current "
+            "leg and a PTAT leg.\n"
+        )
+    )
+    assert feats[0].label == "It cancels span drift"
+    assert feats[0].text == (
+        "The supply splits: a constant-current leg and a PTAT leg."
+    )
+
+
+def test_intake_bullet_with_a_bold_label_keeps_it():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- **Split-path excitation network.** The bridge supply is "
+            "divided into a constant-current leg and a PTAT leg.\n"
+        )
+    )
+    assert feats[0].label == "Split-path excitation network"
+    assert feats[0].text == (
+        "The bridge supply is divided into a constant-current leg and a "
+        "PTAT leg."
+    )
+
+
+def test_intake_bullet_label_over_90_characters_is_not_a_label():
+    text = (
+        "The bridge supply is divided into a constant-current leg and a PTAT "
+        "leg whose ratio is set by a single ratio resistor: this cancels span "
+        "drift. No firmware is needed."
+    )
+    feats = brief_features.parse_features(_intake_brief(f"- {text}\n"))
+    assert feats[0].label == ""
+    assert feats[0].text == text
+
+
+def test_ratio_colon_inside_an_intake_bullet_does_not_end_the_label():
+    feats = brief_features.parse_features(
+        _intake_brief("- A 2:1 leg ratio: cancels span drift.\n")
+    )
+    assert feats[0].label == "A 2:1 leg ratio"
+    assert feats[0].text == "cancels span drift."
+
+
+def test_nested_intake_bullets_extend_their_parent_feature():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Split-path excitation network: the bridge supply is divided "
+            "into a constant-current leg and a PTAT leg.\n"
+            "  - Why it matters: it cancels span drift without firmware.\n"
+            "- Self-referencing offset node: a tap from a matched dummy "
+            "half-bridge is summed into the output.\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1", "3.2"]
+    assert "cancels span drift without firmware" in feats[0].text
+    assert "cancels span drift" not in feats[1].text
+
+
+def test_intake_numbered_list_items_are_read_like_bullets():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "1. Split-path excitation network: cancels span drift.\n"
+            "2. Self-referencing offset node: removes offset drift.\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1", "3.2"]
+
+
+def test_numbered_entries_in_the_section_take_precedence_over_bullets():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 **Split-path excitation network.** Cancels span drift.\n"
+            "3.2 **Self-referencing offset node.** Removes offset drift.\n"
+            "- Single trim-once span resistor: sets span at room temperature."
+            "\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1", "3.2"]
+    assert "room temperature" in feats[1].text
+
+
+def test_empty_feature_section_falls_back_to_the_title_not_the_document():
+    feats = brief_features.parse_features(
+        _intake_brief("To be confirmed with the inventor.\n")
+    )
+    assert [f.ident for f in feats] == ["title"]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## 3. Key inventive features",
+        "## Key inventive features",
+        "## 3. KEY INVENTIVE FEATURES",
+    ],
+)
+def test_key_inventive_features_heading_is_recognised(heading):
+    brief = _intake_brief(
+        "- Split-path excitation network: cancels span drift.\n"
+    ).replace("## 3. Key inventive features", heading)
+    feats = brief_features.parse_features(brief)
+    assert [f.ident for f in feats] == ["3.1"]
+
+
+def test_one_query_is_built_per_intake_bullet():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    queries = query.build_queries(feats)
+    assert [q.ident for q in queries] == ["3.1", "3.2", "3.3", "union"]
 
 
 # ---------------------------------------------------------------------------

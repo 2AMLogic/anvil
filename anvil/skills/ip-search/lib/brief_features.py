@@ -10,6 +10,19 @@ The provisional / non-provisional inventor brief (see
     3.1 **Split-path excitation network.** The bridge supply is divided
     into a constant-current leg and a PTAT leg ...
 
+The non-provisional intake (``ip-uspto-intake``) writes the same inventory
+in another shape: a ``## 3. Key inventive features`` heading over a plain
+bullet list, one labelled sentence per bullet::
+
+    ## 3. Key inventive features
+
+    - Split-path excitation network: the bridge supply is divided into a
+      constant-current leg and a PTAT leg ...
+
+A section with no numbered entries is read from its top-level bullets
+instead, numbered ``3.1``/``3.2``/... in document order — the ids
+``ip-uspto`` itself cites a brief's features by.
+
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
 one query per inventive feature, and a per-feature relevance note on every
@@ -17,10 +30,10 @@ reference the search returns.
 
 Everything here is a pure function of the brief text — no network, no
 writes, no filesystem beyond reading the brief itself. Parsing is
-deliberately forgiving: a brief that does not follow the canonical section
-heading still yields features (whole-document numbered-entry scan), and a
-brief with no numbered entries at all degrades to a single feature derived
-from the frontmatter ``title``. A brief that yields nothing usable raises
+deliberately forgiving: a brief with no recognised feature section still
+yields features (whole-document numbered-entry scan), and a brief with no
+numbered entries at all degrades to a single feature derived from the
+frontmatter ``title``. A brief that yields nothing usable raises
 :class:`BriefFeatureError` so the caller can tell the operator to pass
 ``--query`` explicitly rather than silently searching for nothing.
 """
@@ -114,9 +127,10 @@ _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
 
 # "## §3 — Inventive features", "## 3. Inventive features",
-# "## Inventive features (the disclosure denominator)" all match.
+# "## Inventive features (the disclosure denominator)", and the
+# non-provisional intake's "## 3. Key inventive features" all match.
 _FEATURE_HEADING_RE = re.compile(
-    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*inventive\s+features?\b.*$",
+    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*(?:key\s+)?inventive\s+features?\b.*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _ANY_HEADING_RE = re.compile(r"^#{1,6}\s+\S.*$", re.MULTILINE)
@@ -126,6 +140,17 @@ _ENTRY_RE = re.compile(
     r"^\s*[-*]?\s*(?P<ident>\d+\.\d+)[.)]?\s+(?P<rest>\S.*)$",
 )
 _BOLD_LABEL_RE = re.compile(r"^\*\*(?P<label>[^*]+?)\*\*\.?\s*(?P<body>.*)$")
+
+# A list item of the feature section: "- Label: body", "* **Label.** body",
+# "1. Label — body", at any indentation.
+_BULLET_RE = re.compile(
+    r"^(?P<indent>[ \t]*)"
+    r"(?P<marker>[-*+]|\d{1,9}[.)])"
+    r"(?P<gap>[ \t]+)"
+    r"(?P<rest>\S.*)$"
+)
+_LABEL_COLON_RE = re.compile(r":(?=\s|$)")
+_MAX_LABEL_LEN = 90
 
 
 def _frontmatter_title(text: str) -> Optional[str]:
@@ -144,10 +169,12 @@ def _strip_frontmatter(text: str) -> str:
 
 
 def _feature_section(body: str) -> Optional[str]:
-    """Slice the ``§3 — Inventive features`` section out of ``body``.
+    """Slice the feature section out of ``body``.
 
-    Returns ``None`` when the brief has no such heading (the caller then
-    falls back to a whole-document numbered-entry scan).
+    The section is ``§3 — Inventive features`` or the intake's
+    ``## 3. Key inventive features``. Returns ``None`` when the brief has
+    no such heading (the caller then falls back to a whole-document
+    numbered-entry scan).
     """
 
     m = _FEATURE_HEADING_RE.search(body)
@@ -219,6 +246,37 @@ def rank_terms(
 # ---------------------------------------------------------------------------
 
 
+def _split_text(rest: str, colon_label: bool = False) -> tuple:
+    """Split an entry's text into ``(label, body)``.
+
+    A bolded label wins. Otherwise, for a bullet (``colon_label``), the
+    text up to the first colon followed by a space is the label when no
+    sentence ends before it (a ratio such as ``2:1`` does not end one).
+    Failing that the leading sentence is the label when it is short
+    enough; a longer opening sentence leaves the entry unlabelled.
+    """
+
+    bold = _BOLD_LABEL_RE.match(rest)
+    if bold:
+        label = bold.group("label").strip().rstrip(".")
+        return label, bold.group("body").strip()
+
+    if colon_label:
+        colon = _LABEL_COLON_RE.search(rest)
+        sentence_end = rest.find(". ")
+        if (
+            colon
+            and colon.start() <= _MAX_LABEL_LEN
+            and (sentence_end < 0 or colon.start() < sentence_end)
+        ):
+            return rest[: colon.start()].strip(), rest[colon.end() :].strip()
+
+    head, sep, tail = rest.partition(". ")
+    if sep and len(head) <= _MAX_LABEL_LEN:
+        return head.strip(), tail.strip()
+    return "", rest
+
+
 def _parse_entries(section: str) -> List[tuple]:
     """Split ``section`` into ``(ident, label, body)`` triples."""
 
@@ -238,22 +296,50 @@ def _parse_entries(section: str) -> List[tuple]:
         if m:
             flush()
             current_ident = m.group("ident")
-            rest = m.group("rest").strip()
-            bold = _BOLD_LABEL_RE.match(rest)
-            if bold:
-                current_label = bold.group("label").strip().rstrip(".")
-                current_body = [bold.group("body").strip()]
-            else:
-                # No bolded label: take the leading sentence as the label.
-                head, sep, tail = rest.partition(". ")
-                if sep and len(head) <= 90:
-                    current_label = head.strip()
-                    current_body = [tail.strip()]
-                else:
-                    current_label = ""
-                    current_body = [rest]
+            current_label, body = _split_text(m.group("rest").strip())
+            current_body = [body]
             continue
         if current_ident is not None:
+            current_body.append(line)
+
+    flush()
+    return entries
+
+
+def _parse_bullets(section: str) -> List[tuple]:
+    """Read a section's top-level list items as ``(ident, label, body)``.
+
+    Items are numbered ``3.1``/``3.2``/... in document order. A more
+    indented item, like any other line after an item, extends the item it
+    follows; text before the first item is not a feature.
+    """
+
+    entries: List[tuple] = []
+    content_indent: Optional[int] = None
+    current_label = ""
+    current_body: Optional[List[str]] = None
+
+    def flush() -> None:
+        if current_body is not None:
+            body = "\n".join(current_body).strip()
+            entries.append((f"3.{len(entries) + 1}", current_label, body))
+
+    for line in section.splitlines():
+        m = _BULLET_RE.match(line)
+        if m:
+            indent = len(m.group("indent").expandtabs(4))
+            if content_indent is None:
+                content_indent = (
+                    indent + len(m.group("marker")) + len(m.group("gap"))
+                )
+            if indent < content_indent:
+                flush()
+                current_label, body = _split_text(
+                    m.group("rest"), colon_label=True
+                )
+                current_body = [body]
+                continue
+        if current_body is not None:
             current_body.append(line)
 
     flush()
@@ -268,9 +354,10 @@ def parse_features(
     Resolution order (each step is used only when the previous yields
     nothing):
 
-    1. Numbered entries inside the ``§3 — Inventive features`` section.
-    2. Numbered entries anywhere in the document (a brief that renamed or
-       dropped the canonical heading).
+    1. The feature section: its numbered ``N.M`` entries or, when it has
+       none, its top-level bullets (numbered ``3.1``/``3.2``/...).
+    2. Numbered entries anywhere in the document — only for a brief with
+       no feature section, one that renamed or dropped the heading.
     3. A single synthetic ``title`` feature from the frontmatter ``title``.
 
     Raises:
@@ -281,9 +368,10 @@ def parse_features(
     body = _strip_frontmatter(brief_text)
 
     section = _feature_section(body)
-    entries = _parse_entries(section) if section is not None else []
-    if not entries:
+    if section is None:
         entries = _parse_entries(body)
+    else:
+        entries = _parse_entries(section) or _parse_bullets(section)
 
     features: List[Feature] = []
     for ident, label, text in entries:
@@ -311,8 +399,10 @@ def parse_features(
 
     raise BriefFeatureError(
         "no inventive features could be parsed from the brief "
-        "(looked for a '§3 — Inventive features' section, then any "
-        "'N.M ...' numbered entries, then the frontmatter title). "
+        "(looked for a '§3 — Inventive features' or 'Key inventive features' "
+        "section of 'N.M ...' numbered entries or top-level bullets — without "
+        "one, such numbered entries anywhere in the document — then the "
+        "frontmatter title). "
         "Pass --query \"<terms>\" to search explicitly."
     )
 
