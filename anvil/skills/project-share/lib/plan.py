@@ -33,14 +33,16 @@ from __future__ import annotations
 import fnmatch
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, List, Optional, Sequence, Set, Tuple
 
 from .collect import (
     REFS_DIRNAME,
     RESEARCH_DIRNAME,
     DocCollection,
+    PdfInfo,
     collect_doc,
     collect_research,
+    sha256_file,
 )
 from .config import BRIEF_FILENAME, ExportConfig
 
@@ -93,6 +95,33 @@ class DocPlan:
     def failure(self) -> Optional[str]:
         return self.collection.failure
 
+    @property
+    def pdfs(self) -> List[PdfInfo]:
+        """Top-level rendered PDFs this plan actually packages.
+
+        Derived from the strip-filtered copy manifest (``files``), not
+        from the collector's raw on-disk inventory
+        (:attr:`DocCollection.pdfs`). Both the dry-run PDF list and
+        the ``EXPORT.md`` PDF table use this selection (issue #1661).
+        Only direct children of the resolved version dir count as
+        rendered document PDFs.
+        """
+        resolved = self.collection.resolved_dir
+        if resolved is None:
+            return []
+        fingerprinted = {p.filename: p for p in self.collection.pdfs}
+        out: List[PdfInfo] = []
+        for fp in self.files:
+            if fp.source.parent != resolved:
+                continue
+            if fp.source.suffix.lower() != ".pdf":
+                continue
+            info = fingerprinted.get(fp.source.name)
+            if info is None:
+                info = PdfInfo(fp.source.name, sha256_file(fp.source))
+            out.append(info)
+        return out
+
 
 @dataclass
 class SharePlan:
@@ -108,6 +137,7 @@ class SharePlan:
     research_files: List[FilePlan] = field(default_factory=list)
     cover_file: Optional[FilePlan] = None
     notes: List[str] = field(default_factory=list)
+    stripped_pdfs: Set[Path] = field(default_factory=set)
 
     @property
     def failed_docs(self) -> List[DocPlan]:
@@ -165,15 +195,18 @@ def _manifest_for_tree(
     target_root: Path,
     strip: Sequence[str],
     *,
+    stripped_pdfs: Set[Path],
     top_level_only: bool = False,
 ) -> List[FilePlan]:
-    """Build the strip-filtered copy manifest for one source tree."""
+    """Build the copy manifest and record PDFs excluded by strip."""
     files: List[FilePlan] = []
     for path in sorted(source_root.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(source_root)
         if is_stripped(rel.parts, strip):
+            if path.suffix.lower() == ".pdf":
+                stripped_pdfs.add(path)
             continue
         if top_level_only and len(rel.parts) > 1:
             continue
@@ -347,6 +380,7 @@ def build_plan(
             collection.resolved_dir,
             Path(target_dirname),
             config.strip,
+            stripped_pdfs=plan.stripped_pdfs,
             top_level_only=not config.include_assets,
         )
         if not config.include_assets:
@@ -354,8 +388,8 @@ def build_plan(
                 "include_assets=false: subdirectories of the version dir "
                 "were skipped (top-level files only)."
             )
-        if not collection.pdfs:
-            doc.notes.append("no rendered PDF in the resolved version dir.")
+        if not doc.pdfs:
+            doc.notes.append("no PDF included.")
 
         if config.include_refs and collection.refs_dir is not None:
             doc.files.extend(
@@ -363,6 +397,7 @@ def build_plan(
                     collection.refs_dir,
                     Path(target_dirname) / REFS_DIRNAME,
                     config.strip,
+                    stripped_pdfs=plan.stripped_pdfs,
                 )
             )
         plan.docs.append(doc)
@@ -374,6 +409,7 @@ def build_plan(
                 research_dir,
                 Path(RESEARCH_DIRNAME),
                 config.strip,
+                stripped_pdfs=plan.stripped_pdfs,
             )
 
     return plan
