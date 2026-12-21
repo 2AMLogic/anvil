@@ -206,7 +206,7 @@ class TestCliVersionsMode(unittest.TestCase):
             self.assertTrue(buf_err.getvalue())
 
 
-# The four placements of issue #1651, as ``marker -> evidence_span``. The
+# Review placements from issue #1651, as ``marker -> evidence_span``. The
 # body is ``paper.tex`` (three lines); it includes ``sections/method.tex``
 # (six lines).
 _SPANS = {
@@ -214,6 +214,9 @@ _SPANS = {
     "INCLUDED-L2": "sections/method.tex:L2",
     "INCLUDED-L6": "sections/method.tex:L6",
     "BODY-PAST-EOF": "paper.tex:L40-L42",
+    "THREAD-ONLY": "alias.tex:L2",
+    "SLIDE": "deck.pdf:slide=7",
+    "PAGE": "paper.pdf:page=2",
 }
 
 
@@ -296,6 +299,12 @@ class TestCliVersionsReviewNotePlacement(unittest.TestCase):
         _write_paper_version(
             thread_dir / "paper.2", "The closing claim holds broadly."
         )
+        # Neither a colliding thread-relative path nor a thread-only
+        # alias makes the review's version-relative path name the body.
+        body = thread_dir / review_on / "paper.tex"
+        (thread_dir / "sections").mkdir()
+        (thread_dir / "sections" / "method.tex").symlink_to(body)
+        (thread_dir / "alias.tex").symlink_to(body)
         _write_placement_review(thread_dir / f"{review_on}.review", _SPANS)
 
         buf = io.StringIO()
@@ -326,7 +335,7 @@ class TestCliVersionsReviewNotePlacement(unittest.TestCase):
 
         # Scored dimensions and findings follow the same rule.
         for kind in ("SCORE", "FINDING"):
-            for marker, span in _SPANS.items():
+            for marker in _SPANS:
                 note = f"{kind}-{marker}"
                 with self.subTest(note=note):
                     self.assertEqual(page.count(note), 1, "visible exactly once")
@@ -343,9 +352,10 @@ class TestCliVersionsReviewNotePlacement(unittest.TestCase):
 
         # A note that is not inline keeps its original evidence span --
         # once for the scored dimension, once for the finding.
-        for marker in ("INCLUDED-L2", "INCLUDED-L6", "BODY-PAST-EOF"):
-            with self.subTest(span=_SPANS[marker]):
-                self.assertEqual(regions["rail_after"].count(_SPANS[marker]), 2)
+        for marker, span in _SPANS.items():
+            if marker != "BODY-L3":
+                with self.subTest(span=span):
+                    self.assertEqual(regions["rail_after"].count(span), 2)
 
     def test_notes_stay_on_the_side_of_the_reviewed_version(self) -> None:
         with TemporaryDirectory() as td:

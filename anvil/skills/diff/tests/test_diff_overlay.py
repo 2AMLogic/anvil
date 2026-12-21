@@ -205,6 +205,19 @@ def test_span_naming_the_body_through_its_version_dir_is_anchored(
     assert [n.location for n in sibling] == ["acme.2/acme.md:L4"] * 2
 
 
+def test_version_relative_file_wins_even_with_own_version_prefix(tmp_path: Path) -> None:
+    version_dir, body = _version_with_body(tmp_path)
+    nested = version_dir / version_dir.name
+    nested.mkdir()
+    (nested / body.name).write_text("A different file.\n", encoding="utf-8")
+    span = "acme.3/acme.md:L2"
+    _write_spans_review(tmp_path / "acme.3.review", {"nested": span})
+
+    notes = overlay.load_review_overlay(version_dir, body)
+
+    assert [(n.line, n.location) for n in notes] == [(None, span)] * 2
+
+
 def test_load_rhetoric_lint_overlay_translates_findings() -> None:
     text = "This will delve into the topic.\n" * 3
     notes = overlay.load_rhetoric_lint_overlay(text)

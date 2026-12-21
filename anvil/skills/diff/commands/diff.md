@@ -96,9 +96,9 @@ replacement. Each side is tagged with its OWN 1-based line numbers
   scores (skipping unowned/`None` dims) and findings into overlay
   notes. A note is anchored to a line only when its `evidence_span`
   (`<path>:L<start>-L<end>`, path relative to the version dir) names
-  `body_file` — the file that pane displays. A span in any other file
-  (an included section, a sibling version's body) becomes a
-  document-level note that keeps the span as its location (#1651).
+  `body_file` and its start line has a row in that pane. Other
+  references, including slide and page locators, appear in a
+  document-level note with the supplied span as its location (#1651).
   Non-throwing: a missing sibling or malformed `_review.json` degrades
   to fewer notes, never an exception.
 - `--lint {left,right,both,none}`: for the selected side(s),

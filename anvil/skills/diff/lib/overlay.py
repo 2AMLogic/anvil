@@ -30,7 +30,6 @@ the issue's "degrades gracefully" acceptance criterion):
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -51,23 +50,26 @@ _SPAN_LINE_RE = re.compile(r":L(\d+)(?:-L\d+)?\s*$")
 def _names_body(span_path: str, version_dir: Path, body_file: Path) -> bool:
     """True when ``span_path`` is the body file the pane displays.
 
-    The documented span path is relative to the version dir. A path from
-    the thread dir that leads with the version dir's own name
+    The documented span path is relative to the version dir. If it is
+    missing there, a thread-relative path led by the version dir's own name
     (``acme-seed.3/memo.md``, the shape
     ``anvil/lib/examples/review-example.json`` uses) is accepted too.
     Files are compared by identity, so a same-named file in an included
     directory or in a sibling version is not the body.
     """
 
-    if not span_path:
-        return False
-    for root in (version_dir, version_dir.parent):
+    path = Path(span_path)
+    roots = [version_dir]
+    if path.parts and path.parts[0] == version_dir.name:
+        roots.append(version_dir.parent)
+
+    for root in roots:
         try:
-            if os.path.samefile(root / span_path, body_file):
-                return True
-        except (OSError, ValueError):
-            # No such file under this root (or not a usable path at all).
+            return (root / path).samefile(body_file)
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError):
+            return False
     return False
 
 
@@ -77,24 +79,21 @@ def _place(
     """``(line, location)`` for a note whose critic wrote ``span``.
 
     ``line`` is set only for a line reference into the displayed body.
-    A line reference into any other file keeps ``location`` (the span as
-    written) with no ``line``, so it renders as a document-level note the
-    author can still trace. A span that is not a line reference at all
-    yields ``(None, None)``.
+    Keep the original span as the location for document-level notes,
+    including page and slide references.
     """
 
     if not span:
         return None, None
     match = _SPAN_LINE_RE.search(span)
-    if not match:
-        return None, None
-    location = span.strip()
-    if not _names_body(span[: match.start()].strip(), version_dir, body_file):
-        return None, location
+    if not match or not _names_body(
+        span[: match.start()].strip(), version_dir, body_file
+    ):
+        return None, span
     try:
-        return int(match.group(1)), location
+        return int(match.group(1)), span
     except ValueError:  # a digit run longer than int() accepts
-        return None, location
+        return None, span
 
 
 def load_review_overlay(version_dir: Path, body_file: Path) -> List[OverlayNote]:

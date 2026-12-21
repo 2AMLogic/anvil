@@ -85,10 +85,9 @@ it means" becomes one screen:
   `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`)
   names the body file that pane displays and that pane has a row for
   the start line. Every other note renders once as a document-level
-  note in an "unanchored" rail at the top of the page, on its own side:
-  a span in another file of the version (an included section, say) or
-  one that starts past the body's end keeps the span as written, so the
-  passage can still be found (#1651).
+  note on its own side at the top of the page. It keeps the original
+  evidence span, including references to included files, lines past
+  the body's end, slides, and PDF pages (#1651).
 - **`rhetoric_lint`** (`--lint {left,right,both,none}`, default
   `right`): runs the deterministic `anvil.lib.rhetoric_lint` pass over
   the selected side(s) and renders each finding inline on the line it
