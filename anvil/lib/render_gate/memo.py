@@ -358,21 +358,8 @@ def _render_memo_source(
     # default — identical to the pre-#322 ``memo_lib / <asset>`` lookup.
     # Lazy import to keep the resolver module out of the load-time
     # circular dep chain with anvil.lib.render.
-    import sys as _sys
-
-    # NOTE (issue #1128 package split): this module now lives one
-    # directory deeper than the pre-split ``anvil/lib/render_gate.py``
-    # (``anvil/lib/render_gate/memo.py``), so the walk up to the
-    # ``anvil/`` package root needs one more ``.parent`` than the
-    # original ``Path(__file__).parent.parent``.
-    _memo_lib_path = (
-        Path(__file__).parent.parent.parent / "skills" / "memo" / "lib"
-    )
-    _memo_lib_str = str(_memo_lib_path)
-    if _memo_lib_str not in _sys.path:
-        _sys.path.insert(0, _memo_lib_str)
     try:
-        from theme_resolver import (  # type: ignore
+        from anvil.skills.memo.lib.theme_resolver import (
             MEMO_ASSET_STYLES_CSS,
             MEMO_ASSET_TEMPLATE_HTML,
             MEMO_ASSET_TEMPLATE_TEX,
