@@ -593,6 +593,21 @@ def test_link_refuses_a_consumer_added_skill_file_naming_it(
         assert _snapshot(copy_consumer) == before
 
 
+def test_link_refuses_a_consumer_symlink_in_a_skill_body(
+    link_root: Path, copy_consumer: Path, tmp_path: Path
+) -> None:
+    voice = tmp_path / "house-voice.md"
+    voice.write_text("house\n")
+    added = copy_consumer / ".anvil" / "skills" / "memo" / "voice.md"
+    added.symlink_to(voice)
+
+    result = _link(link_root, copy_consumer)
+
+    assert result.returncode != 0, result.stdout
+    assert ".anvil/skills/memo/voice.md" in result.stderr
+    assert added.is_symlink()
+
+
 def test_link_refuses_a_lib_override_edit_naming_the_file(
     link_root: Path, copy_consumer: Path
 ) -> None:

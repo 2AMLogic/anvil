@@ -1074,19 +1074,46 @@ skill_body_file_list() {
     | LC_ALL=C sort -z
 }
 
+# The body's symlinks, selected and ordered as `skill_body_file_list` selects
+# files. Listed apart from them: a link is not hashed or recorded, and is
+# Anvil's only when the source has a link with the same target at its path.
+skill_body_link_list() {
+  local d="$1"
+  [[ -d "$d" ]] || return 0
+  ( cd "$d" && find . -type l -not -path "./lib/*" -not -path "./lib" \
+      -not -path '*/__pycache__/*' -not -name '*.pyc' -not -name '.DS_Store' -print0 ) \
+    | while IFS= read -r -d '' f; do printf '%s\0' "${f#./}"; done \
+    | LC_ALL=C sort -z
+}
+
+# True when the destination link at $3 (under $2) is one Anvil may replace:
+# the source ($1) has the same link there; or the source checkout holds the
+# link's content in place (a copy that dereferenced it) and the link is a
+# relative in-body alias of identical content, so replacing it loses nothing.
+owned_body_link() {
+  local src="$1" dst="$2" f="$3" target
+  target="$(readlink "$dst/$f")"
+  if [[ -L "$src/$f" ]]; then
+    [[ "$(readlink "$src/$f")" == "$target" ]]
+    return
+  fi
+  [[ "$target" != /* && "$target" != *..* ]] || return 1
+  [[ -e "$src/$f" ]] && diff -r -q "$src/$f" "$dst/$f" >/dev/null 2>&1
+}
+
 # Hash exactly the body files named on stdin -- NUL-separated paths relative
 # to $1, as `skill_body_file_list` emits them -- with `dir_hash_body_only`'s
 # two-pass shasum pipeline, so a list that is the whole body digests to the
 # same value and a hash recorded before file lists existed still matches. A
-# named path that is not a regular file is left out: a shipped file the
-# consumer deleted drops from the list and so changes the digest. An empty
+# named path that is not a regular file (a symlink included) is left out: a
+# shipped file the consumer deleted or swapped for a link drops from the list and so changes the digest. An empty
 # selection hashes to "". Reads stdin; writes nothing.
 hash_body_file_list() {
   local d="$1" f
   local -a hash_files=()
   [[ -d "$d" ]] || { echo ""; return 0; }
   while IFS= read -r -d '' f; do
-    if [[ -f "$d/$f" ]]; then hash_files+=("./$f"); fi
+    if [[ -f "$d/$f" && ! -L "$d/$f" ]]; then hash_files+=("./$f"); fi
   done
   [[ ${#hash_files[@]} -gt 0 ]] || { echo ""; return 0; }
   ( cd "$d" && printf '%s\0' "${hash_files[@]}" | LC_ALL=C sort -z \
@@ -1130,8 +1157,14 @@ list_contains() {
 #   BODY_PRIOR_FILES      body files the previous install wrote, as far as
 #                         the manifest proves them (empty when it proves
 #                         nothing)
-#   BODY_FOREIGN_FILES    BODY_DST_FILES that are not in BODY_PRIOR_FILES
-#   BODY_COLLIDING_FILES  the foreign files at paths the source also ships
+#   BODY_FOREIGN_FILES    BODY_DST_FILES that are not in BODY_PRIOR_FILES,
+#                         and every symlink the source does not ship
+#   BODY_COLLIDING_FILES  the foreign entries at paths the source also ships
+#   BODY_COLLIDING_LINKS  those of them that are symlinks
+#   BODY_BLOCKING_PATHS   consumer content the source's layout cannot be
+#                         written around: a link or file where it ships a
+#                         directory, or a directory holding consumer content
+#                         where it ships a file. --force does not apply.
 #   BODY_STATE            unmodified | edited | no-baseline
 #
 # unmodified: every file the previous install wrote is still as installed.
@@ -1156,7 +1189,9 @@ list_contains() {
 classify_skill_body() {
   local skill="$1" src="$2" dst="$3" manifest="$4"
   local recorded f
-  local -a recorded_files=() restricted=()
+  local -a recorded_files=() restricted=() src_entries=()
+  BODY_COLLIDING_LINKS=()
+  BODY_BLOCKING_PATHS=()
   BODY_DST_FILES=()
   BODY_PRIOR_FILES=()
   BODY_FOREIGN_FILES=()
@@ -1164,14 +1199,13 @@ classify_skill_body() {
   BODY_STATE="edited"
   while IFS= read -r -d '' f; do BODY_DST_FILES+=("$f"); done < <(skill_body_file_list "$dst")
   recorded="$(read_recorded_hash "$manifest" "$skill")"
-  if [[ -z "$recorded" ]]; then
-    BODY_STATE="no-baseline"
-    return 0
-  fi
+  if [[ -z "$recorded" ]]; then BODY_STATE="no-baseline"; fi
   while IFS= read -r f; do
     if [[ -n "$f" ]]; then recorded_files+=("$f"); fi
   done < <(read_recorded_file_list "$manifest" "$skill")
-  if [[ ${#recorded_files[@]} -gt 0 ]]; then
+  if [[ -z "$recorded" ]]; then
+    :
+  elif [[ ${#recorded_files[@]} -gt 0 ]]; then
     BODY_PRIOR_FILES=("${recorded_files[@]}")
     if [[ "$(body_files_hash "$dst" "${recorded_files[@]}")" == "$recorded" ]]; then
       BODY_STATE="unmodified"
@@ -1196,7 +1230,60 @@ classify_skill_body() {
       fi
     fi
   done
+  while IFS= read -r -d '' f; do src_entries+=("$f"); done < <(skill_body_link_list "$src")
+  # A file the consumer put where the source ships a link.
+  for f in ${BODY_FOREIGN_FILES[@]+"${BODY_FOREIGN_FILES[@]}"}; do
+    if list_contains "$f" ${src_entries[@]+"${src_entries[@]}"}; then BODY_COLLIDING_FILES+=("$f"); fi
+  done
+  src_entries+=(${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"})
+  while IFS= read -r -d '' f; do
+    if owned_body_link "$src" "$dst" "$f"; then continue; fi
+    BODY_FOREIGN_FILES+=("$f")
+    if list_contains "$f" ${src_entries[@]+"${src_entries[@]}"}; then
+      BODY_COLLIDING_FILES+=("$f")
+      BODY_COLLIDING_LINKS+=("$f")
+    fi
+  done < <(skill_body_link_list "$dst")
+  find_blocking_body_paths "$dst" ${src_entries[@]+"${src_entries[@]}"}
   return 0
+}
+
+# Fill BODY_BLOCKING_PATHS for the source paths named after $1 (the
+# destination). Reads BODY_DST_FILES / BODY_PRIOR_FILES / BODY_SRC_FILES. A
+# file the previous install wrote and the source retired is removed before
+# the copy, so it never blocks; nor does a directory left empty without it.
+find_blocking_body_paths() {
+  local dst="$1" p rest dir part f
+  shift
+  local -a stale=()
+  while IFS= read -r f; do
+    if [[ -n "$f" ]]; then stale+=("$f"); fi
+  done < <(stale_skill_body_files)
+  for p in "$@"; do
+    rest="$p"
+    dir=""
+    while [[ "$rest" == */* ]]; do
+      part="${rest%%/*}"
+      rest="${rest#*/}"
+      dir="${dir:+$dir/}$part"
+      if { [[ -L "$dst/$dir" ]] \
+        && list_contains "$dir" ${BODY_FOREIGN_FILES[@]+"${BODY_FOREIGN_FILES[@]}"}; } || { [[ -e "$dst/$dir" && ! -d "$dst/$dir" ]] \
+        && ! list_contains "$dir" ${stale[@]+"${stale[@]}"}; }; then
+        list_contains "$dir" ${BODY_BLOCKING_PATHS[@]+"${BODY_BLOCKING_PATHS[@]}"} \
+          || BODY_BLOCKING_PATHS+=("$dir")
+        continue 2
+      fi
+    done
+    [[ -d "$dst/$p" && ! -L "$dst/$p" ]] || continue
+    while IFS= read -r -d '' f; do
+      f="${f#"$dst"/}"
+      if ! list_contains "$f" ${stale[@]+"${stale[@]}"}; then
+        BODY_BLOCKING_PATHS+=("$p")
+        break
+      fi
+    done < <(find "$dst/$p" \( -name __pycache__ -o -name '*.pyc' -o -name .DS_Store \) -prune -o \
+      \( -type f -o -type l \) -print0)
+  done
 }
 
 # Mirror of `dirs_identical` that treats the lib/ subdir as out-of-scope
@@ -2963,6 +3050,11 @@ link_check_skill_bodies() {
       if [[ -z "$recorded" ]]; then
         dirs_identical_body_only "$channel" "$entry" \
           || link_problem ".anvil/skills/$name (differs from the channel's copy and has no recorded as-installed hash to vouch for it -- treated as consumer-modified)"
+        # diff follows links, so identical content does not vouch for one.
+        while IFS= read -r -d '' f; do
+          owned_body_link "$channel" "$entry" "$f" \
+            || link_problem ".anvil/skills/$name/$f (a file Anvil did not ship: a linked skills directory cannot hold it)"
+        done < <(skill_body_link_list "$entry")
         continue
       fi
       BODY_SRC_FILES=()
@@ -3940,31 +4032,59 @@ fi
 #
 # The copy lands ON the existing body, it does not replace the directory
 # (issue #1637): the files named after $2 -- the ones the previous install
-# shipped that the source no longer does -- are removed first, then the
-# source tree is copied over what is there. A file Anvil did not write is
-# never named here, so unless the source ships its path it is left exactly
-# as it is. `-f` so a read-only leftover at a shipped path is replaced
-# rather than failing the copy. A directory that held only retired files
-# goes with them.
+# shipped that the source no longer does -- are removed first, along with the
+# directories that held only them (so a retired directory can become a file),
+# then the source tree is copied over what is there. A file Anvil did not
+# write is never named here, so unless the source ships its path it is left
+# exactly as it is. A symlink at a shipped path is removed, never written
+# through (Stage 7 only reaches here for a consumer's link under --force).
+# `-f` so a read-only leftover at a shipped path is replaced. Any failure
+# exits before Stage 9, so the manifest never records a copy that did not
+# land.
 copy_skill_body_excluding_lib() {
   local src="$1" dst="$2"
   shift 2
   local f dir
+  local -a entries=()
   assert_no_symlink_target "$TARGET" "$dst"
   for f in "$@"; do
     rm -f "${dst:?}/$f"
   done
-  mkdir -p "$dst" && cp -Rf "$src/." "$dst/" && rm -rf "${dst:?}/lib"
-  strip_pycache_artifacts "$dst"
   for f in "$@"; do
     dir="$(dirname "$f")"
     while [[ "$dir" != "." ]]; do
-      [[ -d "$dst/$dir" && ! -e "$src/$dir" ]] || break
+      [[ -d "$dst/$dir" && ! -d "$src/$dir" ]] || break
       [[ -z "$(ls -A "$dst/$dir")" ]] || break
       rmdir "${dst:?}/$dir"
       dir="$(dirname "$dir")"
     done
   done
+  while IFS= read -r -d '' f; do entries+=("$f"); done \
+    < <(skill_body_file_list "$src"; skill_body_link_list "$src")
+  for f in ${entries[@]+"${entries[@]}"}; do
+    # An owned link where the source now has a directory (a consumer's would
+    # have blocked the skill).
+    dir="$f"
+    while [[ "$dir" == */* ]]; do
+      dir="${dir%/*}"
+      if [[ -L "$dst/$dir" ]]; then rm -f "${dst:?}/$dir"; fi
+    done
+    if [[ -L "$dst/$f" ]]; then
+      rm -f "${dst:?}/$f"
+    elif [[ -d "$dst/$f" ]]; then
+      # Only empty directories and build cruft may be left here; `rmdir`
+      # semantics keep anything else.
+      find "${dst:?}/$f" -depth \( -name __pycache__ -o -name '*.pyc' -o -name .DS_Store \) \
+        -exec rm -rf {} +
+      find "${dst:?}/$f" -depth -type d -empty -exec rmdir {} \;
+      [[ ! -e "$dst/$f" ]] \
+        || error "cannot write $dst/$f: a directory with content is in the way (install manifest not updated)"
+    fi
+  done
+  mkdir -p "$dst" && cp -Rf "$src/." "$dst/" \
+    || error "failed to copy $src into $dst (install manifest not updated)"
+  rm -rf "${dst:?}/lib"
+  strip_pycache_artifacts "$dst"
 }
 
 # True when every file named after $2 (paths relative to $1) is in $2's
@@ -4046,23 +4166,31 @@ for skill in "${SELECTED_SKILLS[@]}"; do
   BODY_SRC_FILES=()
   while IFS= read -r -d '' f; do BODY_SRC_FILES+=("$f"); done < <(skill_body_file_list "$src_skill")
   if [[ -d "$dst_skill" ]]; then
-    if dirs_identical_body_only "$src_skill" "$dst_skill"; then
+    # What the destination holds. Computed even under --dry-run because the
+    # comparison is read-only, and before the identical-tree shortcut: a
+    # consumer file whose bytes match what the source now ships is still the
+    # consumer's, and must not become Anvil's (and later be retired) unasked.
+    classify_skill_body "$skill" "$src_skill" "$dst_skill" "$MANIFEST"
+    # With no recorded hash an identical tree is the only evidence of an
+    # install, so its regular files are adopted; links never are.
+    adopt_blockers=${#BODY_COLLIDING_FILES[@]}
+    if [[ "$BODY_STATE" == "no-baseline" ]]; then adopt_blockers=${#BODY_COLLIDING_LINKS[@]}; fi
+    if [[ ${#BODY_BLOCKING_PATHS[@]} -eq 0 && $adopt_blockers -eq 0 ]] \
+      && dirs_identical_body_only "$src_skill" "$dst_skill"; then
       note "skill '$skill' already installed and unchanged (refreshing safely)"
       verdict="recopy (identical to source)"
     else
-      # What the destination holds. Computed even under --dry-run because the
-      # comparison is read-only.
-      classify_skill_body "$skill" "$src_skill" "$dst_skill" "$MANIFEST"
       if [[ ${#BODY_FOREIGN_FILES[@]} -gt 0 ]]; then
         kept_suffix="; keeps ${#BODY_FOREIGN_FILES[@]} consumer-added file(s)"
       fi
-      if [[ "$FORCE" == true ]]; then
+      if [[ "$FORCE" == true && ${#BODY_BLOCKING_PATHS[@]} -eq 0 ]]; then
         warn "overwriting consumer-modified file(s) in .anvil/skills/$skill (--force)"
         verdict="overwrite (--force)$kept_suffix"
         while IFS= read -r f; do
           if [[ -n "$f" ]]; then stale_files+=("$f"); fi
         done < <(stale_skill_body_files)
-      elif [[ "$BODY_STATE" == "unmodified" && ${#BODY_COLLIDING_FILES[@]} -eq 0 ]]; then
+      elif [[ "$BODY_STATE" == "unmodified" && ${#BODY_COLLIDING_FILES[@]} -eq 0 \
+        && ${#BODY_BLOCKING_PATHS[@]} -eq 0 ]]; then
         while IFS= read -r f; do
           if [[ -n "$f" ]]; then stale_files+=("$f"); fi
         done < <(stale_skill_body_files)
@@ -4081,7 +4209,12 @@ for skill in "${SELECTED_SKILLS[@]}"; do
         fi
       else
         prior_version="$(read_recorded_version "$MANIFEST" "$skill")"
-        if [[ "$BODY_STATE" == "no-baseline" ]]; then
+        if [[ ${#BODY_BLOCKING_PATHS[@]} -gt 0 ]]; then
+          warn "skipped: consumer-modified .anvil/skills/$skill (last installed: ${prior_version:-unknown}, current: v$ANVIL_VERSION; consumer content is in the way of this release's layout)"
+          for f in "${BODY_BLOCKING_PATHS[@]}"; do
+            note ".anvil/skills/$skill/$f blocks a path this release ships; --force does not remove it -- move it and re-run"
+          done
+        elif [[ "$BODY_STATE" == "no-baseline" ]]; then
           # Legacy install (manifest pre-dates the hash-tracking change, or the
           # manifest is missing entirely). Fall back to today's conservative
           # behavior: assume consumer-modified and require --force.

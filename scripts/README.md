@@ -131,6 +131,14 @@ can tell apart two cases that look identical to a naive source-vs-destination di
 | Recorded hash, no file list (installed before #1637) | whole-directory hash vs. `skill_hashes[<name>]`; failing that, the destination's files at the source's paths, hashed alone | If either matches, auto-upgrade and record the list. Otherwise skip with warning; `--force` then overwrites the paths the source ships and keeps every other path. |
 | `--force` passed | n/a | Overwrite the paths the source ships and remove the retired shipped files; record hash and file list. A file Anvil did not write stays unless the source ships its path. |
 
+A consumer file at a shipped path counts even when its bytes equal the release's: the
+installer takes ownership only under `--force` (a tree with no recorded hash that is
+identical to the source is still adopted). A consumer symlink is never written through;
+`--force` replaces one at a shipped file path and leaves its target alone. A directory
+symlink or file where the release ships a directory, or a directory holding consumer
+content where it ships a file, skips the skill even under `--force`: move it and re-run.
+A failed body copy exits non-zero without updating the manifest.
+
 The `--dry-run` action line carries a per-skill verdict suffix
 (`[install fresh]`, `[recopy (identical to source)]`, `[auto-upgrade (unmodified-since-install)]`,
 `[overwrite (--force)]`), plus `; keeps N consumer-added file(s)` when the directory holds

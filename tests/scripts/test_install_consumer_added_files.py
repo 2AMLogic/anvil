@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from anvil.lib.testing import assert_ok
 
@@ -524,3 +527,139 @@ def test_skipped_skill_carries_its_file_list_forward(tmp_path: Path) -> None:
         "longer tell a consumer file from a shipped one"
     )
     assert SKILL in manifest["skill_hashes"]
+
+
+# ---------------------------------------------------------------------------
+# Matching content, type transitions and symlinks
+# ---------------------------------------------------------------------------
+
+
+def _installer(checkout: Path) -> Path:
+    return checkout / "scripts" / "install-anvil.sh"
+
+
+def test_a_matching_consumer_file_is_not_adopted_and_later_removed(tmp_path: Path) -> None:
+    target = tmp_path / "consumer"
+    target.mkdir()
+    ships = _checkout(tmp_path / "ships")
+    retires = _checkout(tmp_path / "retires")
+    (_body(ships) / "templates" / "compact").write_text("same bytes\n")
+
+    assert_ok(_install(target, f"--skills={SKILL}"))
+    mine = _skill(target) / "templates" / "compact"
+    mine.write_text("same bytes\n")
+
+    second = _install(target, f"--skills={SKILL}", installer=_installer(ships))
+
+    assert_ok(second)
+    assert "skipped: consumer-modified .anvil/skills/memo" in _output(second)
+    assert "templates/compact" not in _manifest(target)["skill_files"][SKILL]
+
+    assert_ok(_install(target, f"--skills={SKILL}", installer=_installer(retires)))
+    assert mine.read_text() == "same bytes\n"
+
+    forced = _install(target, "--force", f"--skills={SKILL}", installer=_installer(ships))
+    assert_ok(forced)
+    assert "templates/compact" in _manifest(target)["skill_files"][SKILL]
+
+
+def _dir_to_file(tmp_path: Path) -> tuple[Path, Path, Path]:
+    target = tmp_path / "consumer"
+    target.mkdir()
+    older = _checkout(tmp_path / "older")
+    newer = _checkout(tmp_path / "newer")
+    nested = _body(older) / "templates" / "compact" / "deep" / "default.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("old\n")
+    (_body(newer) / "templates" / "compact").write_text("new\n")
+    assert_ok(_install(target, f"--skills={SKILL}", installer=_installer(older)))
+    return target, newer, _skill(target) / "templates" / "compact"
+
+
+def test_a_shipped_directory_can_become_a_file(tmp_path: Path) -> None:
+    target, newer, path = _dir_to_file(tmp_path)
+
+    upgrade = _install(target, f"--skills={SKILL}", installer=_installer(newer))
+
+    assert_ok(upgrade)
+    assert path.is_file() and path.read_text() == "new\n"
+    assert "templates/compact" in _manifest(target)["skill_files"][SKILL]
+
+
+def test_a_directory_holding_consumer_content_is_preserved_even_with_force(
+    tmp_path: Path,
+) -> None:
+    target, newer, path = _dir_to_file(tmp_path)
+    (path / "mine.md").write_text("mine\n")
+    before = _tree(_skill(target))
+    recorded = _manifest(target)["skill_files"][SKILL]
+
+    for extra in ((), ("--force",)):
+        result = _install(target, *extra, f"--skills={SKILL}", installer=_installer(newer))
+        assert_ok(result)
+        assert "templates/compact blocks a path" in _output(result)
+        assert _tree(_skill(target)) == before
+        assert SKILL in _manifest(target)["skipped_overrides"]
+        assert _manifest(target)["skill_files"][SKILL] == recorded
+
+
+def test_a_failed_copy_does_not_publish_a_manifest(tmp_path: Path) -> None:
+    target = tmp_path / "consumer"
+    target.mkdir()
+    newer = _checkout(tmp_path / "newer")
+    (_body(newer) / "SKILL.md").write_text("<!-- release 2 -->\n")
+    assert_ok(_install(target, f"--skills={SKILL}"))
+    manifest_before = _manifest_path(target).read_bytes()
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "cp").write_text('#!/bin/sh\ncase "$*" in *-Rf*) exit 1 ;; esac\nexec /bin/cp "$@"\n')
+    (shim / "cp").chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(_installer(newer)), "-y", "--no-sync", f"--skills={SKILL}", str(target)],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        env={**os.environ, "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"},
+    )
+
+    assert result.returncode != 0
+    assert "manifest not updated" in _output(result)
+    assert _manifest_path(target).read_bytes() == manifest_before
+
+
+@pytest.mark.parametrize("linked_path", ["SKILL.md", "templates"])
+def test_a_consumer_symlink_at_a_shipped_path_is_not_written_through(
+    tmp_path: Path, linked_path: str
+) -> None:
+    target = tmp_path / "consumer"
+    target.mkdir()
+    newer = _checkout(tmp_path / "newer")
+    (_body(newer) / "SKILL.md").write_text("<!-- release 2 -->\n")
+    assert_ok(_install(target, f"--skills={SKILL}"))
+    link = _skill(target) / linked_path
+    shared = tmp_path / "shared"
+    shutil.move(str(link), str(shared))
+    link.symlink_to(shared)
+    before = shared.read_bytes() if shared.is_file() else _tree(shared)
+
+    for extra in ((), ("--force",)):
+        assert_ok(_install(target, *extra, f"--skills={SKILL}", installer=_installer(newer)))
+        assert (shared.read_bytes() if shared.is_file() else _tree(shared)) == before
+        # --force replaces a file link; a directory link it leaves alone.
+        assert link.is_symlink() == (not extra or linked_path == "templates")
+
+
+def test_a_consumer_symlink_elsewhere_is_kept(tmp_path: Path) -> None:
+    target = tmp_path / "consumer"
+    target.mkdir()
+    assert_ok(_install(target, f"--skills={SKILL}"))
+    voice = tmp_path / "house-voice.md"
+    voice.write_text("house\n")
+    (_skill(target) / "voice.md").symlink_to(voice)
+
+    result = _install(target, f"--skills={SKILL}")
+
+    assert_ok(result)
+    assert "keeps 1 consumer-added file(s)" in _output(result)
+    assert (_skill(target) / "voice.md").is_symlink()
