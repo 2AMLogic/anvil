@@ -20,8 +20,15 @@ does not have to break table formatting to annotate the authoritative row::
 
     Block time floor & 3\\,s & \\S2.1 \\\\ % anvil-const: name=block_time_floor value=3 unit=s
 
-``check_constant_consistency(tex_source)`` parses every ``% anvil-const:``
-marker (and every ``\\newcommand`` — see below), groups declarations by
+Only what TeX would see counts as a declaration (#1672). A marker counts when
+its ``%`` is the first unescaped ``%`` on its line — both placements above
+qualify, as does a row carrying a literal ``\\%`` before its marker — and
+marker text that sits inside an existing comment (a commented-out marker, or
+prose quoting the marker) is ignored. A ``\\newcommand`` that follows an
+unescaped ``%`` on its line is ignored the same way.
+
+``check_constant_consistency(tex_source)`` parses every live ``% anvil-const:``
+marker (and every live ``\\newcommand`` — see below), groups declarations by
 ``name``, and flags:
 
 - **value-mismatch** — two declarations of the same ``name`` with the same
@@ -91,6 +98,12 @@ Deferred (v1 limits — mirroring the datasheet modules' scope discipline)
   calling it ``block_time_floor`` in one marker and ``min_block_interval`` in
   another (no shared ``name=``) is invisible here; that is ``spec-audit``
   judgment.
+- **No verbatim-awareness** — a ``%`` inside a ``verbatim`` / ``lstlisting``
+  environment is literal text to TeX but is read as a comment here.
+- **No per-use ``\\renewcommand`` tracking** — two live ``\\renewcommand`` calls
+  for a layout macro with different values (``\\arraystretch`` before one table
+  and before another) are both declarations, so they report a
+  ``value-mismatch``.
 
 Pure stdlib — no third-party deps.
 """
@@ -109,10 +122,14 @@ __all__ = [
     "normalize_value",
 ]
 
-# A standalone-line OR inline-suffix marker: everything before the ``%`` is
-# ignored (mirrors how pinmap's row parser ignores everything before ``%``), so
-# the same regex matches a comment on its own line and a trailing table-row
-# comment. NOT anchored to line-start-after-whitespace-only.
+# A standalone-line OR inline-suffix marker: the regex is NOT anchored to
+# line-start-after-whitespace-only, so the same pattern matches a comment on
+# its own line and a trailing table-row comment (mirrors how pinmap's row
+# parser ignores everything before ``%``). A match counts only where its ``%``
+# opens the line's comment — the first unescaped ``%`` (see
+# ``_live_text_and_comment_starts``). Marker text inside an existing comment
+# (a commented-out marker, or prose quoting the marker) is commentary, not a
+# declaration.
 _MARKER_RE = re.compile(r"%\s*anvil-const:\s*(?P<attrs>[^\n]*)")
 _ATTR_RE = re.compile(r"(?P<key>[A-Za-z_][\w-]*)=(?P<value>\S+)")
 
@@ -238,19 +255,66 @@ def _section_at(tex_source: str, pos: int) -> str | None:
     return best
 
 
+def _first_unescaped_percent(line: str) -> int:
+    """Index of the ``%`` that opens ``line``'s TeX comment, or ``-1``.
+
+    A ``%`` preceded by a backslash (``\\%``) is a literal percent sign, not a
+    comment, so a table row may carry one before its marker. Backslash parity
+    is honored: ``\\\\%`` is a line break (``\\\\``) followed by a comment,
+    while ``\\\\\\%`` ends in a literal percent.
+    """
+    i = 0
+    while i < len(line):
+        if line[i] == "\\":
+            i += 2
+        elif line[i] == "%":
+            return i
+        else:
+            i += 1
+    return -1
+
+
+def _live_text_and_comment_starts(tex_source: str) -> tuple[str, set[int]]:
+    """Split ``tex_source`` into the text TeX sees and where its comments open.
+
+    Returns ``(live_text, comment_starts)``. ``live_text`` is ``tex_source``
+    with every comment blanked to spaces (newlines kept), so an offset into it
+    is the same offset into ``tex_source``; a ``\\newcommand`` counts only
+    when it is matched there. ``comment_starts`` holds the absolute offset of
+    each line's first unescaped ``%``; a marker counts only when its ``%`` is
+    one of them.
+    """
+    comment_starts: set[int] = set()
+    lines: list[str] = []
+    offset = 0
+    for line in tex_source.split("\n"):
+        at = _first_unescaped_percent(line)
+        if at >= 0:
+            comment_starts.add(offset + at)
+            line = line[:at] + " " * (len(line) - at)
+        lines.append(line)
+        offset += len(line) + 1
+    return "\n".join(lines), comment_starts
+
+
 def _parse_one(
     tex_source: str, source: str | None
 ) -> tuple[list[ConstantDeclaration], list[ConstantViolation], bool]:
     """Parse markers + ``\\newcommand`` from a single source string.
 
     Returns ``(declarations, malformed_violations, found)``. Cross-declaration
-    mismatch detection happens later, over the merged declaration list.
+    mismatch detection happens later, over the merged declaration list. Only
+    what TeX would see counts: a marker whose ``%`` does not open its line's
+    comment, and a ``\\newcommand`` inside a comment, are skipped.
     """
     declarations: list[ConstantDeclaration] = []
     malformed: list[ConstantViolation] = []
     found = False
+    live_text, comment_starts = _live_text_and_comment_starts(tex_source)
 
     for match in _MARKER_RE.finditer(tex_source):
+        if match.start() not in comment_starts:
+            continue
         found = True
         line_no = tex_source.count("\n", 0, match.start()) + 1
         attrs = {
@@ -285,7 +349,7 @@ def _parse_one(
             )
         )
 
-    for match in _NEWCOMMAND_RE.finditer(tex_source):
+    for match in _NEWCOMMAND_RE.finditer(live_text):
         found = True
         line_no = tex_source.count("\n", 0, match.start()) + 1
         declarations.append(
@@ -370,11 +434,12 @@ def _unit_suffix(unit: str | None) -> str:
 def check_constant_consistency(tex_source: str) -> ConstantConsistencyResult:
     """Single-file entry point — mirrors ``check_pinmap`` / ``check_buswidths``.
 
-    Parses every ``% anvil-const:`` marker and every ``\\newcommand`` in
-    ``tex_source``, then flags same-name value/unit disagreements. Malformed
-    markers (missing ``name=``/``value=``) are recorded as
-    ``malformed-declaration`` violations. Returns ``found=False`` (inactive,
-    passing) when no markers and no ``\\newcommand`` definitions exist.
+    Parses every live ``% anvil-const:`` marker and every live
+    ``\\newcommand`` in ``tex_source``, then flags same-name value/unit
+    disagreements. Malformed markers (missing ``name=``/``value=``) are
+    recorded as ``malformed-declaration`` violations. Returns ``found=False``
+    (inactive, passing) when no markers and no ``\\newcommand`` definitions
+    exist outside comments.
     """
     return check_constant_consistency_multi({"": tex_source})
 
