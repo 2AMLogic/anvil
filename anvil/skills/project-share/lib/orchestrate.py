@@ -126,7 +126,7 @@ def _format_plan_report(plan: SharePlan, dry_run: bool) -> str:
             )
             if refs_count:
                 lines.append(f"- Per-thread refs: {refs_count} files")
-            for pdf in c.pdfs:
+            for pdf in doc.pdfs:
                 lines.append(
                     f"- PDF: `{pdf.filename}` (sha256 `{pdf.sha256[:12]}…`)"
                 )

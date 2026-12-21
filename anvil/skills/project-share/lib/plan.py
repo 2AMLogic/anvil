@@ -39,8 +39,10 @@ from .collect import (
     REFS_DIRNAME,
     RESEARCH_DIRNAME,
     DocCollection,
+    PdfInfo,
     collect_doc,
     collect_research,
+    sha256_file,
 )
 from .config import BRIEF_FILENAME, ExportConfig
 
@@ -92,6 +94,34 @@ class DocPlan:
     @property
     def failure(self) -> Optional[str]:
         return self.collection.failure
+
+    @property
+    def pdfs(self) -> List[PdfInfo]:
+        """Top-level rendered PDFs this plan actually packages.
+
+        Derived from the strip-filtered copy manifest (``files``), not
+        from the collector's raw on-disk inventory
+        (:attr:`DocCollection.pdfs`), so a PDF removed by an
+        ``export.strip`` pattern is never named in the dry-run report or
+        in ``EXPORT.md`` (issue #1661). Only PDFs that are direct
+        children of the resolved version dir count — a PDF under an
+        asset subdir or ``refs/`` is not a rendered document PDF.
+        """
+        resolved = self.collection.resolved_dir
+        if resolved is None:
+            return []
+        fingerprinted = {p.filename: p for p in self.collection.pdfs}
+        out: List[PdfInfo] = []
+        for fp in self.files:
+            if fp.source.parent != resolved:
+                continue
+            if fp.source.suffix.lower() != ".pdf":
+                continue
+            info = fingerprinted.get(fp.source.name)
+            if info is None:
+                info = PdfInfo(fp.source.name, sha256_file(fp.source))
+            out.append(info)
+        return out
 
 
 @dataclass
@@ -329,8 +359,20 @@ def build_plan(
                 "include_assets=false: subdirectories of the version dir "
                 "were skipped (top-level files only)."
             )
-        if not collection.pdfs:
-            doc.notes.append("no rendered PDF in the resolved version dir.")
+        if not doc.pdfs:
+            if collection.pdfs:
+                # Operator-facing only (dry-run report): tell the author
+                # what strip removed. Never reaches the recipient index.
+                doc.notes.append(
+                    "no PDF included: every rendered PDF matched an "
+                    "`export.strip` pattern and was left out ("
+                    + ", ".join(f"`{p.filename}`" for p in collection.pdfs)
+                    + ")."
+                )
+            else:
+                doc.notes.append(
+                    "no rendered PDF in the resolved version dir."
+                )
 
         if config.include_refs and collection.refs_dir is not None:
             doc.files.extend(

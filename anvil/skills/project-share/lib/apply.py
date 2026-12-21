@@ -105,8 +105,8 @@ def render_export_md(
             )
             continue
         c = doc.collection
-        if c.pdfs:
-            for i, pdf in enumerate(c.pdfs):
+        if doc.pdfs:
+            for i, pdf in enumerate(doc.pdfs):
                 ordinal = f"{doc.ordinal:02d}" if i == 0 else ""
                 slug = f"`{doc.slug}`" if i == 0 else ""
                 version = f"`{c.resolved_name}`" if i == 0 else ""
@@ -118,7 +118,7 @@ def render_export_md(
         else:
             lines.append(
                 f"| {doc.ordinal:02d} | `{doc.slug}` | `{c.resolved_name}` "
-                f"| {c.resolution_mode} | (no rendered PDF) | — |"
+                f"| {c.resolution_mode} | (no PDF included) | — |"
             )
     lines.append("")
 
