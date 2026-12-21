@@ -260,6 +260,26 @@ def _check_out_collisions(
         )
 
 
+def _cover_uses_output(cover_path: Path, out_dir: Path) -> bool:
+    """Does looking up the cover pass through the directory we rebuild?"""
+    out_exists = out_dir.is_dir()
+    current = out_dir.parent
+    pending = list(reversed(cover_path.relative_to(current).parts))
+    while pending:
+        current = current / pending.pop()
+        if not current.exists():
+            # A cover configured under a future export also needs to move.
+            return current == out_dir
+        if out_exists and current.samefile(out_dir):
+            return True
+        # Visit the link target before the rest of the path. Resolving the
+        # whole path at once would hide links that enter and leave the export.
+        if current.is_symlink():
+            pending.extend(reversed(current.readlink().parts))
+            current = current.parent
+    return False
+
+
 def _resolve_cover(
     project_dir: Path,
     config: ExportConfig,
@@ -272,9 +292,7 @@ def _resolve_cover(
     AC's explicit collision requirement) or any other reserved top-level
     export-root name (``research/``, a planned ``NN-<slug>/`` doc dir —
     defense-in-depth, same posture as :func:`_check_out_collisions`), or
-    when ``export.cover`` does not resolve to an existing file under
-    ``project_dir``. All checks here are pure config checks (no
-    filesystem I/O) and run before the filesystem check.
+    when the cover source is missing or depends on the output directory.
     """
     if config.cover is None:
         return None
@@ -287,14 +305,21 @@ def _resolve_cover(
             f"directory) — refusing. Suggested fix: choose a different "
             f"`export.cover_as` name."
         )
-    source = (project_dir / config.cover).resolve()
-    if not source.is_file():
+    cover_path = project_dir / config.cover
+    if _cover_uses_output(cover_path, project_dir / config.out):
+        raise ValueError(
+            f"export.cover={config.cover!r} depends on the output directory "
+            f"{config.out!r}, which is deleted on rebuild. "
+            f"Move the cover to a durable project location outside {config.out!r} "
+            f"and update `export.cover` in BRIEF.md."
+        )
+    if not cover_path.is_file():
         raise ValueError(
             f"export.cover={config.cover!r} does not resolve to a file at "
-            f"{source}. Suggested fix: check the path is relative to the "
+            f"{cover_path}. Suggested fix: check the path is relative to the "
             f"project root and that the file exists."
         )
-    return FilePlan(source=source, target_rel=Path(config.cover_as))
+    return FilePlan(source=cover_path.resolve(), target_rel=Path(config.cover_as))
 
 
 def build_plan(
@@ -311,8 +336,8 @@ def build_plan(
         colliding with a source-of-truth directory, an ``export.cover_as``
         colliding with a reserved top-level export-root name (the
         ``EXPORT.md`` marker, ``research/``, or a planned document
-        directory), or an ``export.cover`` path that does not resolve to
-        an existing file.
+        directory), or an ``export.cover`` source that is missing or
+        depends on the output directory.
     """
     project_dir = Path(project_dir).resolve()
     _check_out_collisions(project_dir, brief, config)
