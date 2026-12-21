@@ -89,8 +89,8 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
 
 ### 2. Read + diff
 
-Read both resolved files as UTF-8 text (the only file reads this
-command performs) and call
+Read the resolved pair of files, or every reached file in a TeX
+include tree, as UTF-8 text with invalid bytes replaced. Call
 `anvil.lib.prose_diff.diff_prose(left_text, right_text)` — a
 word-level diff over the whole document's token stream (not
 line-paired), so a pure rewrap does not read as a full-paragraph
@@ -164,7 +164,9 @@ HTML string (no CDN assets, no `<script>`). Then:
   its side, "Sources not compared (before)" or "(after)", and the verdict
   line ends `— comparison incomplete` rather than calling the papers
   identical. A master that cannot be read at all is a clean
-  `VersionPairError` (exit 1), like a missing body file.
+  `VersionPairError` (exit 1), like a missing body file. Invalid UTF-8
+  bytes in a master or section are replaced with U+FFFD during both
+  include resolution and comparison, so the remaining text is still diffed.
 
 ## Read-only guarantee
 

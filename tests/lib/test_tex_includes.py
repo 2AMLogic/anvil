@@ -287,3 +287,18 @@ def test_missing_master_raises(tmp_path):
     r"""A missing MASTER file raises (distinct from a missing child)."""
     with pytest.raises(FileNotFoundError):
         resolve_tex_inputs(tmp_path / "does-not-exist.tex")
+
+
+def test_decode_errors_policy_applies_to_walk_and_body(tmp_path):
+    master = tmp_path / "main.tex"
+    master.write_bytes(b"caf\xe9\n\\input{child}\n")
+    child = tmp_path / "child.tex"
+    child.write_bytes(b"ol\xe9\n")
+
+    with pytest.raises(UnicodeDecodeError):
+        resolve_tex_inputs(master)
+
+    result = resolve_tex_inputs(master, errors="replace")
+    assert result.files == [master, child]
+    assert result.body == "caf\ufffd\n\\input{child}\n\nol\ufffd\n"
+    assert not result.has_missing

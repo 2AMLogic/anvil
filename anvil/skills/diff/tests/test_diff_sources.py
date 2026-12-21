@@ -107,17 +107,38 @@ def test_resolve_tex_tree_missing_entry_is_a_clean_error(tmp_path: Path) -> None
         sources.resolve_tex_tree(tmp_path / "acme.1", tmp_path / "acme.1" / "main.tex")
 
 
-def test_resolve_tex_tree_undecodable_source_is_a_clean_error(tmp_path: Path) -> None:
+def test_resolve_tex_tree_reaches_children_through_undecodable_source(
+    tmp_path: Path,
+) -> None:
     version_dir = tmp_path / "acme.1"
     entry = _write_tex(version_dir / "main.tex", "\\input{sections/latin1}\n")
     section = version_dir / "sections" / "latin1.tex"
     section.parent.mkdir(parents=True)
-    section.write_bytes(b"caf\xe9 in latin-1\n")
+    section.write_bytes(b"caf\xe9 in latin-1\n\\input{sections/results}\n")
+    _write_tex(version_dir / "sections" / "results.tex", "Results.\n")
 
-    with pytest.raises(sources.VersionPairError) as excinfo:
-        sources.resolve_tex_tree(version_dir, entry)
+    tree = sources.resolve_tex_tree(version_dir, entry)
 
-    assert "TeX sources" in str(excinfo.value)
+    assert [s.path for s in tree.sources] == [
+        "main.tex",
+        "sections/latin1.tex",
+        "sections/results.tex",
+    ]
+    assert tree.unresolved == ()
+
+
+def test_resolve_tex_tree_unreadable_entry_is_a_clean_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = _write_tex(tmp_path / "main.tex", "Paper.\n")
+
+    def unreadable(*args, **kwargs):
+        raise PermissionError("master unreadable")
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    with pytest.raises(sources.VersionPairError, match="master"):
+        sources.resolve_tex_tree(tmp_path, entry)
 
 
 def _tree(tmp_path: Path, name: str, entry: str, sections: list) -> sources.TexTree:

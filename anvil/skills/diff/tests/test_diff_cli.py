@@ -485,6 +485,44 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
             page,
         )
 
+    def test_legacy_encoded_single_file_papers_are_compared(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            for n, word in enumerate(("provisional", "confirmed"), start=1):
+                master = thread_dir / f"acme.{n}" / "main.tex"
+                master.parent.mkdir()
+                body = "\\documentclass{article}\n" f"Café result is {word}.\n"
+                master.write_bytes(body.encode("latin-1"))
+            page = self._page(thread_dir)
+
+        self.assertRegex(page, r"<del>[^<]*provisional")
+        self.assertRegex(page, r"<ins>[^<]*confirmed")
+        self.assertIn("Caf\ufffd", page)
+        self.assertNotIn('class="file"', page)
+
+    def test_legacy_encoded_section_does_not_hide_another_sections_edit(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir)
+            for n in (1, 2):
+                version = thread_dir / f"acme.{n}"
+                _write_tex(
+                    version / "main.tex",
+                    (self.MASTER % "results").replace(
+                        "\\end{document}",
+                        "\\input{sections/legacy}\n\\end{document}",
+                    ),
+                )
+                (version / "sections" / "legacy.tex").write_bytes(b"caf\xe9\n")
+            page = self._page(thread_dir)
+
+        results = self._file_block(page, "sections/results.tex")
+        self.assertRegex(results, r"<del>[^<]*provisional")
+        self.assertRegex(results, r"<ins>[^<]*confirmed")
+        legacy = self._file_block(page, "sections/legacy.tex")
+        self.assertIn("caf\ufffd", legacy)
+        self.assertIn('<span class="status">unchanged</span>', legacy)
+
     def test_tex_file_outside_the_include_tree_is_ignored(self) -> None:
         with TemporaryDirectory() as td:
             thread_dir = Path(td)

@@ -185,6 +185,7 @@ def resolve_tex_inputs(
     master: Path,
     *,
     encoding: str = "utf-8",
+    errors: str = "strict",
 ) -> ResolvedTex:
     r"""Recursively resolve a master ``.tex`` file's ``\input``/``\include`` tree.
 
@@ -197,6 +198,8 @@ def resolve_tex_inputs(
     Args:
         master: Path to the master file (e.g. ``<thread>.{N}/main.tex``).
         encoding: Text encoding for reads (default ``utf-8``).
+        errors: Decoding error handler used for every read (default
+            ``strict``).
 
     Returns:
         A :class:`ResolvedTex` whose ``files`` lists every resolved file
@@ -225,7 +228,7 @@ def resolve_tex_inputs(
             return
         visited.add(real)
         try:
-            text = real.read_text(encoding=encoding)
+            text = real.read_text(encoding=encoding, errors=errors)
         except OSError:
             # Unreadable file that nonetheless exists — treat like a missing
             # target for robustness (never crash the resolver).
@@ -242,7 +245,7 @@ def resolve_tex_inputs(
 
     walk(master)
     result.body = "\n".join(
-        f.read_text(encoding=encoding) for f in result.files
+        f.read_text(encoding=encoding, errors=errors) for f in result.files
     )
     return result
 

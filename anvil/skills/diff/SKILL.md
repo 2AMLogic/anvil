@@ -158,7 +158,8 @@ usable page with that section simply omitted — never an exception. See
    (`resolve_version_pair` / `resolve_deslop_pair` / a direct path pair
    for `files`).
 2. Read the resolved files' text — the pair, or for a TeX thread every
-   file the two masters reach (the only file reads this skill performs).
+   file the two masters reach. Decode UTF-8 with replacement for invalid
+   bytes, including when discovering the TeX include tree.
 3. Diff each file pair's text with `anvil.lib.prose_diff.diff_prose` —
    word-level, per-side line tagging.
 4. Assemble the overlay(s) via `lib/overlay.py`
@@ -209,14 +210,14 @@ pattern). Files (per the #58 distinct-filename convention):
 - The TeX include-tree comparison (issue #1663): `test_prose_diff.py`
   covers the multi-file page (per-file headings and statuses, local line
   numbers, the verdict over several files, unread sources withholding the
-  identical verdict); `anvil/skills/diff/tests/test_diff_sources.py` the
-  tree resolution and two-version pairing; `test_diff_cli.py`
+  identical verdict); `test_diff_cli.py`
   (`TestCliVersionsModeTexIncludes`) the page end to end, including a
-  nested include and a file outside the tree; `test_diff_readonly.py`
-  the zero-mutation contract over the whole tree.
+  nested include, legacy-encoded sources, and a file outside the tree;
+  `test_diff_readonly.py` the zero-mutation contract over the whole tree.
 - `anvil/skills/diff/tests/test_diff_sources.py` — body-file resolution,
   version enumeration, version-pair resolution (including the pinned
-  `.latest` symlink case), deslop-pair resolution.
+  `.latest` symlink case), deslop-pair resolution, TeX tree resolution and
+  two-version pairing.
 - `anvil/skills/diff/tests/test_diff_overlay.py` — review-sidecar
   translation (scores + findings, evidence_span line-anchoring, missing/
   malformed-sidecar graceful degradation), rhetoric-lint translation.

@@ -307,24 +307,27 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
     ``entry`` is the body file :func:`resolve_body_file` picked for
     ``version_dir`` (its master). The walk is
     ``anvil.lib.tex_includes.resolve_tex_inputs`` -- the resolver the
-    paper review reads through -- so the diff sees exactly the sources a
-    reviewer does: comment-aware, ``.tex``-defaulting, cycle-safe, and
+    paper review reads through -- with the same tree traversal rules:
+    comment-aware, ``.tex``-defaulting, cycle-safe, and
     blind to any ``.tex`` file the master does not reach. Each source is
     named by its path inside ``version_dir``, which is how two versions
     are lined up.
 
-    Raises :class:`VersionPairError` when ``entry`` or a child cannot be
-    read; a missing child is not that case (it is reported in
-    ``unresolved``).
+    Invalid UTF-8 bytes are replaced, matching the diff CLI text reader.
+    Raises :class:`VersionPairError` if the master cannot be read or the
+    resolver raises an I/O error. Missing or unreadable children reported
+    by the resolver appear in ``unresolved``.
     """
 
     version_dir = Path(version_dir).resolve()
     try:
-        resolved = resolve_tex_inputs(entry)
-    except (OSError, UnicodeDecodeError) as exc:
+        resolved = resolve_tex_inputs(entry, errors="replace")
+    except OSError as exc:
         raise VersionPairError(
             f"could not resolve the TeX sources under {version_dir}: {exc}"
         ) from exc
+    if not resolved.files:
+        raise VersionPairError(f"could not read the TeX master: {entry}")
 
     sources = tuple(
         TexSource(path=_version_relative(f, version_dir), file=f)
