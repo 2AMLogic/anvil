@@ -139,6 +139,12 @@ def resolve_version_pair(
     ``.latest`` consumer in the framework). ``from_n`` defaults to the
     version immediately preceding the resolved ``to`` version.
 
+    The right-hand directory is resolved first and the left-hand one is
+    validated second, so a missing ``to_n`` is reported before a missing
+    ``from_n``. ``<slug>.<N>`` enumeration under ``thread_dir`` runs only
+    when ``from_n`` is omitted: an explicit ``--from`` names its own
+    directory and needs no predecessor (issue #1671).
+
     Raises :class:`VersionPairError` -- never crashes with a bare
     filesystem exception -- when:
 
@@ -151,13 +157,11 @@ def resolve_version_pair(
     """
 
     thread_dir = Path(thread_dir)
-    versions = enumerate_versions(thread_dir, slug)
 
     if to_n is not None:
         to_path = thread_dir / f"{slug}.{to_n}"
         if not to_path.is_dir():
             raise VersionPairError(f"version directory not found: {to_path}")
-        to_resolved_n: Optional[int] = to_n
     else:
         latest = resolve_latest(thread_dir, slug)
         if latest is None:
@@ -166,31 +170,30 @@ def resolve_version_pair(
                 f"{thread_dir} (expected {slug}.1, {slug}.2, ...)"
             )
         to_path = latest
-        resolved_target = latest.resolve() if latest.is_symlink() else latest
-        match = _VERSION_DIR_RE.match(resolved_target.name)
-        if match:
-            to_resolved_n = int(match.group("n"))
-        elif versions:
-            to_resolved_n = versions[-1]
-        else:
-            to_resolved_n = None
 
     if from_n is not None:
         from_path = thread_dir / f"{slug}.{from_n}"
         if not from_path.is_dir():
             raise VersionPairError(f"version directory not found: {from_path}")
-    else:
-        earlier = [
-            v for v in versions if to_resolved_n is not None and v < to_resolved_n
-        ]
-        if not earlier:
-            raise VersionPairError(
-                f"only one version directory exists for slug {slug!r} "
-                f"({to_path}); nothing to diff it against yet. Pass "
-                "--from explicitly once a second version exists."
-            )
-        from_path = thread_dir / f"{slug}.{earlier[-1]}"
+        return from_path, to_path
 
+    versions = enumerate_versions(thread_dir, slug)
+    to_resolved_n: Optional[int] = to_n
+    if to_resolved_n is None:
+        resolved_target = to_path.resolve() if to_path.is_symlink() else to_path
+        match = _VERSION_DIR_RE.match(resolved_target.name)
+        if match:
+            to_resolved_n = int(match.group("n"))
+        elif versions:
+            to_resolved_n = versions[-1]
+    earlier = [v for v in versions if to_resolved_n is not None and v < to_resolved_n]
+    if not earlier:
+        raise VersionPairError(
+            f"only one version directory exists for slug {slug!r} "
+            f"({to_path}); nothing to diff it against yet. Pass "
+            "--from explicitly once a second version exists."
+        )
+    from_path = thread_dir / f"{slug}.{earlier[-1]}"
     return from_path, to_path
 
 

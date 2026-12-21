@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import List, Tuple
 
 import pytest
 from _diff_skill_lib import sources
+
+_UNRELATED_SIBLINGS = 100
 
 
 def _make_version(thread_dir: Path, slug: str, n: int, body: str) -> Path:
@@ -21,6 +24,48 @@ def _make_version(thread_dir: Path, slug: str, n: int, body: str) -> Path:
     version_dir.mkdir(parents=True, exist_ok=True)
     (version_dir / f"{slug}.md").write_text(body, encoding="utf-8")
     return version_dir
+
+
+def _make_portfolio(thread_dir: Path, slug: str = "acme") -> None:
+    for n in (1, 2, 3):
+        _make_version(thread_dir, slug, n, f"{slug} v{n}\n")
+    for i in range(_UNRELATED_SIBLINGS):
+        (thread_dir / f"other-{i}.1.review").mkdir()
+
+
+def _record_predecessor_enumeration(monkeypatch: pytest.MonkeyPatch) -> List[Path]:
+    calls: List[Path] = []
+    real_enumerate = sources.enumerate_versions
+
+    def recording_enumerate(thread_dir: Path, slug: str) -> List[int]:
+        calls.append(Path(thread_dir))
+        return real_enumerate(thread_dir, slug)
+
+    monkeypatch.setattr(sources, "enumerate_versions", recording_enumerate)
+    return calls
+
+
+def _record_thread_dir_probes(
+    monkeypatch: pytest.MonkeyPatch, thread_dir: Path
+) -> Tuple[List[Path], List[Path]]:
+    listings: List[Path] = []
+    child_checks: List[Path] = []
+    real_iterdir = Path.iterdir
+    real_is_dir = Path.is_dir
+
+    def recording_iterdir(self: Path):
+        if self == thread_dir:
+            listings.append(self)
+        return real_iterdir(self)
+
+    def recording_is_dir(self: Path) -> bool:
+        if self.parent == thread_dir:
+            child_checks.append(self)
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "iterdir", recording_iterdir)
+    monkeypatch.setattr(Path, "is_dir", recording_is_dir)
+    return listings, child_checks
 
 
 # ---------------------------------------------------------------------------
@@ -144,6 +189,57 @@ def test_resolve_version_pair_explicit_missing_to_raises(tmp_path: Path) -> None
     _make_version(tmp_path, "acme", 1, "v1\n")
     with pytest.raises(sources.VersionPairError):
         sources.resolve_version_pair(tmp_path, "acme", to_n=99)
+
+
+def test_resolve_version_pair_reports_missing_to_before_missing_from(
+    tmp_path: Path,
+) -> None:
+    _make_version(tmp_path, "acme", 1, "v1\n")
+    with pytest.raises(sources.VersionPairError, match=r"acme\.99$"):
+        sources.resolve_version_pair(tmp_path, "acme", from_n=98, to_n=99)
+
+
+def test_resolve_version_pair_explicit_from_to_skips_predecessor_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_portfolio(tmp_path)
+    enumerations = _record_predecessor_enumeration(monkeypatch)
+    listings, child_checks = _record_thread_dir_probes(monkeypatch, tmp_path)
+
+    left, right = sources.resolve_version_pair(tmp_path, "acme", from_n=1, to_n=3)
+
+    assert (left, right) == (tmp_path / "acme.1", tmp_path / "acme.3")
+    assert enumerations == []
+    assert listings == []
+    assert sorted(child_checks) == sorted([tmp_path / "acme.3", tmp_path / "acme.1"])
+
+
+def test_resolve_version_pair_explicit_from_pinned_latest_skips_predecessor_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_portfolio(tmp_path)
+    os.symlink("acme.2", tmp_path / "acme.latest")
+    enumerations = _record_predecessor_enumeration(monkeypatch)
+    listings, child_checks = _record_thread_dir_probes(monkeypatch, tmp_path)
+
+    left, right = sources.resolve_version_pair(tmp_path, "acme", from_n=1)
+
+    assert (left, right) == (tmp_path / "acme.1", tmp_path / "acme.latest")
+    assert enumerations == []
+    assert listings == []
+    assert child_checks == [tmp_path / "acme.1"]
+
+
+def test_resolve_version_pair_implicit_from_enumerates_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_portfolio(tmp_path)
+    enumerations = _record_predecessor_enumeration(monkeypatch)
+
+    left, right = sources.resolve_version_pair(tmp_path, "acme")
+
+    assert (left.name, right.name) == ("acme.2", "acme.3")
+    assert enumerations == [tmp_path]
 
 
 # ---------------------------------------------------------------------------
