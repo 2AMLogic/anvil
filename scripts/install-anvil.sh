@@ -6,7 +6,7 @@
 #
 # Options:
 #   --skills=<a,b,c>  Install only the listed skills (default: all)
-#   --force           Overwrite consumer-edited skill files (default: skip with warning)
+#   --force           Overwrite edits to selected skills (default: skip with warning)
 #   --dry-run         Print planned actions, write nothing
 #   --check-deps      Check renderer dependencies (marp/pdftoppm/mmdc/pdfjam) and exit
 #   --no-sync         Skip the post-install `uv sync --project .anvil` step
@@ -916,8 +916,7 @@ ok "selected: ${SELECTED_SKILLS[*]}"
 # itself) and every leaf this installer writes. Ancestors are walked by
 # find_symlink_below, so listing a leaf also covers its parent chain (.anvil,
 # .claude, .claude/skills, .agents, ...). Removed-skill paths (Stage 7.6,
-# computed from the prior manifest) are not knowable yet and are guarded in
-# that stage instead.
+# computed from the prior manifest) are checked separately before pruning.
 # Copy mode only: it inspects $TARGET, which --host does not have, and under
 # --link the managed destinations are supposed to be symlinks (--link runs its
 # own preflight instead; see "Linked (consumer) mode").
@@ -1007,19 +1006,6 @@ if [[ "$HOST_MODE" != true && "$LINK_MODE" != true ]]; then
   fi
 fi
 
-# ----- Confirmation prompt --------------------------------------------------
-# --link prompts in its own flow (link_main), after its channel preflight.
-if [[ "$HOST_MODE" != true && "$LINK_MODE" != true && "$NON_INTERACTIVE" != true && "$DRY_RUN" != true ]]; then
-  echo ""
-  echo "About to install Anvil v$ANVIL_VERSION into: $TARGET"
-  echo "Skills: ${SELECTED_SKILLS[*]}"
-  echo "Mode: $($UPGRADE && echo upgrade || echo fresh)"
-  echo ""
-  read -r -p "Proceed? [y/N] " -n 1 reply
-  echo ""
-  [[ "$reply" =~ ^[Yy]$ ]] || { info "cancelled"; exit 0; }
-fi
-
 # ----- Helpers --------------------------------------------------------------
 # Run a write action, or print it under --dry-run.
 do_action() {
@@ -1031,48 +1017,33 @@ do_action() {
   fi
 }
 
-# ----- --copy: switch a linked consumer back to a copied install ------------
-# Stage 4.5 collected the linked payload symlinks it would otherwise refuse
-# into COPY_SWITCH_LINKS. They come out here -- after the confirmation prompt,
-# before the first copying stage -- with `rm -f` on the link itself, never
-# `rm -rf` through it, so nothing under the link root is touched. The linked
-# manifest and pyproject go with them (Stage 9 and Stage 8.5 write the
-# copy-mode ones); the consumer-owned files (.anvil/.gitignore, .anvil/themes/,
-# .anvil/voice/, the marker blocks) stay exactly as they are. A symlink that
-# is not part of the linked layout was still refused by Stage 4.5.
-if [[ "$COPY_SWITCH" == true && ${#COPY_SWITCH_LINKS[@]} -gt 0 ]]; then
-  info "--copy: switching $TARGET from a linked install to a copied one"
-  linked_manifest_seen=false
-  if link_manifest_is_linked "$TARGET/.anvil/install-metadata.json"; then
-    linked_manifest_seen=true
-  fi
-  for link in "${COPY_SWITCH_LINKS[@]}"; do
-    do_action "remove linked symlink ${link#"$TARGET"/} -> $(readlink "$link" 2>/dev/null || echo '?')" \
-      rm -f "$link"
-  done
-  if [[ "$linked_manifest_seen" == true ]]; then
-    do_action "remove linked .anvil/install-metadata.json (Stage 9 writes the copy-mode manifest)" \
-      rm -f "$TARGET/.anvil/install-metadata.json"
-  fi
-  if [[ "$linked_manifest_seen" == true || ! -e "$TARGET/.anvil/install-metadata.json" ]]; then
-    do_action "remove linked .anvil/pyproject.toml (Stage 8.5 writes the copy-mode descriptor)" \
-      rm -f "$TARGET/.anvil/pyproject.toml"
-  fi
-  if [[ "$DRY_RUN" != true ]]; then
-    ok "linked payload removed (${#COPY_SWITCH_LINKS[@]} symlink(s)); installing a copied tree"
-    note ".anvil/.gitignore is consumer-owned and was left as is: if it still ignores uv.lock from the linked install, remove that line to have the lock file tracked"
-  fi
-fi
-
-# Mirror of `dir_hash` that EXCLUDES the lib/ subdir from the digest. Used
-# for both `dirs_identical` and the recorded-hash comparison so override-
-# detection operates on the body-only view (consumers don't override the
-# importable Python under the skill's lib/).
+# Compute a stable content hash for a skill directory's BODY: every file
+# under it except the lib/ subdir. Used to record the "as-installed" snapshot
+# at install time (the manifest's `skill_hashes`) and to compare against the
+# current destination on re-install, so the installer can tell apart:
+#   - consumer never touched the install (dst hash == recorded hash) → safe
+#     to auto-upgrade even when the dst now differs from source (source moved
+#     forward in a later release)
+#   - consumer modified the install (dst hash != recorded hash) → preserve
+#     the modifications by skipping unless --force
 #
-# Also excludes __pycache__/*.pyc/.DS_Store (issue #818) — see `dir_hash`'s
-# comment for why the digest must be invariant to dev-machine build artifacts
-# that `copy_skill_body_excluding_lib`'s post-copy strip never lets reach the
-# installed destination.
+# EXCLUDES the lib/ subdir from the digest so override-detection operates on
+# the body-only view (consumers don't override the importable Python under
+# the skill's lib/, which always refreshes). `dirs_identical_body_only` is
+# the byte-diff over the same view.
+#
+# Implementation: sorted list of relative file paths, each fed through
+# `shasum -a 256`, then the concatenated digests fed through one more
+# `shasum -a 256`. `shasum -a 256` is present on macOS and Linux by default;
+# no new dependencies (subprocess-only philosophy per pyproject.toml).
+#
+# Also excludes __pycache__/*.pyc/.DS_Store (issue #818) for the same reason
+# as `dirs_identical`: the hash is computed over the SOURCE tree (which may
+# carry dev-machine build artifacts) and compared against the installed
+# destination (which never does — `copy_skill_body_excluding_lib`'s post-copy
+# strip never lets them reach it) — the digest must be invariant to that
+# cruft or every "unmodified since install" skill would spuriously read as
+# consumer-modified on the very next run.
 #
 # Defined here, ahead of the mode dispatch, because --link reuses it to tell
 # a consumer-modified copy install from an untouched one before linking.
@@ -1241,36 +1212,6 @@ dirs_identical() {
   diff -r -q --exclude=__pycache__ --exclude='*.pyc' --exclude=.DS_Store "$a" "$b" >/dev/null 2>&1
 }
 
-# Compute a stable content hash for a directory tree. Used to record the
-# "as-installed" snapshot at install time and to compare against the current
-# destination on re-install, so the installer can tell apart:
-#   - consumer never touched the install (dst hash == recorded hash) → safe
-#     to auto-upgrade even when the dst now differs from source (source moved
-#     forward in a later release)
-#   - consumer modified the install (dst hash != recorded hash) → preserve
-#     the modifications by skipping unless --force
-#
-# Implementation: sorted list of relative file paths, each fed through
-# `shasum -a 256`, then the concatenated digests fed through one more
-# `shasum -a 256`. `shasum -a 256` is present on macOS and Linux by default;
-# no new dependencies (subprocess-only philosophy per pyproject.toml).
-#
-# Excludes __pycache__/*.pyc/.DS_Store (issue #818) for the same reason as
-# `dirs_identical` above: the hash is computed over the SOURCE tree (which may
-# carry dev-machine build artifacts) and compared against the installed
-# destination (which never does, post-strip) — the digest must be invariant
-# to that cruft or every "unmodified since install" skill would spuriously
-# read as consumer-modified on the very next run.
-dir_hash() {
-  local d="$1"
-  [[ -d "$d" ]] || { echo ""; return; }
-  ( cd "$d" && find . -type f -not -path '*/__pycache__/*' \
-      -not -name '*.pyc' -not -name '.DS_Store' -print0 \
-    | LC_ALL=C sort -z | xargs -0 shasum -a 256 ) \
-    | shasum -a 256 \
-    | awk '{print $1}'
-}
-
 # Documented consumer-override targets under the lib tree (issue #490). These
 # are the asset files the memo README sanctions editing in place
 # (`anvil/lib/<skill>/<asset>`). The Stage 5 override-detection / skip-with-
@@ -1295,9 +1236,9 @@ LIB_OVERRIDE_TARGETS=(
 
 # Compute a stable content hash over ONLY the lib override-target files
 # (LIB_OVERRIDE_TARGETS) that exist under the given lib root. Mirrors
-# `dir_hash`'s two-pass shasum pipeline but restricts the file set to the
-# documented override surface, so the recorded baseline doesn't churn when
-# unrelated framework code (or a newly-added schema file) moves upstream.
+# `dir_hash_body_only`'s two-pass shasum pipeline but restricts the file set
+# to the documented override surface, so the recorded baseline doesn't churn
+# when unrelated framework code (or a newly-added schema file) moves upstream.
 # Emits "" when the lib root is absent or none of the targets exist.
 lib_override_hash() {
   local root="$1" t existing=()
@@ -1417,43 +1358,16 @@ read_recorded_version() {
     || true
 }
 
-# Read the recorded `installed_skills` JSON ARRAY from an existing manifest,
-# emitting one skill name per line (empty output if the manifest or the field
-# is absent). Issue #716 — the Stage 7.6 removed-skill reconciliation prune
-# needs the PRIOR install's skill set to compute the removal candidates as a
-# provenance-checked set difference (previous installed_skills - current
-# selection), NOT a bare disk scan. Reading from the manifest is what makes the
-# prune installer-owned-only: a consumer-authored .anvil/skills/<name>/ that
-# anvil never installed is never in any manifest's installed_skills, so it can
-# never appear in the removal set. This mirrors read_recorded_hash /
-# read_recorded_version (the manifest is the source of truth for "did anvil put
-# this here").
-#
-# `installed_skills` is emitted by write_manifest via json_array_from_list as a
-# flat array of quoted strings, e.g.:
-#   "installed_skills": ["memo", "deck", "paper"]
-# Pure-bash tr/grep/sed (no jq dependency); flatten newlines first so the parse
-# is independent of one-line vs. pretty-printed JSON. `|| true` guards every
-# no-match branch so a legacy/empty manifest returns "" instead of tripping
-# `set -euo pipefail`.
-read_recorded_installed_skills() {
-  local manifest="$1"
-  [[ -f "$manifest" ]] || { echo ""; return; }
-  local block inner
-  # Isolate the `installed_skills` array body: `[...]` up to the first `]`.
-  block="$(tr '\n' ' ' < "$manifest" \
-    | grep -oE '"installed_skills"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
-    | head -n1)" || true
-  [[ -n "$block" ]] || { echo ""; return; }
-  # Strip the `"installed_skills": [` opener and trailing `]` so only the array
-  # contents remain — otherwise the `"installed_skills"` key token itself would
-  # be extracted as a bogus skill name by the quoted-string grep below.
-  inner="$(printf '%s' "$block" \
-    | sed -E 's/^"installed_skills"[[:space:]]*:[[:space:]]*\[//; s/\][[:space:]]*$//')"
-  # Split on commas, then extract each quoted string. An empty array (`[]`)
-  # yields no quoted tokens, so the grep matches nothing and `|| true` keeps
-  # the empty result from killing the installer.
-  printf '%s' "$inner" \
+# Emit one skill name per line from a flat manifest array written by
+# json_array_from_list. A missing manifest, missing field or empty array
+# yields no names. Flatten pretty-printed manifests before selecting the field.
+read_recorded_skill_list() {
+  local manifest="$1" field="$2"
+  [[ -f "$manifest" ]] || return 0
+  tr '\n' ' ' < "$manifest" \
+    | grep -oE "\"${field}\"[[:space:]]*:[[:space:]]*\[[^]]*\]" \
+    | head -n1 \
+    | sed -E 's/^[^[]*\[//; s/\]$//' \
     | tr ',' '\n' \
     | grep -oE '"[^"]+"' \
     | sed -E 's/^"(.*)"$/\1/' \
@@ -2907,7 +2821,7 @@ link_preflight_consumer() {
   if [[ -f "$LINK_MANIFEST" && "$LINK_PRIOR_LINKED" != true ]]; then
     while IFS= read -r skill; do
       [[ -n "$skill" ]] && LINK_PRIOR_SKILLS+=("$skill")
-    done < <(read_recorded_installed_skills "$LINK_MANIFEST")
+    done < <(read_recorded_skill_list "$LINK_MANIFEST" installed_skills)
   fi
   LINK_REMOVED_SKILLS=()
   for skill in ${LINK_PRIOR_SKILLS[@]+"${LINK_PRIOR_SKILLS[@]}"}; do
@@ -3378,9 +3292,9 @@ LIB_HASH=""
 # Surfaced in the Stage 11 summary, mirroring SKIPPED_OVERRIDES for skills.
 SKIPPED_LIB=false
 # Per-skill "as-installed" content hashes. Keys are skill names, values are
-# hex digests from `dir_hash`. Recorded under `skill_hashes` in the manifest
-# so a subsequent re-install can tell apart "consumer modified the install"
-# from "source moved forward in a later release."
+# hex digests from `dir_hash_body_only`. Recorded under `skill_hashes` in the
+# manifest so a subsequent re-install can tell apart "consumer modified the
+# install" from "source moved forward in a later release."
 #
 # Bash 3.x (the macOS default) does not have associative arrays, so we use
 # two parallel indexed arrays. The pair is emitted in order at manifest-
@@ -3453,12 +3367,89 @@ get_skill_version() {
   printf ''
 }
 
-# Manifest path is also referenced by Stage 7 (for the recorded-hash lookup)
-# and Stage 9 (for the write). Defined here so both stages share it.
 MANIFEST="$TARGET/.anvil/install-metadata.json"
 # Machine-local install sidecar (issue #894 — C6): holds anvil_source /
 # install_date, gitignored, written alongside the manifest at Stage 9.
 INSTALL_LOCAL_SIDECAR="$TARGET/.anvil/.install-local.json"
+
+# Return 0 if $1 is in SELECTED_SKILLS, 1 otherwise.
+skill_selected() {
+  local needle="$1" s
+  for s in "${SELECTED_SKILLS[@]}"; do
+    [[ "$s" == "$needle" ]] && return 0
+  done
+  return 1
+}
+
+# Plan Stage 7.6 before any copy-mode write, including the --copy switch.
+# A prior manifest entry establishes who installed the skill. Its body hash,
+# when available, tells us whether that copy is still safe to remove.
+REMOVED_SKILLS=()
+for prior_list in installed_skills skipped_overrides; do
+  while IFS= read -r prev_skill; do
+    [[ -n "$prev_skill" ]] || continue
+    skill_selected "$prev_skill" && continue
+    recorded_hash="$(read_recorded_hash "$MANIFEST" "$prev_skill")"
+    # A skipped override may be a body Anvil never installed. Only a
+    # carried-forward install hash establishes ownership in that list.
+    [[ "$prior_list" == installed_skills || -n "$recorded_hash" ]] || continue
+    REMOVED_SKILLS+=("$prev_skill")
+    [[ -n "$recorded_hash" ]] || continue  # Legacy installed skill.
+    dst_skill="$TARGET/.anvil/skills/$prev_skill"
+    assert_no_symlink_target "$TARGET" "$dst_skill"
+    [[ -e "$dst_skill" ]] || continue  # Only stale registrations remain.
+    current_hash="$(dir_hash_body_only "$dst_skill")" \
+      || error "cannot verify .anvil/skills/$prev_skill before pruning"
+    if [[ "$current_hash" != "$recorded_hash" ]]; then
+      error "refusing to prune consumer-modified .anvil/skills/$prev_skill. Save your edits, restore the installed body, and rerun the installer."
+    fi
+  done < <(read_recorded_skill_list "$MANIFEST" "$prior_list")
+done
+
+# ----- Confirmation prompt --------------------------------------------------
+if [[ "$NON_INTERACTIVE" != true && "$DRY_RUN" != true ]]; then
+  echo ""
+  echo "About to install Anvil v$ANVIL_VERSION into: $TARGET"
+  echo "Skills: ${SELECTED_SKILLS[*]}"
+  echo "Mode: $($UPGRADE && echo upgrade || echo fresh)"
+  echo ""
+  read -r -p "Proceed? [y/N] " -n 1 reply
+  echo ""
+  [[ "$reply" =~ ^[Yy]$ ]] || { info "cancelled"; exit 0; }
+fi
+
+# ----- --copy: switch a linked consumer back to a copied install ------------
+# Stage 4.5 collected the linked payload symlinks it would otherwise refuse
+# into COPY_SWITCH_LINKS. They come out here -- after the confirmation prompt,
+# before the first copying stage -- with `rm -f` on the link itself, never
+# `rm -rf` through it, so nothing under the link root is touched. The linked
+# manifest and pyproject go with them (Stage 9 and Stage 8.5 write the
+# copy-mode ones); the consumer-owned files (.anvil/.gitignore, .anvil/themes/,
+# .anvil/voice/, the marker blocks) stay exactly as they are. A symlink that
+# is not part of the linked layout was still refused by Stage 4.5.
+if [[ "$COPY_SWITCH" == true && ${#COPY_SWITCH_LINKS[@]} -gt 0 ]]; then
+  info "--copy: switching $TARGET from a linked install to a copied one"
+  linked_manifest_seen=false
+  if link_manifest_is_linked "$TARGET/.anvil/install-metadata.json"; then
+    linked_manifest_seen=true
+  fi
+  for link in "${COPY_SWITCH_LINKS[@]}"; do
+    do_action "remove linked symlink ${link#"$TARGET"/} -> $(readlink "$link" 2>/dev/null || echo '?')" \
+      rm -f "$link"
+  done
+  if [[ "$linked_manifest_seen" == true ]]; then
+    do_action "remove linked .anvil/install-metadata.json (Stage 9 writes the copy-mode manifest)" \
+      rm -f "$TARGET/.anvil/install-metadata.json"
+  fi
+  if [[ "$linked_manifest_seen" == true || ! -e "$TARGET/.anvil/install-metadata.json" ]]; then
+    do_action "remove linked .anvil/pyproject.toml (Stage 8.5 writes the copy-mode descriptor)" \
+      rm -f "$TARGET/.anvil/pyproject.toml"
+  fi
+  if [[ "$DRY_RUN" != true ]]; then
+    ok "linked payload removed (${#COPY_SWITCH_LINKS[@]} symlink(s)); installing a copied tree"
+    note ".anvil/.gitignore is consumer-owned and was left as is: if it still ignores uv.lock from the linked install, remove that line to have the lock file tracked"
+  fi
+fi
 
 # ----- Stage 5: copy framework code (lib) -----------------------------------
 # Pre-#230 layout: framework Python shipped at <target>/.anvil/lib/ — NOT
@@ -3962,15 +3953,6 @@ INSTALLED_AGENTS_COUNT=0
 
 # agent_skill_for (longest-prefix, `-`-delimited agent-filename resolution
 # against ALL_SKILLS) is defined with the shared Helpers above.
-# Return 0 if $1 is in SELECTED_SKILLS, 1 otherwise.
-skill_selected() {
-  local needle="$1" s
-  for s in "${SELECTED_SKILLS[@]}"; do
-    [[ "$s" == "$needle" ]] && return 0
-  done
-  return 1
-}
-
 if [[ -d "$SRC_AGENTS" ]]; then
   # Build the filtered file list up front so the action count is honest under
   # --dry-run (issue #81) — computed from the SELECTED_SKILLS-scoped set, not
@@ -4069,21 +4051,9 @@ fi
 # including dispatchable `anvil-<name>-*.md` agent shims pointing at command
 # files with no supported skill behind them (the worst part of the split-brain).
 #
-# The authoritative removal signal is a set difference against the PRIOR
-# manifest, NOT a bare disk scan:
-#
-#     REMOVED_SKILLS = previous_installed_skills - SELECTED_SKILLS
-#
-# CRITICAL SAFETY (why we read the manifest, not the disk): a naive
-# `disk_dirs - SELECTED_SKILLS` walk would also match — and delete — a
-# consumer-authored `.anvil/skills/<their-own-doctype>/` that anvil never
-# shipped. Provenance is the distinguishing signal: a name only becomes a
-# removal candidate if it was in a PREVIOUS manifest's `installed_skills` (i.e.
-# anvil itself installed it), read here BEFORE Stage 9 overwrites $MANIFEST.
-# This mirrors the read_recorded_hash / read_recorded_version provenance
-# pattern Stage 7 already uses against the pre-overwrite manifest. A
-# consumer-authored skill is never in any manifest's installed_skills, so it
-# can never enter REMOVED_SKILLS — it survives untouched.
+# The copy preflight plans this list from the prior manifest before any write.
+# It includes deselected installed_skills and skipped_overrides with a carried
+# install hash. A skipped name alone does not establish ownership of the body.
 #
 # For each removed name, all five installer-owned path families are removed
 # (directory blow-away for the four dir families, glob removal for the agent
@@ -4100,95 +4070,71 @@ fi
 # installer-owned content only, provenance-checked. Honors --dry-run (reports
 # the names/count that WOULD be pruned, mutates nothing).
 info "Stage 7.6: prune skills removed from the registry since the last install"
-if [[ -f "$MANIFEST" ]]; then
-  PREV_INSTALLED_SKILLS=()
-  while IFS= read -r prev_skill; do
-    [[ -n "$prev_skill" ]] && PREV_INSTALLED_SKILLS+=("$prev_skill")
-  done < <(read_recorded_installed_skills "$MANIFEST")
-
-  REMOVED_SKILLS=()
-  for prev_skill in ${PREV_INSTALLED_SKILLS[@]+"${PREV_INSTALLED_SKILLS[@]}"}; do
-    # A skill previously installed by anvil that is NOT in the current
-    # selection is a removal candidate. `skill_selected` is the same
-    # SELECTED_SKILLS membership test Stage 7.5 uses; because a
-    # renamed/removed-upstream skill is absent from ALL_SKILLS (and thus from
-    # SELECTED_SKILLS on any install shape), it lands here on full and narrowed
-    # installs alike.
-    if ! skill_selected "$prev_skill"; then
-      REMOVED_SKILLS+=("$prev_skill")
-    fi
-  done
-
-  if [[ ${#REMOVED_SKILLS[@]} -gt 0 ]]; then
-    if [[ "$DRY_RUN" == true ]]; then
-      echo "  [dry-run] would prune ${#REMOVED_SKILLS[@]} removed skill(s) not in the current registry: ${REMOVED_SKILLS[*]}"
-      for removed in "${REMOVED_SKILLS[@]}"; do
-        echo "  [dry-run]   remove .anvil/skills/$removed/, .anvil/anvil/skills/$removed/, .claude/skills/anvil-$removed/, .agents/skills/anvil-$removed/, .claude/agents/anvil-$removed-*.md"
-      done
-    else
-      # Refuse before removing anything if any family path is a symlink
-      # (issue #1560): a linked destination must never be deleted through.
-      # These names come from the PRIOR manifest, so the Stage 4.5 preflight
-      # cannot have seen them -- this is the defensive layer that backs it up.
-      for removed in "${REMOVED_SKILLS[@]}"; do
-        assert_no_symlink_target "$TARGET" "$TARGET/.anvil/skills/$removed"
-        assert_no_symlink_target "$TARGET" "$TARGET/.anvil/anvil/skills/$removed"
-        assert_no_symlink_target "$TARGET" "$TARGET/.claude/skills/anvil-$removed"
-        assert_no_symlink_target "$TARGET" "$TARGET/.agents/skills/anvil-$removed"
-      done
-      for removed in "${REMOVED_SKILLS[@]}"; do
-        # Four directory families — blow away each if present. Each is
-        # installer-owned (every byte originated from a past anvil source
-        # checkout), and `$removed` is provenance-checked against the prior
-        # manifest above, never a bare disk name.
-        rm -rf "$TARGET/.anvil/skills/$removed"
-        rm -rf "$TARGET/.anvil/anvil/skills/$removed"
-        rm -rf "$TARGET/.claude/skills/anvil-$removed"
-        rm -rf "$TARGET/.agents/skills/anvil-$removed"
-      done
-      # Agent-shim family — resolve each on-disk anvil-*.md back to its owning
-      # skill by LONGEST-PREFIX match, then remove only those whose owner is in
-      # REMOVED_SKILLS. Resolving (rather than a bare `anvil-$removed-*.md`
-      # glob) closes the sibling-prefix hazard: a removed `ip-uspto` must NOT
-      # take out a still-installed `anvil-ip-uspto-provisional-*.md` shim. We
-      # match against the UNION of ALL_SKILLS (still-shipped names) and
-      # REMOVED_SKILLS, so `ip-uspto-provisional-drafter` resolves to the longer
-      # `ip-uspto-provisional` (still shipped) and is spared, while a genuine
-      # `ip-uspto-drafter` resolves to the removed `ip-uspto` and is pruned.
-      # (`agent_skill_for` alone can't be reused verbatim here: it matches only
-      # against ALL_SKILLS, and a removed-upstream skill is by definition absent
-      # from ALL_SKILLS.) Resolved first into a list, THEN symlink-checked as a
-      # whole, THEN removed (issue #1560), so a refusal never leaves the leg
-      # half-done.
-      if [[ -d "$DST_AGENTS" ]]; then
-        RESOLVE_NAMES=("${ALL_SKILLS[@]}" "${REMOVED_SKILLS[@]}")
-        REMOVED_AGENT_FILES=()
-        for existing_file in "$DST_AGENTS"/anvil-*.md; do
-          [[ -e "$existing_file" ]] || continue
-          ebase="$(basename "$existing_file")"
-          rest="${ebase#anvil-}"; rest="${rest%.md}"
-          owner=""
-          for cand in "${RESOLVE_NAMES[@]}"; do
-            if [[ "$rest" == "$cand" || "$rest" == "$cand-"* ]]; then
-              if [[ ${#cand} -gt ${#owner} ]]; then owner="$cand"; fi
-            fi
-          done
-          # Remove only when the resolved owner is one of the removed skills.
-          if [[ -n "$owner" ]]; then
-            for removed in "${REMOVED_SKILLS[@]}"; do
-              if [[ "$owner" == "$removed" ]]; then REMOVED_AGENT_FILES+=("$existing_file"); break; fi
-            done
+if [[ ${#REMOVED_SKILLS[@]} -gt 0 ]]; then
+  if [[ "$DRY_RUN" == true ]]; then
+    echo "  [dry-run] would prune ${#REMOVED_SKILLS[@]} removed skill(s) not in the current registry: ${REMOVED_SKILLS[*]}"
+    for removed in "${REMOVED_SKILLS[@]}"; do
+      echo "  [dry-run]   remove .anvil/skills/$removed/, .anvil/anvil/skills/$removed/, .claude/skills/anvil-$removed/, .agents/skills/anvil-$removed/, .claude/agents/anvil-$removed-*.md"
+    done
+  else
+    # Refuse before removing anything if any family path is a symlink
+    # (issue #1560): a linked destination must never be deleted through.
+    # Stage 4.5 checks selected skills. Guard the removal paths here.
+    for removed in "${REMOVED_SKILLS[@]}"; do
+      assert_no_symlink_target "$TARGET" "$TARGET/.anvil/skills/$removed"
+      assert_no_symlink_target "$TARGET" "$TARGET/.anvil/anvil/skills/$removed"
+      assert_no_symlink_target "$TARGET" "$TARGET/.claude/skills/anvil-$removed"
+      assert_no_symlink_target "$TARGET" "$TARGET/.agents/skills/anvil-$removed"
+    done
+    for removed in "${REMOVED_SKILLS[@]}"; do
+      # The copy preflight checked this skill against the prior manifest.
+      rm -rf "$TARGET/.anvil/skills/$removed"
+      rm -rf "$TARGET/.anvil/anvil/skills/$removed"
+      rm -rf "$TARGET/.claude/skills/anvil-$removed"
+      rm -rf "$TARGET/.agents/skills/anvil-$removed"
+    done
+    # Agent-shim family — resolve each on-disk anvil-*.md back to its owning
+    # skill by LONGEST-PREFIX match, then remove only those whose owner is in
+    # REMOVED_SKILLS. Resolving (rather than a bare `anvil-$removed-*.md`
+    # glob) closes the sibling-prefix hazard: a removed `ip-uspto` must NOT
+    # take out a still-installed `anvil-ip-uspto-provisional-*.md` shim. We
+    # match against the UNION of ALL_SKILLS (still-shipped names) and
+    # REMOVED_SKILLS, so `ip-uspto-provisional-drafter` resolves to the longer
+    # `ip-uspto-provisional` (still shipped) and is spared, while a genuine
+    # `ip-uspto-drafter` resolves to the removed `ip-uspto` and is pruned.
+    # (`agent_skill_for` alone can't be reused verbatim here: it matches only
+    # against ALL_SKILLS, and a removed-upstream skill is by definition absent
+    # from ALL_SKILLS.) Resolved first into a list, THEN symlink-checked as a
+    # whole, THEN removed (issue #1560), so a refusal never leaves the leg
+    # half-done.
+    if [[ -d "$DST_AGENTS" ]]; then
+      RESOLVE_NAMES=("${ALL_SKILLS[@]}" "${REMOVED_SKILLS[@]}")
+      REMOVED_AGENT_FILES=()
+      for existing_file in "$DST_AGENTS"/anvil-*.md; do
+        [[ -e "$existing_file" ]] || continue
+        ebase="$(basename "$existing_file")"
+        rest="${ebase#anvil-}"; rest="${rest%.md}"
+        owner=""
+        for cand in "${RESOLVE_NAMES[@]}"; do
+          if [[ "$rest" == "$cand" || "$rest" == "$cand-"* ]]; then
+            if [[ ${#cand} -gt ${#owner} ]]; then owner="$cand"; fi
           fi
         done
-        for existing_file in ${REMOVED_AGENT_FILES[@]+"${REMOVED_AGENT_FILES[@]}"}; do
-          assert_no_symlink_target "$TARGET" "$existing_file"
-        done
-        for existing_file in ${REMOVED_AGENT_FILES[@]+"${REMOVED_AGENT_FILES[@]}"}; do
-          rm -f "$existing_file"
-        done
-      fi
-      note "pruned ${#REMOVED_SKILLS[@]} skill(s) removed from the registry since the last install: ${REMOVED_SKILLS[*]} (all five path families removed)"
+        # Remove only when the resolved owner is one of the removed skills.
+        if [[ -n "$owner" ]]; then
+          for removed in "${REMOVED_SKILLS[@]}"; do
+            if [[ "$owner" == "$removed" ]]; then REMOVED_AGENT_FILES+=("$existing_file"); break; fi
+          done
+        fi
+      done
+      for existing_file in ${REMOVED_AGENT_FILES[@]+"${REMOVED_AGENT_FILES[@]}"}; do
+        assert_no_symlink_target "$TARGET" "$existing_file"
+      done
+      for existing_file in ${REMOVED_AGENT_FILES[@]+"${REMOVED_AGENT_FILES[@]}"}; do
+        rm -f "$existing_file"
+      done
     fi
+    note "pruned ${#REMOVED_SKILLS[@]} skill(s) removed from the registry since the last install: ${REMOVED_SKILLS[*]} (all five path families removed)"
   fi
 fi
 
