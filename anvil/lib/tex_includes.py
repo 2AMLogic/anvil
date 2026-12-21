@@ -49,9 +49,9 @@ in: master text that follows an ``\input`` lands ahead of the included
 section, and a line number in the joined text names no file.
 :func:`flatten_tex_inputs` is the walk for a check that depends on either.
 It expands each ``\input``/``\include`` where it stands, under the same
-rules as above, and records the file and line every flattened line came
-from. ``numeric_consistency.py`` and ``pending_marker.py`` scan that text,
-so a section file is compared against its neighbours and a finding cites
+rules as above, and maps character offsets back to source files and lines.
+``numeric_consistency.py`` and ``pending_marker.py`` scan that text, so a
+section file is compared against its neighbours and a finding cites
 the file it is in.
 
 The module is pure-stdlib (no third-party deps), mirroring
@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import re
 import sys
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -266,7 +267,7 @@ def resolve_tex_inputs(
 
 
 # ---------------------------------------------------------------------------
-# Reading-order flattening with a per-line source map (issue #1634)
+# Reading-order flattening with a source map (issue #1634)
 # ---------------------------------------------------------------------------
 
 
@@ -291,10 +292,9 @@ class FlattenedTex:
             (missing target, or a file already expanded earlier) is left as
             written. With nothing to expand, ``text`` is the master's text
             unchanged.
-        origins: One :class:`SourceLine` per line of ``text`` (split on
-            ``"\n"``): ``origins[i]`` is where line ``i + 1`` came from.
-            Text sharing a source line with an expanded include keeps that
-            line's number on each side of the included file.
+        starts, origins: Each source-line fragment begins at a character
+            offset in ``starts`` and comes from the corresponding ``origins``
+            entry. One output line can contain fragments from several files.
         files: The files read, master first, in first-seen order — the
             same list as :attr:`ResolvedTex.files`.
         missing: Dangling includes, as in :attr:`ResolvedTex.missing`.
@@ -302,30 +302,24 @@ class FlattenedTex:
     """
 
     text: str = ""
+    starts: List[int] = field(default_factory=list)
     origins: List[SourceLine] = field(default_factory=list)
     files: List[Path] = field(default_factory=list)
     missing: List[tuple] = field(default_factory=list)
     sources: Dict[Path, str] = field(default_factory=dict)
 
-    def locate(self, line: int) -> SourceLine:
-        """Return the origin of 1-based line ``line`` of :attr:`text`."""
-        return self.origins[line - 1]
+    def origin_at(self, offset: int) -> SourceLine:
+        """File and 1-based line containing the character at ``offset``."""
+        if not 0 <= offset < len(self.text):
+            raise IndexError(offset)
+        return self.origins[bisect_right(self.starts, offset) - 1]
 
-    def lines_where(self, select: Callable[[str], Iterable[int]]) -> frozenset:
-        """Return the lines of :attr:`text` that ``select`` picks in their own file.
-
-        ``select`` is called once per file with that file's raw text and
-        returns 1-based line numbers within it. The result is the 1-based
-        lines of :attr:`text` that came from a selected line. Use it for a
-        rule whose reach is a file's own neighbouring lines — a lint-disable
-        directive covers the next line of its file, not whatever line
-        follows it once includes are expanded.
-        """
-        picked = {path: frozenset(select(text)) for path, text in self.sources.items()}
+    def selected_lines(self, select: Callable[[str], Iterable[int]]) -> frozenset:
+        """Apply a line selector independently to each original file."""
         return frozenset(
-            number
-            for number, origin in enumerate(self.origins, start=1)
-            if origin.lineno in picked[origin.path]
+            SourceLine(path, line)
+            for path, text in self.sources.items()
+            for line in select(text)
         )
 
 
@@ -365,24 +359,18 @@ def flatten_tex_inputs(
     result = FlattenedTex()
     job_dir = master.parent
     visited: set = {master}
-    lines: List[str] = []
+    pieces: List[str] = []
+    # Include the newline in the preceding source line. Do not split on
+    # other whitespace, which the scanners count as part of the line.
+    source_line = re.compile(r"[^\n]*\n|[^\n]+")
+    line_end = re.compile(r"[ \t]*(?:\n|\Z)")
 
-    def emit(
-        real: Path, text: str, start: int, end: int, *, head_cut: bool, tail_cut: bool
-    ) -> None:
-        # ``head_cut`` / ``tail_cut``: the slice begins / ends part-way
-        # through a line (at an include command, or at a child's end of
-        # file). A blank piece there is the remainder of a line the
-        # include took over, not a line of its own.
+    def emit(real: Path, text: str, start: int, end: int) -> None:
         lineno = text.count("\n", 0, start) + 1
-        pieces = text[start:end].split("\n")
-        last = len(pieces) - 1
-        for i, piece in enumerate(pieces):
-            cut = (i == 0 and head_cut) or (i == last and tail_cut)
-            if cut and not piece.strip():
-                continue
-            lines.append(piece)
-            result.origins.append(SourceLine(real, lineno + i))
+        for match in source_line.finditer(text, start, end):
+            pieces.append(match.group())
+            result.origins.append(SourceLine(real, lineno))
+            lineno += 1
 
     def walk(real: Path, text: str) -> None:
         result.files.append(real)
@@ -405,15 +393,46 @@ def flatten_tex_inputs(
             except OSError:
                 result.missing.append((str(child), str(hit)))
                 continue
-            # ``max``: a brace-less ``\input`` can swallow the start of the
-            # next command, so two spans may overlap.
-            emit(real, text, cursor, max(cursor, start), head_cut=cursor > 0, tail_cut=True)
+            line_start = text.rfind("\n", 0, start) + 1
+            tail = line_end.match(text, end)
+            standalone = (
+                tail is not None and line_start >= cursor and not text[line_start:start].strip()
+            )
+            emit(real, text, cursor, line_start if standalone else max(cursor, start))
+            first_piece = len(pieces)
             walk(child, child_text)
-            cursor = max(cursor, end)
-        emit(real, text, cursor, len(text), head_cut=cursor > 0, tail_cut=real != master)
+            cursor = max(cursor, end)  # brace-less and braced spans can overlap
+            if standalone:
+                cursor = tail.end()
+                # A standalone command lends its newline to an unterminated
+                # child. An empty child leaves no line, and a terminated
+                # child already supplies its own newline.
+                if (
+                    len(pieces) > first_piece
+                    and not pieces[-1].endswith("\n")
+                    and text[end:cursor].endswith("\n")
+                ):
+                    emit(real, text, cursor - 1, cursor)
+            elif len(pieces) > first_piece:
+                # At an inline boundary retain adjoining tokens and keep a
+                # child's last comment from swallowing the parent's suffix.
+                last = pieces[-1]
+                next_char = text[end:end + 1]
+                if next_char == "\n" and last.endswith("\n"):
+                    pieces[-1] = last[:-1]
+                elif _LATEX_COMMENT_RE.search(last):
+                    if next_char and next_char != "\n" and not last.endswith("\n"):
+                        pieces[-1] += "\n"
+                elif next_char.isspace() and last.strip() and last.endswith("\n"):
+                    pieces[-1] = last[:-1]
+        emit(real, text, cursor, len(text))
 
     walk(master, master.read_text(encoding=encoding))
-    result.text = "\n".join(lines)
+    offset = 0
+    for piece in pieces:
+        result.starts.append(offset)
+        offset += len(piece)
+    result.text = "".join(pieces)
     return result
 
 

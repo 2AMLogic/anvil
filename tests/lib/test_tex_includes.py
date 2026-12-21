@@ -305,9 +305,13 @@ def test_missing_master_raises(tmp_path):
 
 def _origins(flat):
     """``(file name, source line, text)`` for every flattened line."""
-    lines = flat.text.split("\n")
-    assert len(lines) == len(flat.origins)
-    return [(o.path.name, o.lineno, line) for o, line in zip(flat.origins, lines)]
+    out = []
+    offset = 0
+    for line in flat.text.splitlines(keepends=True):
+        origin = flat.origin_at(offset)
+        out.append((origin.path.name, origin.lineno, line.rstrip("\n")))
+        offset += len(line)
+    return out
 
 
 def test_flatten_single_file_is_identity(tmp_path):
@@ -318,7 +322,7 @@ def test_flatten_single_file_is_identity(tmp_path):
     assert flat.text == text
     assert [f.name for f in flat.files] == ["main.tex"]
     assert [(o.path.name, o.lineno) for o in flat.origins] == [
-        ("main.tex", n) for n in range(1, 6)
+        ("main.tex", n) for n in range(1, 5)
     ]
 
 
@@ -334,7 +338,6 @@ def test_flatten_places_child_at_the_include_site(tmp_path):
         ("intro.tex", 1, "Intro one."),
         ("intro.tex", 2, "Intro two."),
         ("main.tex", 3, "After."),
-        ("main.tex", 4, ""),
     ]
     # ``ResolvedTex.body`` is whole files end to end, so the master's
     # closing text precedes the child there.
@@ -356,22 +359,33 @@ def test_flatten_nested_include_keeps_reading_order(tmp_path):
         ("details.tex", 1, "Details."),
         ("method.tex", 3, "Method tail."),
         ("main.tex", 2, "End."),
-        ("main.tex", 3, ""),
     ]
     assert [f.name for f in flat.files] == ["main.tex", "method.tex", "details.tex"]
 
 
-def test_flatten_splits_a_line_around_an_include(tmp_path):
+def test_inline_include_preserves_text_and_each_fragments_origin(tmp_path):
     r"""Text sharing a line with an ``\input`` stays on that source line."""
     _write(tmp_path / "mid.tex", "Middle.\n")
     master = _write(tmp_path / "main.tex", "Lead \\input{mid} trail.\n")
     flat = flatten_tex_inputs(master)
-    assert _origins(flat) == [
-        ("main.tex", 1, "Lead "),
-        ("mid.tex", 1, "Middle."),
-        ("main.tex", 1, " trail."),
-        ("main.tex", 2, ""),
-    ]
+    assert flat.text == "Lead Middle. trail.\n"
+    for word, filename in [("Lead", "main.tex"), ("Middle", "mid.tex"), ("trail", "main.tex")]:
+        assert flat.origin_at(flat.text.index(word)) == SourceLine(tmp_path / filename, 1)
+
+
+@pytest.mark.parametrize("ending", ["", "\n"])
+def test_inline_child_comment_ends_before_master_resumes(tmp_path, ending):
+    _write(tmp_path / "mid.tex", "Middle. % comment" + ending)
+    master = _write(tmp_path / "main.tex", r"Lead \input{mid} trail.")
+    flat = flatten_tex_inputs(master)
+    assert flat.text == "Lead Middle. % comment\n trail."
+    assert flat.origin_at(flat.text.index("trail.")) == SourceLine(master, 1)
+
+
+def test_inline_child_paragraph_break_survives(tmp_path):
+    _write(tmp_path / "mid.tex", "Middle.\n\n")
+    master = _write(tmp_path / "main.tex", r"Lead \input{mid} trail.")
+    assert flatten_tex_inputs(master).text == "Lead Middle.\n\n trail."
 
 
 def test_flatten_keeps_a_childs_own_blank_lines(tmp_path):
@@ -455,25 +469,23 @@ def test_flatten_agrees_with_resolver_on_overlapping_commands(tmp_path):
         ("a\\input.tex", 1, "A body."),
         ("b.tex", 1, "B body."),
         ("main.tex", 2, "End."),
-        ("main.tex", 3, ""),
     ]
 
 
-def test_flatten_locate_and_lines_where(tmp_path):
+def test_flatten_origin_at_and_selected_lines(tmp_path):
     """Lines are selected by their number in the file they came from."""
     child = _write(tmp_path / "child.tex", "c1\nc2\n")
     master = _write(tmp_path / "main.tex", "m1\n\\input{child}\nm3\n")
     flat = flatten_tex_inputs(master)
     assert flat.text == "m1\nc1\nc2\nm3\n"
-    assert flat.locate(3) == SourceLine(child.resolve(), 2)
-    assert flat.locate(4) == SourceLine(master.resolve(), 3)
-    # Line 1 of each file; never the master's line 3.
-    assert flat.lines_where(lambda text: {1}) == frozenset({1, 2})
-    # Only the master has a line 3, so the child contributes nothing.
-    assert flat.lines_where(lambda text: {3}) == frozenset({4})
+    assert flat.origin_at(flat.text.index("c2")) == SourceLine(child.resolve(), 2)
+    assert flat.origin_at(flat.text.index("m3")) == SourceLine(master.resolve(), 3)
+    assert flat.selected_lines(lambda text: {1}) == {
+        SourceLine(master.resolve(), 1), SourceLine(child.resolve(), 1)
+    }
     # The selector sees one file's own text per call.
     seen = []
-    flat.lines_where(lambda text: seen.append(text) or ())
+    flat.selected_lines(lambda text: seen.append(text) or ())
     assert sorted(seen) == ["c1\nc2\n", "m1\n\\input{child}\nm3\n"]
 
 

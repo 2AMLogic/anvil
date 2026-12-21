@@ -23,6 +23,8 @@ Public API:
 
 from __future__ import annotations
 
+from collections import Counter
+from os.path import relpath
 from pathlib import Path
 from typing import Dict, Optional, Sequence
 
@@ -110,34 +112,26 @@ def record_body_path(version_dir: Path, body: Path) -> str:
 
 
 def record_source_paths(
-    version_dir: Path, body: Path, sources: Sequence[Path]
+    version_dir: Path, sources: Sequence[Path]
 ) -> Dict[Path, str]:
-    """Path strings for a body and the files it pulls in, keyed by file.
+    """Identify each file in a split body, including a nested entry file.
 
-    ``sources`` is every file read for the body, the body among them (a
-    LaTeX body and its ``\\input`` children). The result has one entry per
-    source, in the order given.
-
-    The body keeps its :func:`record_body_path` string, so a finding in it
-    is cited as it was before the body had children. Any other file inside
-    ``version_dir`` keeps its directories (``sections/intro.tex``, POSIX
-    separators): two section files may share a filename, and the string
-    has to name one of them. A file outside ``version_dir`` falls back as
-    :func:`record_body_path` does — relative to the portfolio root, else
-    absolute.
+    Prefer version-relative paths. An external source uses its usual
+    portfolio-relative label unless that label also names a version-local
+    file, in which case a path relative to the version directory distinguishes it.
     """
     version_dir = version_dir.resolve()
-    body = body.resolve()
     labels: Dict[Path, str] = {}
     for source in sources:
         resolved = source.resolve()
-        if resolved == body:
-            labels[source] = record_body_path(version_dir, body)
-            continue
         try:
             labels[source] = resolved.relative_to(version_dir).as_posix()
         except ValueError:
             labels[source] = record_body_path(version_dir, resolved)
+    counts = Counter(labels.values())
+    for source, label in labels.items():
+        if counts[label] > 1 and not source.resolve().is_relative_to(version_dir):
+            labels[source] = Path(relpath(source.resolve(), version_dir)).as_posix()
     return labels
 
 

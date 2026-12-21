@@ -1464,45 +1464,46 @@ def _values_are_bridged(
     return False
 
 
-def _cite_line(line: int) -> str:
-    """How a message names a line of a single-file body."""
-    return f"line {line}"
+@dataclass(frozen=True)
+class _FindingLocation:
+    line: int
+    suppressed: bool
+    path: Optional[str] = None
+
+    def citation(self) -> str:
+        return f"{self.path}:L{self.line}" if self.path is not None else f"line {self.line}"
 
 
 def _check_cross_section(
     masked: str,
     spans: List[Tuple[int, int, int]],
     excluded: List[Tuple[int, int]],
-    suppressed_lines: frozenset,
-    cite: Callable[[int], str] = _cite_line,
+    locate: Callable[[int], _FindingLocation],
 ) -> List[NumericFinding]:
-    """Quoted-variant and unbridged-headline-pair findings (issue #1399).
-
-    ``cite`` renders a line of ``masked`` for a message; the caller swaps
-    it to name a file when the text was assembled from several.
-    """
+    """Quoted-variant and unbridged-headline-pair findings (issue #1399)."""
     starts = [m.start() for m in _HEADING_RE.finditer(masked)]
-    findings: List[NumericFinding] = []
+    findings: List[Tuple[int, NumericFinding]] = []
 
-    def emit(code, first_line, later_line, raw, claimed, computed, message):
-        suppressed = first_line in suppressed_lines or later_line in suppressed_lines
-        findings.append(
-            NumericFinding(
-                code=code,
-                severity=SEVERITY_INFO if suppressed else SEVERITY_WARNING,
-                line=later_line,
-                claim=raw,
-                claimed=claimed,
-                computed=computed,
-                message=message
-                + (
-                    " [suppressed via anvil-lint-disable: numeric_consistency]"
-                    if suppressed
-                    else ""
-                ),
-                suppressed=suppressed,
-            )
+    def cite(mention):
+        return locate(mention.start).citation()
+
+    def emit(code, earlier, later, raw, claimed, computed, message):
+        first = locate(earlier.start)
+        last = locate(later.start)
+        suppressed = first.suppressed or last.suppressed
+        finding = NumericFinding(
+            code=code,
+            severity=SEVERITY_INFO if suppressed else SEVERITY_WARNING,
+            line=last.line,
+            path=last.path,
+            claim=raw,
+            claimed=claimed,
+            computed=computed,
+            message=message
+            + (" [suppressed via anvil-lint-disable: numeric_consistency]" if suppressed else ""),
+            suppressed=suppressed,
         )
+        findings.append((later.line, finding))
 
     values = _extract_quoted_values(masked, spans, starts, excluded)
     by_unit: dict = {}
@@ -1517,15 +1518,15 @@ def _check_cross_section(
                     continue
                 emit(
                     QUOTED_VARIANT,
-                    earlier.line,
-                    later.line,
+                    earlier,
+                    later,
                     later.raw.strip(),
                     later.lo,
                     earlier.lo,
                     (
-                        f"{later.raw.strip()!r} {later.unit} ({cite(later.line)}) "
+                        f"{later.raw.strip()!r} {later.unit} ({cite(later)}) "
                         f"quotes the same quantity as {earlier.raw.strip()!r} "
-                        f"{earlier.unit} ({cite(earlier.line)}, a different "
+                        f"{earlier.unit} ({cite(earlier)}, a different "
                         f"section) at a different rounding or range; shared "
                         f"context: {', '.join(sorted(earlier.anchors & later.anchors))}."
                     ),
@@ -1548,15 +1549,15 @@ def _check_cross_section(
                 continue
             emit(
                 UNBRIDGED_HEADLINE_PAIR,
-                earlier.line,
-                later.line,
+                earlier,
+                later,
                 later.raw.strip(),
                 later.a,
                 earlier.a,
                 (
-                    f"headline pair {later.raw.strip()!r} ({cite(later.line)}) is "
+                    f"headline pair {later.raw.strip()!r} ({cite(later)}) is "
                     f"near-identical but unequal to {earlier.raw.strip()!r} "
-                    f"({cite(earlier.line)}, a different section) with no "
+                    f"({cite(earlier)}, a different section) with no "
                     f"sentence between them bridging the difference."
                 ),
             )
@@ -1578,21 +1579,21 @@ def _check_cross_section(
                 continue
             emit(
                 UNBRIDGED_HEADLINE_PAIR,
-                earlier.line,
-                later.line,
+                earlier,
+                later,
                 later.raw,
                 later.value,
                 earlier.value,
                 (
-                    f"headline value {later.raw!r} ({cite(later.line)}) is "
+                    f"headline value {later.raw!r} ({cite(later)}) is "
                     f"near-identical but unequal to {earlier.raw!r} "
-                    f"({cite(earlier.line)}, a different section) with no "
+                    f"({cite(earlier)}, a different section) with no "
                     f"sentence between them bridging the difference."
                 ),
             )
             break
-    findings.sort(key=lambda f: f.line)
-    return findings
+    # Preserve document order even when file-local line numbers restart.
+    return [finding for _, finding in sorted(findings, key=lambda item: item[0])]
 
 
 # ---------------------------------------------------------------------------
@@ -1604,8 +1605,7 @@ def check_text(
     text: str,
     *,
     latex: bool = False,
-    suppressed_lines: Optional[frozenset] = None,
-    locate: Optional[Callable[[int], Tuple[str, int]]] = None,
+    locate: Optional[Callable[[int], _FindingLocation]] = None,
 ) -> Tuple[List[NumericFinding], int, int]:
     """Run the numeric-consistency check over body text.
 
@@ -1613,15 +1613,8 @@ def check_text(
     ``(findings, numbers_extracted, claims_checked)``. Set ``latex=True``
     for ``.tex`` bodies (enables the LaTeX ``%``-comment mask).
 
-    The last two arguments are for a ``text`` assembled from several
-    files (a ``.tex`` body with its ``\\input`` children expanded):
-
-    - ``suppressed_lines`` replaces the directive scan with a ready set
-      of 1-based lines of ``text``, because a directive reaches the next
-      line of its own file rather than the next line of ``text``.
-    - ``locate`` maps a 1-based line of ``text`` to the ``(path, line)``
-      it came from. Each finding then carries that ``path`` and ``line``,
-      and messages cite ``<path>:L<line>`` in place of ``line <n>``.
+    For split TeX documents, ``locate`` maps a match's character offset to
+    its original path, line and file-local suppression state.
     """
     masked = _mask_text(text, latex=latex)
     spans = _paragraph_index(text)
@@ -1629,9 +1622,12 @@ def check_text(
     claims = _extract_claims(masked, spans)
     fractions = _extract_shapes(masked, spans, _FRACTION_RES)
     pairs = _extract_shapes(masked, spans, _PAIR_RES)
-    if suppressed_lines is None:
-        # A directive on line L suppresses claims on line L and line L+1.
+    if locate is None:
         suppressed_lines = disabled_lines_next_line(text, CHECK_NAME)
+
+        def locate(offset: int) -> _FindingLocation:
+            line = _line_of(offset, text)
+            return _FindingLocation(line, line in suppressed_lines)
 
     findings: List[NumericFinding] = []
     for claim in claims:
@@ -1662,12 +1658,14 @@ def check_text(
         if outcome is None:
             continue
         code, computed, message = outcome
-        is_suppressed = claim.line in suppressed_lines
+        position = locate(claim.start)
+        is_suppressed = position.suppressed
         findings.append(
             NumericFinding(
                 code=code,
                 severity=SEVERITY_INFO if is_suppressed else SEVERITY_WARNING,
-                line=claim.line,
+                line=position.line,
+                path=position.path,
                 claim=claim.raw,
                 claimed=claim.value,
                 computed=computed,
@@ -1684,20 +1682,7 @@ def check_text(
             )
         )
     excluded = [(c.start, c.end) for c in claims]
-    if locate is None:
-        findings.extend(_check_cross_section(masked, spans, excluded, suppressed_lines))
-        return findings, len(tokens), len(claims)
-
-    def cite(line: int) -> str:
-        path, source_line = locate(line)
-        return f"{path}:L{source_line}"
-
-    findings.extend(
-        _check_cross_section(masked, spans, excluded, suppressed_lines, cite)
-    )
-    # Translate last: the checks above order and compare lines of ``text``.
-    for finding in findings:
-        finding.path, finding.line = locate(finding.line)
+    findings.extend(_check_cross_section(masked, spans, excluded, locate))
     return findings, len(tokens), len(claims)
 
 
@@ -1735,28 +1720,25 @@ def check_numeric_consistency(
     flat = flatten_tex_inputs(body_file) if latex else None
     files: List[str] = []
     if flat is not None and len(flat.files) > 1:
-        labels = record_source_paths(version_dir, body_file, flat.files)
+        labels = record_source_paths(version_dir, flat.files)
         files = list(labels.values())
 
-        def locate(line: int) -> Tuple[str, int]:
-            origin = flat.locate(line)
-            return labels[origin.path], origin.lineno
-
-        findings, numbers, claims = check_text(
-            flat.text,
-            latex=True,
-            suppressed_lines=flat.lines_where(
-                lambda source: disabled_lines_next_line(source, CHECK_NAME)
-            ),
-            locate=locate,
+        disabled = flat.selected_lines(
+            lambda source: disabled_lines_next_line(source, CHECK_NAME)
         )
+
+        def locate(offset: int) -> _FindingLocation:
+            origin = flat.origin_at(offset)
+            return _FindingLocation(origin.lineno, origin in disabled, labels[origin.path])
+
+        findings, numbers, claims = check_text(flat.text, latex=True, locate=locate)
     else:
         # One file: ``flat.text`` is the body's own text, read as before.
         text = flat.text if flat is not None else body_file.read_text(encoding="utf-8")
         findings, numbers, claims = check_text(text, latex=latex)
     return NumericConsistencyResult(
         version_dir=version_dir.name,
-        body_path=record_body_path(version_dir, body_file),
+        body_path=files[0] if files else record_body_path(version_dir, body_file),
         numbers_extracted=numbers,
         claims_checked=claims,
         findings=findings,

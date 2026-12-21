@@ -144,6 +144,30 @@ class TestPendingGateAcrossIncludes:
         assert payload["pass"] is True
         assert _review(version_dir, "pending").critical_flags == []
 
+    def test_same_named_entry_and_child_have_distinct_evidence(self, tmp_path: Path) -> None:
+        version_dir = _thread(tmp_path, {
+            "doc/main.tex": "[PENDING rig]\n\\input{../main}\n",
+            "main.tex": "[PENDING bench]\n",
+        })
+        result = check_pending_markers(version_dir, body=Path("doc/main.tex"))
+        assert result.files == ["doc/main.tex", "main.tex"]
+        assert result.body_path == "doc/main.tex"
+        pending_marker.write_review_dir(version_dir, result)
+        assert [f.evidence_span for f in _review(version_dir, "pending").findings] == [
+            "doc/main.tex:L1", "main.tex:L1"
+        ]
+
+    def test_inline_markers_keep_file_local_suppression(self, tmp_path: Path) -> None:
+        version_dir = _thread(tmp_path, {
+            "main.tex": DISABLE_PENDING + r"[PENDING first] \input{mid} [PENDING last]",
+            "mid.tex": "[PENDING bench]",
+        })
+        result = check_pending_markers(version_dir)
+        assert [(m.path, m.line, m.suppressed) for m in result.markers] == [
+            ("main.tex", 2, True), ("mid.tex", 1, False), ("main.tex", 2, True)
+        ]
+        assert result.outstanding_sources == ["bench"]
+
     def test_nested_include_is_scanned(self, tmp_path: Path) -> None:
         files = {
             "main.tex": PREAMBLE + "\\input{sections/results}\n" + END,
@@ -253,6 +277,47 @@ RESULTS_PAIR = "\\section{Results}\n\nThe headline errors are 2.70/4.11 for lift
 
 
 class TestNumericCheckAcrossIncludes:
+    def test_value_in_inline_include_keeps_unit_and_source(self, tmp_path: Path, capsys) -> None:
+        files = {
+            "doc/main.tex": INLINE["main.tex"].replace("3.14", r"\input{../main}"),
+            "main.tex": "3.14",
+        }
+        version_dir = _thread(tmp_path, files)
+        assert numeric_consistency.main([
+            str(version_dir), "--body", "doc/main.tex", "--write-review"
+        ]) == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["numbers_extracted"] == 2
+        assert payload["files"] == ["doc/main.tex", "main.tex"]
+        finding, = payload["findings"]
+        assert finding["code"] == QUOTED_VARIANT
+        assert "main.tex:L1, a different section" in finding["message"]
+        assert _review(version_dir, "numeric").findings[0].evidence_span == "doc/main.tex:L9"
+
+    def test_inline_include_cites_value_in_child(self, tmp_path: Path) -> None:
+        files = {
+            "main.tex": INLINE["main.tex"].replace("3.14", r"\input{mean}"),
+            "mean.tex": "3.14",
+        }
+        result = check_numeric_consistency(_thread(tmp_path, files))
+        finding, = result.findings
+        assert finding.code == QUOTED_VARIANT
+        assert "mean.tex:L1" in finding.message
+        assert (finding.path, finding.line, finding.suppressed) == ("main.tex", 9, False)
+
+        # A directive in the master immediately above the inclusion only
+        # covers the master fragments on that line. Moving the directive
+        # to the value's file suppresses the same mismatch.
+        files["main.tex"] = files["main.tex"].replace(
+            "Mean turbulence", DISABLE_NUMERIC + "Mean turbulence", 1
+        )
+        result = check_numeric_consistency(_thread(tmp_path, files))
+        assert result.findings[0].suppressed is False
+        files["mean.tex"] = DISABLE_NUMERIC + "3.14\n"
+        result = check_numeric_consistency(_thread(tmp_path, files))
+        assert result.findings[0].suppressed is True
+        assert "mean.tex:L2" in result.findings[0].message
+
     def test_inline_and_split_layouts_agree(self, tmp_path: Path, capsys) -> None:
         for name, files in (("inline", INLINE), ("split", SPLIT)):
             version_dir = _thread(tmp_path / name, files)

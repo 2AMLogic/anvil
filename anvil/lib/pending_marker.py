@@ -350,9 +350,8 @@ def find_pending_markers(
     returned with ``suppressed=True`` (callers exclude them from gating).
 
     ``suppressed_lines`` replaces the directive scan with a ready set of
-    1-based lines of ``text``. The caller passes it when ``text`` was
-    assembled from several files, where a directive reaches the next line
-    of its own file rather than the next line of ``text``.
+    1-based lines of ``text``. For split bodies the caller passes an empty
+    set here and applies suppression at each marker's original location.
     """
     masked = _mask_text(text, latex=latex)
     if suppressed_lines is None:
@@ -669,19 +668,16 @@ def check_pending_markers(
     files: List[str] = []
     markers: List[PendingMarker] = []
     if flat is not None and len(flat.files) > 1:
-        labels = record_source_paths(version_dir, body_file, flat.files)
+        labels = record_source_paths(version_dir, flat.files)
         files = list(labels.values())
-        found = find_pending_markers(
-            flat.text,
-            latex=True,
-            suppressed_lines=flat.lines_where(
-                lambda source: disabled_lines_next_line(source, CHECK_NAME)
-            ),
+        disabled = flat.selected_lines(
+            lambda source: disabled_lines_next_line(source, CHECK_NAME)
         )
-        for marker in found:
-            origin = flat.locate(marker.line)
+        for marker in find_pending_markers(flat.text, latex=True, suppressed_lines=frozenset()):
+            origin = flat.origin_at(marker.start)
             markers.append(
-                replace(marker, path=labels[origin.path], line=origin.lineno)
+                replace(marker, path=labels[origin.path], line=origin.lineno,
+                        suppressed=origin in disabled)
             )
     else:
         # One file: ``flat.text`` is the body's own text, read as before.
@@ -691,7 +687,7 @@ def check_pending_markers(
         expected_sources = load_expected_pending_sources(version_dir.parent)
     return PendingMarkerResult(
         version_dir=version_dir.name,
-        body_path=record_body_path(version_dir, body_file),
+        body_path=files[0] if files else record_body_path(version_dir, body_file),
         markers=markers,
         expected_sources=expected_sources,
         files=files,
