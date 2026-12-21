@@ -23,6 +23,10 @@ collections into a typed :class:`SharePlan`:
   thread-root-shaped directory — a blow-away rebuild aimed at a
   source-of-truth directory is refused at plan time with a clear
   error (defense-in-depth on top of the marker guard in :mod:`apply`).
+  No two distinct source files may claim the same export path either
+  (issue #1662): a version-dir ``refs/<name>`` and a thread-root
+  ``refs/<name>`` both land at ``NN-<slug>/refs/<name>``, and apply
+  would have silently kept only the last copy.
 
 The plan is pure — building it never writes to disk, which is what
 makes the ``--dry-run`` flag SHA-256-verifiably side-effect-free.
@@ -33,7 +37,7 @@ from __future__ import annotations
 import fnmatch
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 from .collect import (
     REFS_DIRNAME,
@@ -227,6 +231,34 @@ def _check_out_collisions(
         )
 
 
+def _check_target_collisions(files: Sequence[FilePlan]) -> None:
+    """Refuse two distinct source files that claim one export path.
+
+    A version-dir file and a thread-root ``refs/`` file both land under
+    the same ``NN-<slug>/`` folder, so ``<version>/refs/<name>`` and
+    ``<thread>/refs/<name>`` map to the same ``target_rel``. Apply
+    copies in list order and verify only asks that a file exists at
+    each target, so the earlier copy was overwritten with every check
+    green (issue #1662). Raises ``ValueError`` naming the shared
+    destination and every source claiming it.
+    """
+    sources_by_target: Dict[Path, List[Path]] = {}
+    for fp in files:
+        sources_by_target.setdefault(fp.target_rel, []).append(fp.source)
+    for target_rel, sources in sources_by_target.items():
+        distinct = list(dict.fromkeys(sources))
+        if len(distinct) < 2:
+            continue
+        raise ValueError(
+            f"{len(distinct)} source files map to the same export path "
+            f"`{target_rel}`:\n"
+            + "".join(f"  - {source}\n" for source in distinct)
+            + "Only the last copy would reach the package. Suggested "
+            "fix: rename one of the files, or exclude one of them from "
+            "the export (`export.strip` / `export.include_refs`)."
+        )
+
+
 def _resolve_cover(
     project_dir: Path,
     config: ExportConfig,
@@ -278,8 +310,10 @@ def build_plan(
         colliding with a source-of-truth directory, an ``export.cover_as``
         colliding with a reserved top-level export-root name (the
         ``EXPORT.md`` marker, ``research/``, or a planned document
-        directory), or an ``export.cover`` path that does not resolve to
-        an existing file.
+        directory), an ``export.cover`` path that does not resolve to
+        an existing file, or two distinct source files mapped to the
+        same export path (a version-dir ``refs/`` file and a thread-root
+        ``refs/`` file of the same name — issue #1662).
     """
     project_dir = Path(project_dir).resolve()
     _check_out_collisions(project_dir, brief, config)
@@ -350,6 +384,8 @@ def build_plan(
                 Path(RESEARCH_DIRNAME),
                 config.strip,
             )
+
+    _check_target_collisions(plan.all_file_plans)
 
     return plan
 

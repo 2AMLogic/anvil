@@ -2,7 +2,8 @@
 
 Ordering semantics (`export.order` as authoritative include-list +
 ordering; unknown slug = hard error), strip filtering, include toggles,
-and the out-name collision guard.
+the out-name collision guard, and the export-target collision guard
+(two distinct sources mapped to one export path, issue #1662).
 """
 
 from __future__ import annotations
@@ -17,7 +18,10 @@ sys.path.insert(0, str(_HERE))
 
 from _project_share_skill_lib import config as config_mod  # noqa: E402
 from _project_share_skill_lib import plan as plan_mod  # noqa: E402
-from _share_fixtures import build_full_project  # noqa: E402
+from _share_fixtures import (  # noqa: E402
+    add_colliding_refs,
+    build_full_project,
+)
 
 from anvil.lib.project_brief import load_project_brief_strict  # noqa: E402
 
@@ -190,6 +194,67 @@ class TestGuards(unittest.TestCase):
             # Other docs still planned.
             ok_docs = [d for d in share_plan.docs if not d.failed]
             self.assertEqual(len(ok_docs), 2)
+
+
+class TestTargetCollisions(unittest.TestCase):
+    """Issue #1662: a version-dir file and a thread-root ``refs/`` file
+    mapped to the same export path used to overwrite one another with
+    every verify check green. It is now a plan-time hard error."""
+
+    def test_version_dir_refs_and_thread_refs_same_name_is_hard_error(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as td:
+            project = build_full_project(Path(td))
+            add_colliding_refs(project)
+            with self.assertRaises(ValueError) as ctx:
+                _plan_for(project)
+            message = str(ctx.exception)
+            self.assertIn("01-investment-memo/refs/appendix.md", message)
+            self.assertIn("investment-memo.3/refs/appendix.md", message)
+            self.assertIn("investment-memo/refs/appendix.md", message)
+
+    def test_nested_colliding_path_is_hard_error(self) -> None:
+        with TemporaryDirectory() as td:
+            project = build_full_project(Path(td))
+            add_colliding_refs(
+                project,
+                version_rel="refs/data/table.csv",
+                thread_rel="data/table.csv",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                _plan_for(project)
+            message = str(ctx.exception)
+            self.assertIn("01-investment-memo/refs/data/table.csv", message)
+            self.assertIn("investment-memo.3/refs/data/table.csv", message)
+            self.assertIn("investment-memo/refs/data/table.csv", message)
+
+    def test_same_ref_name_in_different_docs_is_not_a_collision(self) -> None:
+        """The check keys on the full export path, not the basename:
+        each doc folder gets its own ``refs/`` copy."""
+        with TemporaryDirectory() as td:
+            project = build_full_project(Path(td))
+            deck_refs = project / "series-a-deck" / "refs"
+            deck_refs.mkdir()
+            (deck_refs / "notes.md").write_text(
+                "# Deck ref notes\n", encoding="utf-8"
+            )
+            rels = _target_rels(_plan_for(project))
+            self.assertIn("00-series-a-deck/refs/notes.md", rels)
+            self.assertIn("01-investment-memo/refs/notes.md", rels)
+
+    def test_include_refs_false_leaves_only_the_version_dir_copy(self) -> None:
+        with TemporaryDirectory() as td:
+            project = build_full_project(Path(td))
+            add_colliding_refs(project)
+            share_plan = _plan_for(project, include_refs=False)
+            hits = [
+                fp
+                for fp in share_plan.all_file_plans
+                if str(fp.target_rel) == "01-investment-memo/refs/appendix.md"
+            ]
+            self.assertEqual(len(hits), 1)
+            self.assertIn("investment-memo.3", str(hits[0].source))
 
 
 class TestCover(unittest.TestCase):
