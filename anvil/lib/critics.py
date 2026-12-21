@@ -460,6 +460,9 @@ _MEMO_DECISION = re.compile(
 _MEMO_NO_GO_VERDICT = re.compile(
     r"\*?\*?Verdict\*?\*?:\s*`?NO[-_]GO`?", re.IGNORECASE
 )
+_MEMO_FLAG_NOT_RAISED = re.compile(
+    r"^[*_`]*not\s+raised\b", re.IGNORECASE
+)
 
 
 def _adapt_memo_legacy(critic_dir: Path) -> Review:
@@ -581,6 +584,10 @@ def _parse_memo_critical_flags(text: str) -> List[CriticalFlag]:
     ``## Critical flags`` heading (or similar). We extract any non-empty
     bullet under such a section as a CriticalFlag with type=tag,
     justification=full bullet text.
+
+    A bullet whose disposition — the text after its ``label:`` colon —
+    opens with the explicit phrase ``not raised`` records a flag type the
+    reviewer checked and did not raise (issue #1650); it yields no flag.
     """
     flags: List[CriticalFlag] = []
     # Find a critical-flags section heading.
@@ -598,6 +605,8 @@ def _parse_memo_critical_flags(text: str) -> List[CriticalFlag]:
         # Bullet under critical-flags section.
         if stripped.startswith(("- ", "* ")):
             body = stripped[2:].strip()
+            if _MEMO_FLAG_NOT_RAISED.match(_flag_disposition(body)):
+                continue
             # Try to extract a leading "**type**:" or "type:" prefix.
             tag_match = re.match(
                 r"\*?\*?(?P<tag>[\w\- ]+?)\*?\*?\s*[:\-]\s*(?P<body>.+)$",
@@ -613,6 +622,16 @@ def _parse_memo_critical_flags(text: str) -> List[CriticalFlag]:
                 CriticalFlag(type=tag, justification=justification)
             )
     return flags
+
+
+def _flag_disposition(body: str) -> str:
+    """Return the disposition text of a critical-flag bullet (issue #1650).
+
+    The disposition follows the bullet's ``label:`` colon; a bullet with
+    no colon is all disposition.
+    """
+    _, sep, disposition = body.partition(":")
+    return disposition.strip() if sep else body
 
 
 def _strip_emphasis(cell: str) -> str:
@@ -715,6 +734,13 @@ _parse_memo_scoring_table = parse_memo_scoring_table
 
 # --- ip-uspto legacy adapter ------------------------------------------------
 
+# Older provisional scorecards use a bare JSON null for unowned dimensions.
+# The versioned rubric still assigns each of those dimensions a maximum.
+_PROVISIONAL_V1_WEIGHTS = {
+    "1": 8, "2": 6, "3": 5, "4": 5, "5": 4,
+    "6": 5, "7": 3, "8": 3, "9": 6,
+}
+
 
 def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     """Bridge: read _summary.md + findings.md + _meta.json into a Review."""
@@ -727,7 +753,7 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     # dimension.
     summary_data = _extract_ip_uspto_summary_json(summary_md)
 
-    scores = _parse_ip_uspto_dimensions(summary_data)
+    scores = _parse_ip_uspto_dimensions(summary_data, meta.get("rubric_id"))
     if not scores:
         # Table-shaped machine-summary (the ip-uspto-provisional shape:
         # one ```json rubric block whose "dimensions" is a COUNT, plus a
@@ -766,23 +792,29 @@ def _extract_ip_uspto_summary_json(text: str) -> dict:
     return json.loads(m.group(1))
 
 
-def _parse_ip_uspto_dimensions(data: dict) -> List[Score]:
+def _parse_ip_uspto_dimensions(
+    data: dict, rubric_id: Optional[str] = None
+) -> List[Score]:
     dims = data.get("dimensions", {})
     if not isinstance(dims, dict):
         # The rubric block's "dimensions" is a COUNT (e.g. 9), not a
         # scorecard map — not an error; the table fallback in
         # _adapt_ip_uspto_legacy covers that shape (issue #1498).
         return []
+    rubric = data.get("rubric")
+    if isinstance(rubric, dict):
+        rubric_id = rubric.get("id", rubric_id)
+    weights = _PROVISIONAL_V1_WEIGHTS if rubric_id == "anvil-ip-provisional-v1" else {}
     scores: List[Score] = []
     for name, entry in dims.items():
         if entry is None:
             # Unowned by this critic; emit a null-scored row so the
             # aggregator can still see the dimension if every critic
             # leaves it null.
-            scores.append(Score(dimension=name, score=None, max=5))
+            scores.append(Score(dimension=name, score=None, max=weights.get(name, 5)))
             continue
         score_val = entry.get("score")
-        weight = entry.get("weight", 5)
+        weight = entry.get("weight", weights.get(name, 5))
         scores.append(
             Score(
                 dimension=name,
