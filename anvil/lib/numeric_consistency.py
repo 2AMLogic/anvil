@@ -196,6 +196,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from anvil.lib.body_resolution import record_body_path, resolve_body_path
+from anvil.lib.lint_disable import disabled_lines_next_line
 from anvil.lib.review_schema import (
     CriticalFlag,
     Finding,
@@ -251,11 +252,6 @@ REL_TOLERANCE = 0.05
 # Year heuristic: bare 4-digit integers in this range are calendar years,
 # not quantities — excluded from candidate pools.
 _YEAR_MIN, _YEAR_MAX = 1900, 2100
-
-# Suppression directive (shared shape with render_gate / parity).
-_LINT_DISABLE_RE = re.compile(
-    r"<!--\s*anvil-lint-disable:\s*(?P<rules>[a-zA-Z0-9_,\-\s]+?)\s*-->",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -806,23 +802,6 @@ def within_tolerance(claimed: float, computed: float) -> bool:
     if computed != 0 and diff / abs(computed) <= REL_TOLERANCE:
         return True
     return False
-
-
-def _suppressed_lines(text: str) -> frozenset:
-    """1-based line numbers covered by a numeric_consistency lint-disable.
-
-    A directive on line L suppresses claims on line L and line L+1
-    (same-line or line-immediately-above placement, per the memo
-    lint-disable convention).
-    """
-    suppressed = set()
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        for m in _LINT_DISABLE_RE.finditer(line):
-            rules = {r.strip() for r in m.group("rules").split(",")}
-            if CHECK_NAME in rules:
-                suppressed.add(lineno)
-                suppressed.add(lineno + 1)
-    return frozenset(suppressed)
 
 
 # ---------------------------------------------------------------------------
@@ -1583,7 +1562,8 @@ def check_text(text: str, *, latex: bool = False) -> Tuple[List[NumericFinding],
     claims = _extract_claims(masked, spans)
     fractions = _extract_shapes(masked, spans, _FRACTION_RES)
     pairs = _extract_shapes(masked, spans, _PAIR_RES)
-    suppressed_lines = _suppressed_lines(text)
+    # A directive on line L suppresses claims on line L and line L+1.
+    suppressed_lines = disabled_lines_next_line(text, CHECK_NAME)
 
     findings: List[NumericFinding] = []
     for claim in claims:
