@@ -80,11 +80,11 @@ it means" becomes one screen:
 - **`.review/` sidecar** (`versions` mode only, unless `--no-review-overlay`):
   every critic sibling of each displayed revision (`anvil.lib.critics
   .discover_critics` / `load_review`) is translated into per-dimension
-  score notes and per-finding notes. A `.latest` pin is followed to its
-  numbered target first (`lib/sources.py::resolve_critic_base`): the
-  `.latest` family advances per suffix, so discovering beside the alias
-  could show revision 2's score on an unreviewed revision 3 or hide a
-  review that exists (#1645). A note anchors to a line when the
+  score notes and per-finding notes. When a `.latest` symlink selects a
+  revision, each pane uses its numbered target for both the body and
+  critic discovery. The body and review stay on the selected revision
+  even if the symlink advances during the run (#1645).
+  A note anchors to a line when the
   critic's `evidence_span` carries one (the documented
   `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`);
   otherwise it renders as a document-level note in an "unanchored"

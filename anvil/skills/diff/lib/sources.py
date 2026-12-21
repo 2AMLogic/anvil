@@ -8,9 +8,8 @@ module is filesystem-shape-only, mirroring ``anvil.lib.critics
 1. **Version dirs** — ``resolve_version_pair`` resolves ``{thread}.{N}``
    vs ``{thread}.{N+1}`` through ``anvil.lib.latest_resolution
    .resolve_latest`` (so an operator's ``.latest`` pin is honored), then
-   ``resolve_body_file`` locates each version dir's body file.
-   ``resolve_critic_base`` maps a selected path to the directory its
-   critic siblings are named after (a ``.latest`` symlink's target).
+   ``resolve_version_dir`` follows each selected symlink so
+   ``resolve_body_file`` and critic discovery use the same version dir.
 2. **A deslop run** — ``resolve_deslop_pair`` diffs an origin file against
    the ``emit/cleaned.txt`` a deslop thread wrote, surfacing
    ``emit/rationale.md`` when present.
@@ -34,7 +33,7 @@ __all__ = [
     "resolve_body_file",
     "enumerate_versions",
     "resolve_version_pair",
-    "resolve_critic_base",
+    "resolve_version_dir",
     "resolve_deslop_pair",
 ]
 
@@ -197,24 +196,14 @@ def resolve_version_pair(
     return from_path, to_path
 
 
-def resolve_critic_base(version_dir: Path) -> Path:
-    """Return the directory whose ``.<tag>/`` siblings hold a version's reviews.
+def resolve_version_dir(version_dir: Path) -> Path:
+    """Follow a selected version symlink to its directory target (#1645).
 
-    :func:`resolve_version_pair` returns the ``<slug>.latest`` alias
-    itself when an operator's pin selected it, so the pin is honored and
-    reported. Critic discovery, though, names siblings after the basename
-    it is given (``anvil.lib.critics.discover_critics``), and the
-    ``.latest`` family is maintained per suffix: ``<slug>.latest`` can
-    point at revision 3 while ``<slug>.latest.review`` still points at
-    revision 2's review, or at nothing. Discovering beside the alias
-    therefore shows an old score on an unreviewed draft, or hides a review
-    that exists (issue #1645). A symlink's target names the siblings
-    instead, so the pane shows the review of the revision it displays.
-
-    A real ``<slug>.latest`` *directory* has no target; its siblings are
-    discovered beside it, as before. A path that is not a symlink is
-    returned unchanged. Non-throwing: a target that cannot be resolved,
-    or is not a directory, falls back to ``version_dir``.
+    Use the returned directory for both the body and critic discovery.
+    Critic siblings are named after the directory, and a version symlink
+    can advance between reads. The selected path is returned as-is for
+    real directories (including a real ``<slug>.latest`` directory) and
+    when the target cannot be resolved or verified as a directory.
     """
 
     version_dir = Path(version_dir)
@@ -222,11 +211,11 @@ def resolve_critic_base(version_dir: Path) -> Path:
         if not version_dir.is_symlink():
             return version_dir
         target = version_dir.resolve()
+        if target.is_dir():
+            return target
     except (OSError, RuntimeError):
         return version_dir
-    if not target.is_dir():
-        return version_dir
-    return target
+    return version_dir
 
 
 def resolve_deslop_pair(

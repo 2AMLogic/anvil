@@ -299,6 +299,41 @@ class TestCliVersionsModeReviewSelection(unittest.TestCase):
             self.assertEqual(default, {"left": [], "right": [_note("acme.2")]})
             self.assertEqual(default, explicit)
 
+    def test_advancing_body_symlink_keeps_body_and_review_on_same_revision(self) -> None:
+        from unittest import mock
+
+        from anvil.lib.latest_resolution import update_latest_symlinks
+
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=2, reviewed=(2,))
+            update_latest_symlinks(thread_dir, "acme")
+            new_version = thread_dir / "acme.3"
+            read_text = cli._read_text
+
+            def publish_before_read(path: Path) -> str:
+                if not new_version.exists():
+                    new_version.mkdir()
+                    (new_version / "acme.md").write_text(
+                        "Revision 3 opening line.\nSecond line.\n", encoding="utf-8"
+                    )
+                    update_latest_symlinks(thread_dir, "acme")
+                return read_text(path)
+
+            with mock.patch.object(cli, "_read_text", side_effect=publish_before_read):
+                html = _render_versions(thread_dir)
+
+            self.assertEqual((thread_dir / "acme.latest").resolve(), new_version.resolve())
+            self.assertEqual(_pane_notes(html), {"left": [], "right": [_note("acme.2")]})
+            right_pane = next(
+                match.group("body")
+                for match in _PANE_RE.finditer(html)
+                if match.group("side") == "right"
+            )
+            right_text = re.sub(r"<[^>]+>", "", right_pane)
+            self.assertIn("Revision 2 opening line.", right_text)
+            self.assertNotIn("Revision 3 opening line.", right_text)
+
     def test_real_latest_directory_keeps_discovery_beside_it(self) -> None:
         with TemporaryDirectory() as td:
             thread_dir = Path(td)
