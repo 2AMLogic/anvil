@@ -102,7 +102,8 @@ top-level PDFs (SHA-256).
 
 Hard errors at this step: `export.order` naming a slug not in `documents:`;
 `export.out` colliding with a document slug, `research/`, or `refs/`;
-`export.cover` not resolving to an existing file under the project root;
+`export.cover` missing or reaching the file through the output directory
+(including through a symlink);
 `export.cover_as` colliding with a reserved top-level export-root name —
 the `EXPORT.md` marker, `research/`, or a planned `NN-<slug>/` doc
 directory.
@@ -172,6 +173,9 @@ the rebuild was refused, verification failed, or any doc failed to resolve
 - `export.order` slug not in `documents:`: hard-fail naming the slug.
 - `export.cover` set but not resolving to an existing file under the
   project root (issue #757): hard-fail at plan time, no writes.
+- If looking up the cover traverses `export.out`, even through a chain of
+  symlinks, planning stops before the rebuild. Move the note outside the output directory and
+  update `export.cover` in `BRIEF.md`.
 - `export.cover_as` colliding with the `EXPORT.md` marker, `research/`, or
   a planned `NN-<slug>/` doc directory (issue #757): hard-fail at plan
   time, no writes.
