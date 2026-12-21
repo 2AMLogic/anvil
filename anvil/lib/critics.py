@@ -16,7 +16,11 @@ for Anvil. It handles:
   (``verdict.md`` + ``scoring.md`` + ``comments.md``) and the ip-uspto
   hybrid (``_summary.md`` + ``findings.md`` + ``_meta.json``) and emitting
   a ``Review`` so existing skill output remains discoverable while the
-  per-skill migration to ``_review.json`` is rolled out separately.
+  per-skill migration to ``_review.json`` is rolled out separately. An
+  ip-uspto-shaped sibling that carries no scorecard but records
+  ``audit_clean`` — the audit commands' shape (issue #1677) — is bridged
+  as an ``unscored`` review: no rubric dimension, no critical flag when
+  clean, one blocking flag pointing at ``verdict.md`` when not.
 
 Discovery precedence: when a critic sibling directory contains both
 ``_review.json`` and one of the legacy file triples, the canonical JSON
@@ -95,7 +99,7 @@ import re
 import sys
 import warnings
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, Iterator, List, Optional, Tuple
 
 from anvil.lib.review_schema import (
     AggregatedReview,
@@ -205,7 +209,9 @@ def load_review(critic_dir: Path) -> Review:
     2. Else if the memo prose triple exists, run the memo legacy adapter
        and emit ``DeprecationWarning``.
     3. Else if the ip-uspto triple exists, run the ip-uspto legacy adapter
-       and emit ``DeprecationWarning``.
+       and emit ``DeprecationWarning``. A sibling with no scorecard that
+       records ``audit_clean`` comes back ``unscored`` with the audit's
+       critical flag(s) (issue #1677).
     4. Else raise ``CriticDiscoveryError``.
 
     Raises ``pydantic.ValidationError`` on schema violation; raises
@@ -734,8 +740,6 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
         # 5-column scorecard table) — reuse the memo table parser
         # (issue #1498).
         scores = parse_memo_scoring_table(summary_md)
-    critical_flags = _parse_ip_uspto_critical_flags(summary_data)
-    findings = _parse_ip_uspto_findings(findings_md)
 
     # ip-uspto's _summary.md typically does not carry total/threshold; the
     # aggregator computes total downstream. We do not invent values. When
@@ -745,6 +749,20 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     threshold = summary_data.get("advance_threshold")
     if threshold is None:
         threshold = meta.get("advance_threshold")
+
+    if not scores:
+        # No scorecard at all: an audit sibling records a verdict, not
+        # rubric dimensions (issue #1677). Bridge the verdict instead of
+        # emitting an invalid empty scorecard.
+        audit_clean = _read_audit_clean(critic_dir, summary_md)
+        if audit_clean is not None:
+            return _adapt_unscored_audit(
+                critic_dir, meta, findings_md, threshold, audit_clean
+            )
+
+    critical_flags = _parse_ip_uspto_critical_flags(summary_data)
+    findings = _parse_ip_uspto_findings(findings_md)
+
     return Review(
         schema_version="1",
         kind=Kind.JUDGMENT,
@@ -758,12 +776,106 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     )
 
 
+# The ``audit_clean`` verdict line the audit commands write to verdict.md.
+# The commands' prose spells it three ways — ``**audit_clean: true.**``,
+# ``**audit_clean: TRUE**`` and `` `audit_clean: true` `` — so the label,
+# the value and any wrapping emphasis or backticks are tolerated the same
+# way the memo verdict fields are (issue #912). First match wins, like
+# ``parse_memo_verdict_total``.
+_AUDIT_CLEAN_LINE = re.compile(
+    r"\*?\*?audit_clean\*?\*?\s*:\s*`?[*_]{0,2}(true|false)[*_]{0,2}`?",
+    re.IGNORECASE,
+)
+
+# CriticalFlag type the adapter raises for ``audit_clean: false``. The
+# prose records only that at least one audit flag fired, not which, so
+# the flag points at the sibling's verdict.md for the list.
+AUDIT_NOT_CLEAN_FLAG_TYPE = "audit_not_clean"
+
+
+def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
+    """Return the sibling's recorded ``audit_clean``, or ``None`` if none.
+
+    A ``_summary.md`` JSON block carrying the field is the
+    machine-readable record and wins (the first block that has it); the
+    ``verdict.md`` line is read only when no block does — the memoir
+    ``corpus-audit`` sibling records it there alone. A non-bool value in
+    a block is not a record and falls through the same way.
+    """
+    for block in _iter_summary_json_blocks(summary_md):
+        if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):
+            return block["audit_clean"]
+    verdict_path = critic_dir / "verdict.md"
+    if not verdict_path.exists():
+        return None
+    m = _AUDIT_CLEAN_LINE.search(verdict_path.read_text())
+    if not m:
+        return None
+    return m.group(1).lower() == "true"
+
+
+def _adapt_unscored_audit(
+    critic_dir: Path,
+    meta: dict,
+    findings_md: str,
+    threshold: Optional[int],
+    audit_clean: bool,
+) -> Review:
+    """Bridge an audit sibling's ``audit_clean`` verdict into a Review.
+
+    The audit owns no rubric dimension, so the review carries ``scores=[]
+    `` with ``unscored=True`` (the schema's existing state for a review
+    that honestly owns none) rather than a placeholder row that would
+    land in the aggregate. A clean audit raises no critical flag; an
+    unclean one raises a single blocking flag that points at the file
+    naming the flag(s) it raised. Findings are parsed from ``findings.md``
+    exactly as for a scored sibling.
+    """
+    target = "verdict.md"
+    if not (critic_dir / target).exists():
+        target = "_summary.md"
+    pointer = f"{critic_dir.name}/{target}"
+    critical_flags: List[CriticalFlag] = []
+    if not audit_clean:
+        critical_flags.append(
+            CriticalFlag(
+                type=AUDIT_NOT_CLEAN_FLAG_TYPE,
+                justification=(
+                    "audit_clean: false — this audit recorded at least one "
+                    f"unresolved critical flag; see {pointer} for the "
+                    "flag(s) raised."
+                ),
+                evidence_span=pointer,
+            )
+        )
+    return Review(
+        schema_version="1",
+        kind=Kind.JUDGMENT,
+        version_dir=_infer_version_dir(critic_dir),
+        critic_id=meta.get("critic", _infer_critic_id(critic_dir)),
+        model=meta.get("model"),
+        scores=[],
+        findings=_parse_ip_uspto_findings(findings_md),
+        critical_flags=critical_flags,
+        threshold=threshold,
+        unscored=True,
+    )
+
+
+_SUMMARY_JSON_BLOCK = re.compile(r"```json\s*(\{.+?\})\s*```", re.DOTALL)
+
+
+def _iter_summary_json_blocks(text: str) -> Iterator[dict]:
+    """Yield every parsed ```json ...``` block in a _summary.md, in order."""
+    for m in _SUMMARY_JSON_BLOCK.finditer(text):
+        yield json.loads(m.group(1))
+
+
 def _extract_ip_uspto_summary_json(text: str) -> dict:
     """Pull the first ```json ... ``` block out of _summary.md."""
-    m = re.search(r"```json\s*(\{.+?\})\s*```", text, re.DOTALL)
-    if not m:
-        return {}
-    return json.loads(m.group(1))
+    for data in _iter_summary_json_blocks(text):
+        return data
+    return {}
 
 
 def _parse_ip_uspto_dimensions(data: dict) -> List[Score]:
@@ -1310,6 +1422,7 @@ __all__ = [
     "CANONICAL_REVIEW_FILENAME",
     "LEGACY_MEMO_FILES",
     "LEGACY_IP_USPTO_FILES",
+    "AUDIT_NOT_CLEAN_FLAG_TYPE",
     "CriticDiscoveryError",
     "discover_critics",
     "load_review",

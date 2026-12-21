@@ -1,0 +1,419 @@
+"""Tests for the audit-sibling branch of the ip-uspto legacy adapter (#1677).
+
+The audit commands (``memoir-audit``, ``spec-audit``, ``primer-audit``)
+write prose plus ``_meta.json`` and record their result as an
+``audit_clean`` field; none of them scores a rubric dimension. Their
+siblings carry the ip-uspto legacy triple (``_summary.md`` +
+``findings.md`` + ``_meta.json``), so ``load_review`` routed them to the
+ip-uspto adapter, which found no scorecard, emitted an empty ``scores``
+list and failed validation — every example audit in the repo was
+unparsable, and an audit's result never reached the aggregate.
+
+Covers:
+
+- Every example sibling under ``anvil/skills/*/examples/`` that records
+  ``audit_clean`` loads as an unscored review with no critical flag.
+- ``audit_clean: false`` loads with one blocking critical flag that
+  points at the sibling's ``verdict.md``, and the aggregate over that
+  audit and its review has the review's dimension rows and no others.
+- The three prose spellings of the ``verdict.md`` line, and the
+  ``_summary.md``-block-before-``verdict.md`` read order.
+- A scorecard, when present, still wins over ``audit_clean``; a sibling
+  with neither is still rejected exactly as before.
+- ``python -m anvil.lib.critics`` no longer reports the audit sibling as
+  unparsable.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from anvil.lib.convergence import blocking_critical_flags
+from anvil.lib.critics import aggregate, load_review, main
+from anvil.lib.review_schema import Review, Verdict
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+EXAMPLES_ROOT = REPO_ROOT / "anvil" / "skills"
+
+SPEC_EXAMPLE_DIR = (
+    EXAMPLES_ROOT / "spec" / "examples" / "botho-bridge-spec" / "botho-bridge-spec"
+)
+
+# The four example audit siblings that record ``audit_clean`` today. The
+# parametrized test collects dynamically so a new example is covered the
+# moment it lands; this set only guards against the collection going
+# vacuous.
+KNOWN_AUDIT_SIBLINGS = {
+    "00-introduction.1.audit",
+    "00-introduction.1.corpus-audit",
+    "botho-bridge-spec.2.audit",
+    "botho-from-the-basics.3.audit",
+}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _records_audit_clean(critic_dir: Path) -> bool:
+    for name in ("_summary.md", "verdict.md"):
+        path = critic_dir / name
+        if path.exists() and "audit_clean" in path.read_text(encoding="utf-8"):
+            return True
+    return False
+
+
+def _example_audit_siblings() -> list[Path]:
+    found: list[Path] = []
+    for pattern in ("*/examples/**/*.audit", "*/examples/**/*.corpus-audit"):
+        for critic_dir in sorted(EXAMPLES_ROOT.glob(pattern)):
+            if _records_audit_clean(critic_dir):
+                found.append(critic_dir)
+    return found
+
+
+def _write_audit_dir(
+    critic_dir: Path,
+    *,
+    summary_blocks: list[dict] | None = None,
+    verdict: str | None = None,
+    findings: str = "# Findings\n",
+    meta: dict | None = None,
+) -> Path:
+    critic_dir.mkdir(parents=True, exist_ok=True)
+    parts = ["# Audit summary\n"]
+    for block in summary_blocks or []:
+        parts.append("```json\n" + json.dumps(block, indent=2) + "\n```\n")
+    (critic_dir / "_summary.md").write_text("\n".join(parts), encoding="utf-8")
+    if verdict is not None:
+        (critic_dir / "verdict.md").write_text(verdict, encoding="utf-8")
+    (critic_dir / "findings.md").write_text(findings, encoding="utf-8")
+    (critic_dir / "_meta.json").write_text(
+        json.dumps(
+            meta
+            if meta is not None
+            else {
+                "critic": "audit",
+                "role": "spec-audit.md",
+                "model": "claude-opus-4-8",
+                "schema_version": 1,
+                "scorecard_kind": "human-verdict",
+                "rubric_id": "anvil-spec-v1",
+                "rubric_total": 44,
+                "advance_threshold": 39,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return critic_dir
+
+
+def _load_quietly(critic_dir: Path) -> Review:
+    with pytest.warns(DeprecationWarning):
+        return load_review(critic_dir)
+
+
+# ---------------------------------------------------------------------------
+# Every example audit sibling that records audit_clean
+# ---------------------------------------------------------------------------
+
+
+def test_example_collection_covers_the_known_audit_siblings():
+    names = {d.name for d in _example_audit_siblings()}
+    assert KNOWN_AUDIT_SIBLINGS <= names, names
+
+
+@pytest.mark.parametrize(
+    "critic_dir", _example_audit_siblings(), ids=lambda d: d.name
+)
+def test_example_audit_sibling_loads_unscored_and_clean(critic_dir):
+    review = _load_quietly(critic_dir)
+
+    assert review.unscored is True
+    assert review.scores == []
+    assert review.critical_flags == []
+    assert review.critic_id == json.loads(
+        (critic_dir / "_meta.json").read_text(encoding="utf-8")
+    )["critic"]
+    assert review.version_dir == critic_dir.name.rsplit(".", 1)[0]
+
+
+def test_spec_example_audit_echoes_its_threshold_and_invents_no_score():
+    critic_dir = SPEC_EXAMPLE_DIR / "botho-bridge-spec.2.audit"
+    review = _load_quietly(critic_dir)
+
+    assert review.scores == []
+    assert review.total is None
+    assert review.verdict is None
+    assert review.threshold == 39
+
+
+def test_primer_example_audit_carries_its_findings():
+    critic_dir = (
+        EXAMPLES_ROOT
+        / "primer"
+        / "examples"
+        / "botho"
+        / "botho-from-the-basics"
+        / "botho-from-the-basics.3.audit"
+    )
+    review = _load_quietly(critic_dir)
+
+    assert review.findings, "findings.md rows should still be parsed as today"
+    assert review.threshold == 35
+
+
+# ---------------------------------------------------------------------------
+# audit_clean: false
+# ---------------------------------------------------------------------------
+
+
+def _copy_spec_example(tmp_path: Path, *, audit_clean: bool) -> Path:
+    version_dir = tmp_path / "botho-bridge-spec.2"
+    version_dir.mkdir()
+    audit_dir = shutil.copytree(
+        SPEC_EXAMPLE_DIR / "botho-bridge-spec.2.audit",
+        tmp_path / "botho-bridge-spec.2.audit",
+    )
+    shutil.copytree(
+        SPEC_EXAMPLE_DIR / "botho-bridge-spec.2.review",
+        tmp_path / "botho-bridge-spec.2.review",
+    )
+
+    token_true = json.dumps(True)
+    token_false = json.dumps(False)
+    summary_path = audit_dir / "_summary.md"
+    summary = summary_path.read_text(encoding="utf-8")
+    head, sep, tail = summary.partition('"audit_clean": true')
+    assert sep, "example no longer records audit_clean in its _summary.md block"
+    summary_path.write_text(
+        head
+        + '"audit_clean": '
+        + (token_true if audit_clean else token_false)
+        + tail,
+        encoding="utf-8",
+    )
+
+    verdict_path = audit_dir / "verdict.md"
+    verdict = verdict_path.read_text(encoding="utf-8")
+    head, sep, tail = verdict.partition("**audit_clean: TRUE**")
+    assert sep, "example no longer records audit_clean in its verdict.md"
+    verdict_path.write_text(
+        head
+        + ("**audit_clean: TRUE**" if audit_clean else "**audit_clean: FALSE**")
+        + tail,
+        encoding="utf-8",
+    )
+    return version_dir
+
+
+def test_pristine_copy_of_spec_audit_is_clean(tmp_path):
+    _copy_spec_example(tmp_path, audit_clean=True)
+
+    audit = _load_quietly(tmp_path / "botho-bridge-spec.2.audit")
+    review = _load_quietly(tmp_path / "botho-bridge-spec.2.review")
+    agg = aggregate([audit, review])
+
+    assert audit.unscored is True
+    assert audit.critical_flags == []
+    assert [cf.type for cf in blocking_critical_flags(agg.critical_flags)] == [
+        cf.type for cf in blocking_critical_flags(review.critical_flags)
+    ]
+
+
+def test_audit_clean_false_loads_with_a_blocking_critical_flag(tmp_path):
+    _copy_spec_example(tmp_path, audit_clean=False)
+
+    audit = _load_quietly(tmp_path / "botho-bridge-spec.2.audit")
+    review = _load_quietly(tmp_path / "botho-bridge-spec.2.review")
+    agg = aggregate([audit, review])
+
+    assert audit.unscored is True
+    assert audit.scores == []
+    assert len(audit.critical_flags) == 1
+    flag = audit.critical_flags[0]
+    assert flag.type == "audit_not_clean"
+    assert flag.evidence_span == "botho-bridge-spec.2.audit/verdict.md"
+    assert "botho-bridge-spec.2.audit/verdict.md" in flag.justification
+
+    assert agg.verdict == Verdict.BLOCK
+    assert flag.type in {cf.type for cf in blocking_critical_flags(agg.critical_flags)}
+    assert [s.dimension for s in agg.scores] == [
+        s.dimension for s in review.scores
+    ]
+    assert len(agg.scores) == 9
+    assert agg.total == aggregate([review]).total
+    assert agg.critic_ids == ["audit", "review"]
+
+
+def test_cli_no_longer_skips_the_example_audit_sibling(capsys):
+    rc = main([str(SPEC_EXAMPLE_DIR / "botho-bridge-spec.2")])
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert "skipping unparsable critic dir" not in captured.err
+    assert "critics found: audit, review" in captured.out
+
+
+# ---------------------------------------------------------------------------
+# Prose spellings and read order
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        "# Verdict\n\n**audit_clean: true.**\n",
+        "# Verdict\n\n**audit_clean: TRUE**\n",
+        "# Verdict\n\n`audit_clean: true`\n",
+        "verdict line: *audit_clean*: `true`\n",
+    ],
+)
+def test_verdict_line_spellings_read_clean(tmp_path, verdict):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"total_claims": 5, "verified": 5}],
+        verdict=verdict,
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert review.unscored is True
+    assert review.critical_flags == []
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        "# Verdict\n\n**audit_clean: false.**\n",
+        "# Verdict\n\n**audit_clean: FALSE**\n",
+        "# Verdict\n\n`audit_clean: false`\n",
+    ],
+)
+def test_verdict_line_spellings_read_flagged(tmp_path, verdict):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"total_claims": 5, "verified": 3}],
+        verdict=verdict,
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert review.unscored is True
+    assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
+
+
+def test_summary_block_is_read_before_the_verdict_line(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[
+            {"critic": "audit", "audit_clean": True, "factual_findings": 2},
+            {"spec_ref": {"ran": True, "contradiction_flags": 0}},
+        ],
+        verdict="# Verdict\n\n**audit_clean: FALSE**\n",
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert review.critical_flags == []
+
+
+def test_audit_clean_in_a_later_summary_block_is_found(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[
+            {"provenance_summary": {"total_claims": 5}},
+            {"critic": "corpus-audit", "audit_clean": False},
+        ],
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
+
+
+def test_flag_points_at_summary_when_the_sibling_wrote_no_verdict(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"critic": "audit", "audit_clean": False}],
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert review.critical_flags[0].evidence_span == "thread.1.audit/_summary.md"
+    assert "thread.1.audit/_summary.md" in review.critical_flags[0].justification
+
+
+def test_non_bool_audit_clean_in_summary_falls_through_to_verdict(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"audit_clean": "true"}],
+        verdict="# Verdict\n\n**audit_clean: false**\n",
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
+
+
+# ---------------------------------------------------------------------------
+# What must not change
+# ---------------------------------------------------------------------------
+
+
+def test_scorecard_still_wins_over_audit_clean(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.review",
+        summary_blocks=[
+            {
+                "dimensions": {
+                    "1_normative_correctness": {"score": 7, "weight": 7},
+                },
+                "audit_clean": False,
+            }
+        ],
+        meta={
+            "critic": "review",
+            "advance_threshold": 39,
+        },
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert review.unscored is False
+    assert [s.dimension for s in review.scores] == ["1_normative_correctness"]
+    assert review.critical_flags == []
+
+
+def test_sibling_with_no_scorecard_and_no_audit_clean_is_still_rejected(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"dimensions": 9, "claims_checked": 3}],
+        verdict="# Verdict\n\n**Critical flags: none.**\n",
+    )
+
+    with pytest.warns(DeprecationWarning), pytest.raises(ValidationError):
+        load_review(critic_dir)
+
+
+def test_findings_are_parsed_from_findings_md(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"critic": "audit", "audit_clean": True}],
+        findings=(
+            "# Findings\n\n"
+            "1. major: M-1 scalar code_ref glob is a tooling limitation.\n"
+            "2. minor: N-1 size tension behind the ~5 KB figure.\n"
+            "No findings row here.\n"
+        ),
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert [f.severity for f in review.findings] == ["major", "minor"]
