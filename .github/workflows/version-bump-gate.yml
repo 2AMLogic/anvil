@@ -146,11 +146,9 @@ jobs:
           MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           # The marker is read from the PR body by the script; the script
           # separately scans commit messages between base and head with no
-          # extra plumbing. --tip (#1508): base.sha is the PR's merge point,
-          # not the base branch's tip at merge time, so a sibling PR that
-          # bumped VERSION on main after this branched is invisible to --base
-          # alone. --tip makes the script also require a VERSION strictly
-          # newer than main's.
+          # extra plumbing. base.sha is the base branch's tip at event time.
+          # The script diffs from the merge base to isolate the PR's changes.
+          # --tip checks a PR's VERSION bump against the fetched base tip.
         run: |
           set -euo pipefail
           case "$EVENT_NAME" in
