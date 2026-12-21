@@ -384,6 +384,20 @@ def test_later_sections_do_not_override_the_current_verdict(tmp_path):
     assert _load_quietly(critic_dir).critical_flags == []
 
 
+@pytest.mark.parametrize("heading", ["## Verdict", "### **Current verdict**"])
+def test_explicit_verdict_heading_outranks_history_in_the_preamble(tmp_path, heading):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.corpus-audit",
+        verdict="The previous audit recorded\n`audit_clean: true`.\n\n"
+        f"{heading}\n\n**audit_clean: false.**\n",
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
+    assert aggregate([review]).verdict == Verdict.BLOCK
+
+
 @pytest.mark.parametrize(
     "before",
     [

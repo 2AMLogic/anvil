@@ -815,6 +815,12 @@ _AUDIT_CLEAN_LINE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _VERDICT_SECTION_BOUNDARY = re.compile(r"(?=^[ ]{0,3}#{1,6}(?:[ \t]|$))", re.MULTILINE)
+# A heading that names the current verdict (``## Verdict``), as opposed to a
+# document title or a ``## Previous verdict`` note.
+_VERDICT_HEADING = re.compile(
+    r"[ ]{0,3}#{1,6}[ \t]+[*_`]*(?:current[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 # A closed fenced code block, including a fence that starts a list item.
 # An unclosed fence can be a stray marker before the actual verdict.
@@ -838,10 +844,11 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     machine-readable record and wins (the first block that has it); the
     ``verdict.md`` line is read only when no block does — the memoir
     ``corpus-audit`` sibling records it there alone. A non-bool value in
-    a block falls through the same way. In ``verdict.md``, the first section
-    with a standalone declaration supplies the verdict. Quoted and code
-    excerpts are skipped. If that section declares the field more than
-    once, any ``false`` wins.
+    a block falls through the same way. In ``verdict.md``, a section headed
+    ``Verdict`` or ``Current verdict`` that declares the field supplies the
+    verdict; with no such section, the first one that declares it does.
+    Quoted and code excerpts are skipped. If the chosen section declares the
+    field more than once, any ``false`` wins.
     """
     for block in _iter_summary_json_blocks(summary_md):
         if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):
@@ -850,7 +857,10 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     if not verdict_path.exists():
         return None
     verdict_md = _FENCED_BLOCK.sub("\n", verdict_path.read_text())
-    for section in _VERDICT_SECTION_BOUNDARY.split(verdict_md):
+    sections = _VERDICT_SECTION_BOUNDARY.split(verdict_md)
+    # Stable sort: explicit verdict sections first, otherwise document order.
+    sections.sort(key=lambda s: _VERDICT_HEADING.match(s) is None)
+    for section in sections:
         values = _AUDIT_CLEAN_LINE.findall(section)
         if values:
             return all(value.lower() == "true" for value in values)
