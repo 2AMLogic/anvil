@@ -198,9 +198,9 @@ def read_aux_tree(aux: Path, *, root: Optional[Path] = None) -> Tuple[str, List[
     visited = {aux}
     missing: List[str] = []
 
-    def expand(path: Path) -> str:
-        def child(m: "re.Match[str]") -> str:
-            target = m.group("target").strip()
+    def child(m: "re.Match[str]") -> str:
+        target = m.group("target").strip()
+        try:
             cand = (base / target).resolve()
             if cand in visited:
                 return ""
@@ -208,15 +208,13 @@ def read_aux_tree(aux: Path, *, root: Optional[Path] = None) -> Tuple[str, List[
             if not cand.is_relative_to(root) or not cand.is_file():
                 missing.append(target)
                 return ""
-            try:
-                return expand(cand)
-            except OSError:
-                missing.append(target)
-                return ""
+            text = cand.read_text(encoding="utf-8", errors="replace")
+        except (OSError, RuntimeError):  # Path.resolve raises RuntimeError on symlink loops before Python 3.13.
+            missing.append(target)
+            return ""
+        return _AUX_INPUT.sub(child, text)
 
-        return _AUX_INPUT.sub(child, path.read_text(encoding="utf-8", errors="replace"))
-
-    return expand(aux), missing
+    return _AUX_INPUT.sub(child, aux.read_text(encoding="utf-8", errors="replace")), missing
 
 
 def _label_pattern(entry: FloatEntry) -> "re.Pattern[str]":

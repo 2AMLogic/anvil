@@ -8,6 +8,7 @@ offset, and fail-open when the aux/PDF is missing. The ``\\include`` layout
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -306,6 +307,42 @@ def test_cli_names_an_unreadable_included_aux_and_still_exits_advisory(tmp_path,
     assert fp.main([str(v)]) == 0  # skipped, never an error exit: paper review continues
     err = capsys.readouterr().err
     assert fp.REASON_NO_FLOATS in err and "sections/gone.aux" in err
+
+
+@pytest.mark.parametrize("parent", ["main.aux", "sections/results.aux"])
+@pytest.mark.parametrize("operation", ["resolve", "is_file", "read_text"])
+def test_cli_keeps_readable_findings_on_child_permission_error(
+    tmp_path, monkeypatch, capsys, parent, operation
+):
+    v = _version(tmp_path)
+    target = "sections/denied.aux"
+    layout = dict(_INCLUDE_LAYOUT)
+    layout[parent] = [rf"\@input{{{target}}}", *layout[parent]]
+    layout[target] = []
+    _write_aux_layout(v, layout)
+    (v / "main.pdf").write_bytes(b"%PDF")
+    monkeypatch.setattr(fp, "_extract_pdf_text", lambda p: "\f".join(_PAGES))
+    original = getattr(Path, operation)
+
+    def deny_target(path, *args, **kwargs):
+        if path == v / target:
+            raise PermissionError(target)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, operation, deny_target)
+    assert fp.main([str(v), "--write-review"]) == 1
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["missing_aux"] == [target]
+    assert target in captured.err
+    assert [hit["float"] for hit in result["hits"]] == ["Table 1", "Figure 2"]
+    sidecar = v.parent / f"{v.name}.floats" / "_review.json"
+    review = Review.model_validate_json(sidecar.read_text(encoding="utf-8"))
+    assert target in review.scores[0].justification
+    assert [f.evidence_span for f in review.findings] == [
+        f"{v.name}: Table 1 (page 1)",
+        f"{v.name}: Figure 2 (page 6)",
+    ]
 
 
 def test_read_aux_tree_follows_references_in_order_only(tmp_path):
