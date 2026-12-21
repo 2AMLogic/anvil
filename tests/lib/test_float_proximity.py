@@ -2,12 +2,16 @@
 
 Synthetic aux + per-page PDF-text pairs: near / far / cross-section floats,
 multi-ref floats, ``figure*``-style numbering, appendix floats, printed-page
-offset, and fail-open when the aux/PDF is missing.
+offset, and fail-open when the aux/PDF is missing. The ``\\include`` layout
+(#1646) splits the same entries across ``\\@input``-referenced child aux files.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+
+import pytest
 
 from anvil.lib import float_proximity as fp
 from anvil.lib.critics import discover_critics
@@ -198,4 +202,133 @@ def test_skipped_sidecar_states_note(tmp_path):
     out = fp.write_review_dir(v, fp.check_float_proximity(v))
     review = Review.model_validate_json(out.read_text(encoding="utf-8"))
     assert review.findings == [] and "skipped" in review.scores[0].justification
-    assert fp.main([str(v)]) == 0
+
+
+# --- \include layout (#1646) -------------------------------------------------------
+# \include{sections/x} leaves the section's entries in sections/x.aux and only a
+# \@input{sections/x.aux} line in the master .aux.
+
+_AUX_LINES = [line for line in _AUX.strip("\n").splitlines() if line.strip()]
+# 0 section 1 | 1 Table 1 | 2 section 2 | 3 Figure 1 | 4 section 3
+# 5 Figure 2  | 6 section A | 7 Figure 3
+
+_INCLUDE_LAYOUT = {
+    "main.aux": _AUX_LINES[:2] + [r"\@input{sections/method.aux}", r"\@input{sections/results.aux}"],
+    "sections/method.aux": _AUX_LINES[2:4],
+    "sections/results.aux": _AUX_LINES[4:6] + [r"\@input{sections/appendix.aux}"],
+    "sections/appendix.aux": _AUX_LINES[6:8],
+}
+
+
+def _write_aux_layout(v: Path, files: dict) -> None:
+    for rel, lines in files.items():
+        p = v / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\\relax\n" + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _shapes(result):
+    return (
+        [(h.name, h.float_page, h.ref_page, h.float_section, h.ref_section, h.reasons) for h in result.hits],
+        list(result.unmatched),
+    )
+
+
+@pytest.mark.parametrize("out", ["", "build"])
+def test_include_layout_reports_what_the_inline_aux_reports(tmp_path, monkeypatch, out):
+    monkeypatch.setattr(fp, "_extract_pdf_text", lambda p: "\f".join(_PAGES) + "\f")
+    inline = _version(tmp_path / "inline")
+    (inline / "main.aux").write_text(_AUX, encoding="utf-8")
+    (inline / "main.pdf").write_bytes(b"%PDF")
+    split = _version(tmp_path / "split")
+    layout = {f"{out}/{k}" if out else k: v for k, v in _INCLUDE_LAYOUT.items()}
+    _write_aux_layout(split, layout)  # out=build: an -output-directory=build compile
+    (split / out / "main.pdf").write_bytes(b"%PDF")
+    expected = _shapes(fp.check_float_proximity(inline))
+    assert [h[:5] for h in expected[0]] == [("Table 1", 1, 4, "1", "2"), ("Figure 2", 6, 5, "3", "2")]
+    result = fp.check_float_proximity(split)
+    assert _shapes(result) == expected and result.missing_aux == []
+
+
+def test_unreferenced_aux_file_contributes_nothing(tmp_path, monkeypatch):
+    pages = list(_PAGES)
+    pages[1] = "Figure 9: Old\n"
+    pages[5] = (
+        "Results.\nFigure 2: Cross\n\n"
+        "As Figure 9 shows, the fitted curve keeps rising across the whole measured band here.\n"
+    )
+    monkeypatch.setattr(fp, "_extract_pdf_text", lambda p: "\f".join(pages) + "\f")
+    v = _version(tmp_path)
+    _write_aux_layout(v, _INCLUDE_LAYOUT)
+    (v / "main.pdf").write_bytes(b"%PDF")
+    expected = _shapes(fp.check_float_proximity(v))
+    # An .aux left by an earlier build: nothing in the tree references it.
+    (v / "sections" / "old.aux").write_text(
+        r"\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Old}}{2}{figure.caption.9}}" + "\n",
+        encoding="utf-8",
+    )
+    assert _shapes(fp.check_float_proximity(v)) == expected  # Figure 9 ignored
+    # Referenced from the master (in section 2), the same entry is a finding, so
+    # the ignore is not vacuous.
+    main = v / "main.aux"
+    main.write_text(
+        main.read_text(encoding="utf-8").replace(
+            r"\@input{sections/results.aux}",
+            "\\@input{sections/old.aux}\n" + r"\@input{sections/results.aux}",
+        ),
+        encoding="utf-8",
+    )
+    assert {h.name for h in fp.check_float_proximity(v).hits} == {"Table 1", "Figure 2", "Figure 9"}
+
+
+def test_unreadable_included_aux_is_surfaced_and_review_continues(tmp_path, monkeypatch):
+    monkeypatch.setattr(fp, "_extract_pdf_text", lambda p: "\f".join(_PAGES) + "\f")
+    v = _version(tmp_path)
+    layout = dict(_INCLUDE_LAYOUT)
+    layout["main.aux"] = layout["main.aux"] + [r"\@input{sections/gone.aux}"]
+    _write_aux_layout(v, layout)  # sections/gone.aux is referenced but was never written
+    (v / "main.pdf").write_bytes(b"%PDF")
+    r = fp.check_float_proximity(v)
+    assert r.skipped_reason is None and r.missing_aux == ["sections/gone.aux"]
+    assert {h.name for h in r.hits} == {"Table 1", "Figure 2"}  # the readable part is still scanned
+    assert r.to_json()["missing_aux"] == ["sections/gone.aux"]
+    out = fp.write_review_dir(v, r)
+    review = Review.model_validate_json(out.read_text(encoding="utf-8"))
+    assert "sections/gone.aux" in review.scores[0].justification
+    assert len(review.findings) == 2 and {f.severity for f in review.findings} == {"minor"}
+
+
+def test_cli_names_an_unreadable_included_aux_and_still_exits_advisory(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fp, "_extract_pdf_text", lambda p: "\f".join(_PAGES) + "\f")
+    v = _version(tmp_path)
+    (v / "main.aux").write_text("\\relax\n\\@input{sections/gone.aux}\n", encoding="utf-8")
+    (v / "main.pdf").write_bytes(b"%PDF")
+    assert fp.main([str(v)]) == 0  # skipped, never an error exit: paper review continues
+    err = capsys.readouterr().err
+    assert fp.REASON_NO_FLOATS in err and "sections/gone.aux" in err
+
+
+def test_read_aux_tree_follows_references_in_order_only(tmp_path):
+    job = tmp_path / "job"
+    (job / "sections").mkdir(parents=True)
+    (job / "main.aux").write_text(
+        "M1\n\\@input{sections/a.aux}\nM2\n\\@input{sections/gone.aux}\nM3\n", encoding="utf-8"
+    )
+    (job / "sections" / "a.aux").write_text(
+        "A1\n\\@input{sections/b.aux}\nA2\n\\@input{main.aux}\n", encoding="utf-8"
+    )
+    (job / "sections" / "b.aux").write_text("B1\n", encoding="utf-8")
+    (job / "sections" / "old.aux").write_text("OLD\n", encoding="utf-8")
+    text, missing = fp.read_aux_tree(job / "main.aux", root=job)
+    assert re.findall(r"M1|A1|B1|A2|M2|M3|OLD", text) == ["M1", "A1", "B1", "A2", "M2", "M3"]
+    assert missing == ["sections/gone.aux"]
+
+
+def test_read_aux_tree_stays_inside_the_compilation_tree(tmp_path):
+    job = tmp_path / "job"
+    job.mkdir()
+    (tmp_path / "outside.aux").write_text("OUTSIDE\n", encoding="utf-8")
+    (job / "main.aux").write_text("\\@input{../outside.aux}\n", encoding="utf-8")
+    text, missing = fp.read_aux_tree(job / "main.aux", root=job)
+    assert "OUTSIDE" not in text and missing == ["../outside.aux"]
+

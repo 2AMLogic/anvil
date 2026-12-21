@@ -31,6 +31,14 @@ exist for every captioned float. The page is the first ``}{<digits>}`` after
 the number, so the trailing ``{label}`` group ``hyperref`` appends is neither
 required nor captured (a lazy match keeps it from being read as the page).
 
+A master built with ``\\include`` holds one ``\\@input{<child>.aux}`` line per
+included file and little else: the entries are written to the child ``.aux``.
+:func:`read_aux_tree` inlines every referenced child at its ``\\@input`` line
+(recursively, so a nested include lands in document order too) before the
+inventory is parsed. Only referenced files are read -- an ``.aux`` left by an
+earlier build is never consulted -- and a child that cannot be read is named
+in ``missing_aux`` instead of failing.
+
 Heuristic and its limits
 ------------------------
 
@@ -71,7 +79,8 @@ Posture: ADVISORY, fail-open
 Like ``audience_check``: ``kind: tool_evidence``, findings at ``minor``
 (warning), no critical flag, ``score=None``. When no ``.aux``, no ``.pdf``
 or no ``pdftotext`` is available the check records a stated note and
-reports nothing.
+reports nothing. A referenced ``.aux`` that cannot be read is a stated note
+as well; the readable part of the tree is still analysed.
 
 Writes ``<version_dir>.floats/_review.json`` through
 ``anvil/lib/sidecar.py::write_critic_review_dir`` (``staged_sidecar``).
@@ -107,6 +116,9 @@ _CONTENTSLINE = re.compile(
     r"\\contentsline\s*\{(?P<kind>figure|table|section)\}"
     r"\{\\numberline\s*\{(?P<num>[^{}]*)\}.*?\}\{(?P<page>\d+)\}"
 )
+# ``\@input{sections/x.aux}`` as ``\include`` writes it: a line of its own in the
+# parent .aux, at the position the included file occupies in the document.
+_AUX_INPUT = re.compile(r"^[ \t]*\\@input[ \t]*\{(?P<target>[^{}]*)\}[ \t]*\r?\n?", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -163,6 +175,48 @@ def parse_aux(aux_text: str) -> Tuple[List[FloatEntry], List[Tuple[str, int]]]:
             seen.add((kind, num))
             floats.append(FloatEntry(kind, num, int(page), current_section))
     return floats, sections
+
+
+def read_aux_tree(aux: Path, *, root: Optional[Path] = None) -> Tuple[str, List[str]]:
+    """Return ``(text, missing)``: ``aux`` with every ``\\@input`` child inlined in place.
+
+    ``\\include{sections/x}`` leaves the section's entries in ``sections/x.aux``
+    and a ``\\@input{sections/x.aux}`` line in the parent, where the section
+    sits in the document. Each such line is replaced by the child's text,
+    expanded the same way, so :func:`parse_aux` sees the entries in document
+    order. A target is an ``\\include`` argument, which the engine resolves
+    against the compile directory, so it is resolved against the output
+    directory holding the master ``.aux`` (a nested include's child is written
+    there too, not beside the including file) and read only under ``root``;
+    nothing is globbed, so an ``.aux`` left by an earlier build is never
+    consulted. A target that is missing, unreadable or outside ``root`` is left
+    out and named in ``missing``; a file reached twice is read once.
+    """
+    aux = Path(aux).resolve()
+    root = Path(root).resolve() if root is not None else aux.parent
+    base = aux.parent
+    visited = {aux}
+    missing: List[str] = []
+
+    def expand(path: Path) -> str:
+        def child(m: "re.Match[str]") -> str:
+            target = m.group("target").strip()
+            cand = (base / target).resolve()
+            if cand in visited:
+                return ""
+            visited.add(cand)
+            if not cand.is_relative_to(root) or not cand.is_file():
+                missing.append(target)
+                return ""
+            try:
+                return expand(cand)
+            except OSError:
+                missing.append(target)
+                return ""
+
+        return _AUX_INPUT.sub(child, path.read_text(encoding="utf-8", errors="replace"))
+
+    return expand(aux), missing
 
 
 def _label_pattern(entry: FloatEntry) -> "re.Pattern[str]":
@@ -319,6 +373,7 @@ class FloatProximityResult:
     hits: List[FloatHit] = field(default_factory=list)
     unmatched: List[str] = field(default_factory=list)
     skipped_reason: Optional[str] = None
+    missing_aux: List[str] = field(default_factory=list)  # \@input targets that could not be read
 
     def passed(self) -> bool:
         return not self.hits
@@ -330,6 +385,7 @@ class FloatProximityResult:
             "skipped_reason": self.skipped_reason,
             "hits": [h.to_dict() for h in self.hits],
             "unmatched": list(self.unmatched),
+            "missing_aux": list(self.missing_aux),
         }
 
     def to_review(self, *, version_dir: str, critic_id: str = CRITIC_ID) -> Review:
@@ -341,6 +397,12 @@ class FloatProximityResult:
             justification = (
                 "float-proximity pre-flight is a deterministic advisory scan "
                 "of the compiled PDF/.aux; owns no rubric dim."
+            )
+        if self.missing_aux:
+            justification += (
+                " Incomplete evidence: \\@input aux file(s) not read: "
+                + ", ".join(self.missing_aux)
+                + "."
             )
         findings = [
             Finding(
@@ -404,7 +466,7 @@ def check_float_proximity(
     if text is None:
         result.skipped_reason = REASON_NO_TEXT
         return result
-    aux_text = aux.read_text(encoding="utf-8", errors="replace")
+    aux_text, result.missing_aux = read_aux_tree(aux, root=version_dir)
     if not parse_aux(aux_text)[0]:
         result.skipped_reason = REASON_NO_FLOATS
         return result
@@ -460,6 +522,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(json.dumps(result.to_json(), indent=2))
     if result.skipped_reason:
         print(f"float_proximity: skipped ({result.skipped_reason})", file=sys.stderr)
+    if result.missing_aux:
+        print(
+            "float_proximity: incomplete evidence, \\@input aux file(s) not read: "
+            + ", ".join(result.missing_aux),
+            file=sys.stderr,
+        )
     if args.write_review:
         out = write_review_dir(Path(args.version_dir), result)
         print(f"wrote {out}", file=sys.stderr)
@@ -474,6 +542,7 @@ __all__ = [
     "FloatHit",
     "FloatProximityResult",
     "parse_aux",
+    "read_aux_tree",
     "analyze",
     "check_float_proximity",
     "write_review_dir",
