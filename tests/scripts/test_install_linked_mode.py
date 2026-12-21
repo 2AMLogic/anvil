@@ -564,6 +564,35 @@ def test_link_refuses_consumer_modified_skill_bodies_naming_each(
     assert (copy_consumer / ".anvil" / "CLAUDE.md").is_file()
 
 
+def test_link_refuses_a_consumer_added_skill_file_naming_it(
+    link_root: Path, copy_consumer: Path
+) -> None:
+    # A file Anvil did not ship is not a modification (issue #1637), but a
+    # linked skills directory has no place for it either: --link refuses and
+    # names the file rather than deleting it with the copied directory --
+    # from the recorded file list, and from the recorded hash alone for a
+    # manifest written before the list existed.
+    added = copy_consumer / ".anvil" / "skills" / "memo" / "voice.md"
+    added.write_text("# house voice\n")
+    manifest_path = copy_consumer / ".anvil" / "install-metadata.json"
+
+    for pre_file_list in (False, True):
+        if pre_file_list:
+            legacy = json.loads(manifest_path.read_text())
+            legacy.pop("skill_files")
+            manifest_path.write_text(json.dumps(legacy))
+        before = _snapshot(copy_consumer)
+
+        result = _link(link_root, copy_consumer)
+
+        assert result.returncode != 0, result.stdout
+        assert "refusing to link" in result.stderr
+        assert ".anvil/skills/memo/voice.md" in result.stderr
+        assert "a file Anvil did not ship" in result.stderr
+        assert "consumer-modified since install" not in result.stderr
+        assert _snapshot(copy_consumer) == before
+
+
 def test_link_refuses_a_lib_override_edit_naming_the_file(
     link_root: Path, copy_consumer: Path
 ) -> None:

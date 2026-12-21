@@ -119,9 +119,9 @@
 #   .anvil/install-metadata.json       TRACKED manifest (anvil_version, commit,
 #                                      layout_version, installed_skills,
 #                                      skipped_overrides, skill_hashes,
-#                                      skill_versions, lib_hash). Byte-identical
-#                                      across every machine that installed the
-#                                      same revision (issue #894).
+#                                      skill_versions, skill_files, lib_hash).
+#                                      Byte-identical across every machine that
+#                                      installed the same revision (issue #894).
 #   .anvil/.install-local.json         Gitignored, MACHINE-LOCAL sidecar
 #                                      (anvil_source absolute path, install_date;
 #                                      issue #894 — mirrors Loom's
@@ -1045,16 +1045,158 @@ do_action() {
 # cruft or every "unmodified since install" skill would spuriously read as
 # consumer-modified on the very next run.
 #
+# The whole-directory digest is what a fresh install records. On a re-install
+# the comparison is over the files the previous install wrote only
+# (`skill_body_file_list` / `hash_body_file_list` / `classify_skill_body`,
+# issue #1637), so a file the consumer added is neither hashed nor replaced.
+#
 # Defined here, ahead of the mode dispatch, because --link reuses it to tell
 # a consumer-modified copy install from an untouched one before linking.
 dir_hash_body_only() {
   local d="$1"
   [[ -d "$d" ]] || { echo ""; return; }
+  skill_body_file_list "$d" | hash_body_file_list "$d"
+}
+
+# List a skill directory's BODY files -- the selection `dir_hash_body_only`
+# hashes: everything except lib/ and the build cruft -- as NUL-separated paths
+# relative to the directory, no leading `./`, in `LC_ALL=C` order. NUL-
+# separated so a caller reads it into an array with `read -r -d ''` whatever
+# a path contains; `find` runs from inside the directory so a skill path with
+# glob characters in it is never read as a `-path` pattern. A missing
+# directory lists nothing.
+skill_body_file_list() {
+  local d="$1"
+  [[ -d "$d" ]] || return 0
   ( cd "$d" && find . -type f -not -path "./lib/*" -not -path "./lib" \
-      -not -path '*/__pycache__/*' -not -name '*.pyc' -not -name '.DS_Store' -print0 \
-    | LC_ALL=C sort -z | xargs -0 shasum -a 256 ) \
+      -not -path '*/__pycache__/*' -not -name '*.pyc' -not -name '.DS_Store' -print0 ) \
+    | while IFS= read -r -d '' f; do printf '%s\0' "${f#./}"; done \
+    | LC_ALL=C sort -z
+}
+
+# Hash exactly the body files named on stdin -- NUL-separated paths relative
+# to $1, as `skill_body_file_list` emits them -- with `dir_hash_body_only`'s
+# two-pass shasum pipeline, so a list that is the whole body digests to the
+# same value and a hash recorded before file lists existed still matches. A
+# named path that is not a regular file is left out: a shipped file the
+# consumer deleted drops from the list and so changes the digest. An empty
+# selection hashes to "". Reads stdin; writes nothing.
+hash_body_file_list() {
+  local d="$1" f
+  local -a hash_files=()
+  [[ -d "$d" ]] || { echo ""; return 0; }
+  while IFS= read -r -d '' f; do
+    if [[ -f "$d/$f" ]]; then hash_files+=("./$f"); fi
+  done
+  [[ ${#hash_files[@]} -gt 0 ]] || { echo ""; return 0; }
+  ( cd "$d" && printf '%s\0' "${hash_files[@]}" | LC_ALL=C sort -z \
+      | xargs -0 shasum -a 256 ) \
     | shasum -a 256 \
     | awk '{print $1}'
+}
+
+# `hash_body_file_list` over the files given as arguments.
+body_files_hash() {
+  local d="$1"
+  shift
+  [[ $# -gt 0 ]] || { echo ""; return 0; }
+  printf '%s\0' "$@" | hash_body_file_list "$d"
+}
+
+# True when $1 is one of the remaining arguments. Bash 3.x has no
+# associative arrays, and an empty candidate list is simply never a match.
+list_contains() {
+  local needle="$1" item
+  shift
+  for item in "$@"; do
+    [[ "$item" == "$needle" ]] && return 0
+  done
+  return 1
+}
+
+# Decide what an existing skill body directory holds, for the install or link
+# about to replace what Anvil wrote in it (issue #1637). A file the previous
+# install wrote is Anvil's: hashed against the recorded hash, replaced on
+# upgrade, removed when the source retires it. Anything else in the body is
+# the consumer's: never hashed, never removed.
+#
+#   $1 skill, $2 the source (or channel) skill directory, $3 the destination
+#   skill directory, $4 the manifest that recorded the previous install
+#
+# Reads BODY_SRC_FILES -- the body files of $2, listed by the caller with
+# `skill_body_file_list` -- and sets, for the caller:
+#
+#   BODY_DST_FILES        body files now in $3
+#   BODY_PRIOR_FILES      body files the previous install wrote, as far as
+#                         the manifest proves them (empty when it proves
+#                         nothing)
+#   BODY_FOREIGN_FILES    BODY_DST_FILES that are not in BODY_PRIOR_FILES
+#   BODY_COLLIDING_FILES  the foreign files at paths the source also ships
+#   BODY_STATE            unmodified | edited | no-baseline
+#
+# unmodified: every file the previous install wrote is still as installed.
+# edited: one was edited or deleted, or which files those are cannot be
+#   established. The consumer's work is preserved.
+# no-baseline: no recorded hash, so nothing can be said about the directory.
+#
+# A collision is reported apart from BODY_STATE: the shipped files may all be
+# as installed and the source still ship a path the consumer filled first.
+# Writing there would destroy a consumer file, so copy mode counts it as a
+# modification and --link refuses it like any other file it cannot hold.
+#
+# The prior file list is absent from a manifest written before it existed.
+# There the recorded whole-directory hash still settles it: if it matches
+# the directory, the directory is the as-installed snapshot and every file
+# in it is Anvil's; if not, the files the source ships that the destination
+# also holds, hashed alone, match it exactly when they ARE the as-installed
+# set and everything else was added later. Otherwise nothing is known.
+#
+# Defined here, ahead of the mode dispatch: Stage 7 and --link's preflight
+# both classify a copied body, and must agree on what is Anvil's.
+classify_skill_body() {
+  local skill="$1" src="$2" dst="$3" manifest="$4"
+  local recorded f
+  local -a recorded_files=() restricted=()
+  BODY_DST_FILES=()
+  BODY_PRIOR_FILES=()
+  BODY_FOREIGN_FILES=()
+  BODY_COLLIDING_FILES=()
+  BODY_STATE="edited"
+  while IFS= read -r -d '' f; do BODY_DST_FILES+=("$f"); done < <(skill_body_file_list "$dst")
+  recorded="$(read_recorded_hash "$manifest" "$skill")"
+  if [[ -z "$recorded" ]]; then
+    BODY_STATE="no-baseline"
+    return 0
+  fi
+  while IFS= read -r f; do
+    if [[ -n "$f" ]]; then recorded_files+=("$f"); fi
+  done < <(read_recorded_file_list "$manifest" "$skill")
+  if [[ ${#recorded_files[@]} -gt 0 ]]; then
+    BODY_PRIOR_FILES=("${recorded_files[@]}")
+    if [[ "$(body_files_hash "$dst" "${recorded_files[@]}")" == "$recorded" ]]; then
+      BODY_STATE="unmodified"
+    fi
+  elif [[ "$(dir_hash_body_only "$dst")" == "$recorded" ]]; then
+    if [[ ${#BODY_DST_FILES[@]} -gt 0 ]]; then BODY_PRIOR_FILES=("${BODY_DST_FILES[@]}"); fi
+    BODY_STATE="unmodified"
+  else
+    for f in ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"}; do
+      if list_contains "$f" ${BODY_DST_FILES[@]+"${BODY_DST_FILES[@]}"}; then restricted+=("$f"); fi
+    done
+    if [[ "$(body_files_hash "$dst" ${restricted[@]+"${restricted[@]}"})" == "$recorded" ]]; then
+      if [[ ${#restricted[@]} -gt 0 ]]; then BODY_PRIOR_FILES=("${restricted[@]}"); fi
+      BODY_STATE="unmodified"
+    fi
+  fi
+  for f in ${BODY_DST_FILES[@]+"${BODY_DST_FILES[@]}"}; do
+    if ! list_contains "$f" ${BODY_PRIOR_FILES[@]+"${BODY_PRIOR_FILES[@]}"}; then
+      BODY_FOREIGN_FILES+=("$f")
+      if list_contains "$f" ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"}; then
+        BODY_COLLIDING_FILES+=("$f")
+      fi
+    fi
+  done
+  return 0
 }
 
 # Mirror of `dirs_identical` that treats the lib/ subdir as out-of-scope
@@ -1355,6 +1497,41 @@ read_recorded_version() {
     | grep -E "\"$skill\"[[:space:]]*:[[:space:]]*\"[0-9][^\"]*\"" \
     | head -n1 \
     | sed -E "s/.*\"$skill\"[[:space:]]*:[[:space:]]*\"([0-9][^\"]*)\".*/\1/" \
+    || true
+}
+
+# Read the recorded body file list of a skill from an existing manifest: the
+# files the installer wrote under .anvil/skills/<skill>/ on the run that last
+# installed that skill's body, one per line (issue #1637). A missing manifest,
+# a missing `skill_files` block, or no entry for the skill -- a manifest
+# written before the list existed -- emits nothing.
+#
+# Same pure-bash extraction as read_recorded_hash / read_recorded_version,
+# with the same limit: entries are split on commas, so a path holding a
+# comma, a double quote or a backslash does not read back as itself. It then
+# matches no file on disk, which Stage 7 counts as a modification and skips
+# -- the conservative side. No shipped path contains any of the three.
+#
+#   "skill_files": {"memo": ["README.md", "SKILL.md"], "deck": [...]}
+read_recorded_file_list() {
+  local manifest="$1" skill="$2" block entry
+  [[ -f "$manifest" ]] || return 0
+  block="$(tr '\n' ' ' < "$manifest" \
+    | grep -oE '"skill_files"[[:space:]]*:[[:space:]]*\{[^}]*\}' \
+    | head -n1)" || true
+  [[ -n "$block" ]] || return 0
+  entry="$(printf '%s' "$block" \
+    | grep -oE "\"$skill\"[[:space:]]*:[[:space:]]*\[[^]]*\]" \
+    | head -n1)" || true
+  [[ -n "$entry" ]] || return 0
+  # Drop the key and the brackets, so only the entries are split on commas.
+  entry="${entry#*:}"
+  entry="${entry#[}"
+  entry="${entry%]}"
+  printf '%s' "$entry" \
+    | tr ',' '\n' \
+    | grep -oE '"[^"]+"' \
+    | sed -E 's/^"(.*)"$/\1/' \
     || true
 }
 
@@ -1803,12 +1980,19 @@ write_guide() {
 # The rest of the lib tree (importable framework code + __init__.py) always
 # upgrades regardless of this hash — the carve-out that keeps `anvil.lib.*`
 # from ever going stale.
+#
+# `skill_files` (issue #1637) records, per skill, the body files the
+# installer wrote -- the set `skill_hashes` is the digest of. On re-install
+# only those files are hashed against `skill_hashes` and only those are
+# replaced, so a file the consumer added under .anvil/skills/<skill>/ neither
+# freezes the skill nor is deleted by an upgrade or --force.
 write_manifest() {
   local target_dir="$1" manifest_path="$2"
   local anvil_version="$3" commit="$4"
   local installed_json="$5" skipped_json="$6" hashes_json="$7"
   local versions_json="$8"
-  local layout_version="${9:-2}" lib_hash="${10:-}"
+  local layout_version="${9:-2}" lib_hash="${10:-}" files_json="${11:-}"
+  [[ -n "$files_json" ]] || files_json='{}'
   mkdir -p "$target_dir/.anvil"
   cat > "$manifest_path" <<MANIFEST_EOF
 {
@@ -1819,6 +2003,7 @@ write_manifest() {
   "skipped_overrides": $skipped_json,
   "skill_hashes": $hashes_json,
   "skill_versions": $versions_json,
+  "skill_files": $files_json,
   "lib_hash": "$lib_hash"
 }
 MANIFEST_EOF
@@ -2758,8 +2943,13 @@ $ANVIL_MARK_END"
 # with no recorded hash -- the body is byte-identical to the channel's. A
 # directory Anvil never installed is foreign. A skill Anvil installed that the
 # channel no longer ships goes with the link (copy mode's Stage 7.6 prune).
+#
+# The test covers the files Anvil wrote, the same set copy mode hashes
+# (issue #1637). A file the consumer added is not a modification there, but
+# a linked directory cannot hold it: it is named and refused here, never
+# deleted with the copied directory.
 link_check_skill_bodies() {
-  local dir="$TARGET/.anvil/skills" entry name recorded current
+  local dir="$TARGET/.anvil/skills" entry name recorded channel f
   [[ -d "$dir" && ! -L "$dir" ]] || return 0
   while IFS= read -r -d '' entry; do
     name="${entry##*/}"
@@ -2769,15 +2959,22 @@ link_check_skill_bodies() {
         continue
       fi
       recorded="$(read_recorded_hash "$LINK_MANIFEST" "$name")"
-      current="$(dir_hash_body_only "$entry")"
-      if [[ -n "$recorded" ]]; then
-        [[ "$recorded" == "$current" ]] \
-          || link_problem ".anvil/skills/$name (consumer-modified since install: the recorded as-installed body hash no longer matches)"
-      elif dirs_identical_body_only "$LINK_CHANNEL_DIR/skills/$name" "$entry"; then
-        :
-      else
-        link_problem ".anvil/skills/$name (differs from the channel's copy and has no recorded as-installed hash to vouch for it -- treated as consumer-modified)"
+      channel="$LINK_CHANNEL_DIR/skills/$name"
+      if [[ -z "$recorded" ]]; then
+        dirs_identical_body_only "$channel" "$entry" \
+          || link_problem ".anvil/skills/$name (differs from the channel's copy and has no recorded as-installed hash to vouch for it -- treated as consumer-modified)"
+        continue
       fi
+      BODY_SRC_FILES=()
+      while IFS= read -r -d '' f; do BODY_SRC_FILES+=("$f"); done < <(skill_body_file_list "$channel")
+      classify_skill_body "$name" "$channel" "$entry" "$LINK_MANIFEST"
+      if [[ "$BODY_STATE" != "unmodified" ]]; then
+        link_problem ".anvil/skills/$name (consumer-modified since install: the recorded as-installed body hash no longer matches)"
+        continue
+      fi
+      for f in ${BODY_FOREIGN_FILES[@]+"${BODY_FOREIGN_FILES[@]}"}; do
+        link_problem ".anvil/skills/$name/$f (a file Anvil did not ship: a linked skills directory cannot hold it)"
+      done
     elif link_in_list "$name" ${LINK_REMOVED_SKILLS[@]+"${LINK_REMOVED_SKILLS[@]}"}; then
       :
     else
@@ -3367,6 +3564,28 @@ get_skill_version() {
   printf ''
 }
 
+# Per-skill list of the body files the installer wrote (issue #1637), as a
+# newline-joined string -- no shipped path holds a newline. Recorded under
+# `skill_files` in the manifest, beside `skill_hashes`, whose value is the
+# digest of exactly these files. On a re-install they are what is hashed and
+# what is replaced; anything else under the skill directory is the
+# consumer's. Same Bash-3.x parallel-array shape as the hash and version
+# tables.
+SKILL_FILES_KEYS=()
+SKILL_FILES_VALUES=()
+
+set_skill_files() {
+  local skill="$1" files="$2" i
+  for ((i = 0; i < ${#SKILL_FILES_KEYS[@]}; i++)); do
+    if [[ "${SKILL_FILES_KEYS[$i]}" == "$skill" ]]; then
+      SKILL_FILES_VALUES[$i]="$files"
+      return
+    fi
+  done
+  SKILL_FILES_KEYS+=("$skill")
+  SKILL_FILES_VALUES+=("$files")
+}
+
 MANIFEST="$TARGET/.anvil/install-metadata.json"
 # Machine-local install sidecar (issue #894 — C6): holds anvil_source /
 # install_date, gitignored, written alongside the manifest at Stage 9.
@@ -3718,16 +3937,65 @@ fi
 # `find ... | cpio` is overkill. The simpler approach: copy the whole tree
 # then remove the lib subdir from the destination. Under --dry-run we just
 # print the planned actions and skip both side effects.
+#
+# The copy lands ON the existing body, it does not replace the directory
+# (issue #1637): the files named after $2 -- the ones the previous install
+# shipped that the source no longer does -- are removed first, then the
+# source tree is copied over what is there. A file Anvil did not write is
+# never named here, so unless the source ships its path it is left exactly
+# as it is. `-f` so a read-only leftover at a shipped path is replaced
+# rather than failing the copy. A directory that held only retired files
+# goes with them.
 copy_skill_body_excluding_lib() {
   local src="$1" dst="$2"
+  shift 2
+  local f dir
   assert_no_symlink_target "$TARGET" "$dst"
-  rm -rf "${dst:?}" && mkdir -p "$dst" && cp -R "$src/." "$dst/" && rm -rf "${dst:?}/lib"
+  for f in "$@"; do
+    rm -f "${dst:?}/$f"
+  done
+  mkdir -p "$dst" && cp -Rf "$src/." "$dst/" && rm -rf "${dst:?}/lib"
   strip_pycache_artifacts "$dst"
+  for f in "$@"; do
+    dir="$(dirname "$f")"
+    while [[ "$dir" != "." ]]; do
+      [[ -d "$dst/$dir" && ! -e "$src/$dir" ]] || break
+      [[ -z "$(ls -A "$dst/$dir")" ]] || break
+      rmdir "${dst:?}/$dir"
+      dir="$(dirname "$dir")"
+    done
+  done
 }
 
-# dir_hash_body_only / dirs_identical_body_only (the body-only override
-# view, lib/ excluded) are defined with the shared Helpers above: --link
-# reuses them before linking over a copy install.
+# True when every file named after $2 (paths relative to $1) is in $2's
+# tree under the same path and byte-identical to $1's.
+body_files_match() {
+  local src="$1" dst="$2" f
+  shift 2
+  for f in "$@"; do
+    [[ -f "$dst/$f" ]] || return 1
+    cmp -s "$src/$f" "$dst/$f" || return 1
+  done
+  return 0
+}
+
+# The files the previous install wrote that the source no longer ships and
+# that are still in the destination: what this install removes. Echoed one
+# per line; only paths that are body files of the destination right now, so
+# a manifest entry naming anything else is never acted on.
+stale_skill_body_files() {
+  local f
+  for f in ${BODY_PRIOR_FILES[@]+"${BODY_PRIOR_FILES[@]}"}; do
+    if list_contains "$f" ${BODY_DST_FILES[@]+"${BODY_DST_FILES[@]}"} \
+      && ! list_contains "$f" ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"}; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
+# dir_hash_body_only / dirs_identical_body_only / classify_skill_body (the
+# body-only override view, lib/ excluded) are defined with the shared Helpers
+# above: --link reuses them before linking over a copy install.
 for skill in "${SELECTED_SKILLS[@]}"; do
   src_skill="$ANVIL_ROOT/anvil/skills/$skill"
   dst_skill="$TARGET/.anvil/skills/$skill"
@@ -3767,57 +4035,69 @@ for skill in "${SELECTED_SKILLS[@]}"; do
   #
   # All comparisons here operate on the body-only view (lib/ excluded) so
   # the importable-mirror split (issue #230) doesn't flip every consumer's
-  # override status on the first post-#230 upgrade.
+  # override status on the first post-#230 upgrade. Within that body only
+  # the files the previous install wrote are compared (issue #1637): the
+  # documented way to customize a skill is to add a file under it, and a
+  # file Anvil did not write is the consumer's -- not hashed, not replaced,
+  # not removed by --force.
   verdict="install fresh"
+  kept_suffix=""
+  stale_files=()
+  BODY_SRC_FILES=()
+  while IFS= read -r -d '' f; do BODY_SRC_FILES+=("$f"); done < <(skill_body_file_list "$src_skill")
   if [[ -d "$dst_skill" ]]; then
     if dirs_identical_body_only "$src_skill" "$dst_skill"; then
       note "skill '$skill' already installed and unchanged (refreshing safely)"
       verdict="recopy (identical to source)"
-    elif [[ "$FORCE" == true ]]; then
-      warn "overwriting consumer-modified file(s) in .anvil/skills/$skill (--force)"
-      verdict="overwrite (--force)"
     else
-      # Compute the destination's current dir hash and compare against the
-      # recorded "as-installed" hash for this skill. We compute the dst hash
-      # even under --dry-run because the comparison is read-only.
-      recorded_hash="$(read_recorded_hash "$MANIFEST" "$skill")"
-      current_dst_hash="$(dir_hash_body_only "$dst_skill")"
-      if [[ -n "$recorded_hash" && "$recorded_hash" == "$current_dst_hash" ]]; then
-        # Consumer hasn't touched the install since the last install/upgrade.
-        # The dst differs from source only because source moved forward in a
-        # later release. Safe to auto-upgrade.
-        note "skill '$skill' is unmodified-since-install (recorded hash matches); auto-upgrading from source"
-        verdict="auto-upgrade (unmodified-since-install)"
-      elif [[ -z "$recorded_hash" ]]; then
-        # Legacy install (manifest pre-dates the hash-tracking change, or the
-        # manifest is missing entirely). Fall back to today's conservative
-        # behavior: assume consumer-modified and require --force.
+      # What the destination holds. Computed even under --dry-run because the
+      # comparison is read-only.
+      classify_skill_body "$skill" "$src_skill" "$dst_skill" "$MANIFEST"
+      if [[ ${#BODY_FOREIGN_FILES[@]} -gt 0 ]]; then
+        kept_suffix="; keeps ${#BODY_FOREIGN_FILES[@]} consumer-added file(s)"
+      fi
+      if [[ "$FORCE" == true ]]; then
+        warn "overwriting consumer-modified file(s) in .anvil/skills/$skill (--force)"
+        verdict="overwrite (--force)$kept_suffix"
+        while IFS= read -r f; do
+          if [[ -n "$f" ]]; then stale_files+=("$f"); fi
+        done < <(stale_skill_body_files)
+      elif [[ "$BODY_STATE" == "unmodified" && ${#BODY_COLLIDING_FILES[@]} -eq 0 ]]; then
+        while IFS= read -r f; do
+          if [[ -n "$f" ]]; then stale_files+=("$f"); fi
+        done < <(stale_skill_body_files)
+        if [[ ${#stale_files[@]} -eq 0 ]] \
+          && body_files_match "$src_skill" "$dst_skill" ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"}; then
+          # What Anvil shipped is already exactly what the source ships; the
+          # only difference is what the consumer added.
+          note "skill '$skill' already installed and unchanged (refreshing safely$kept_suffix)"
+          verdict="recopy (identical to source$kept_suffix)"
+        else
+          # Consumer hasn't touched a shipped file since the last
+          # install/upgrade. The dst differs from source only because source
+          # moved forward in a later release. Safe to auto-upgrade.
+          note "skill '$skill' is unmodified-since-install (recorded hash matches); auto-upgrading from source$kept_suffix"
+          verdict="auto-upgrade (unmodified-since-install$kept_suffix)"
+        fi
+      else
         prior_version="$(read_recorded_version "$MANIFEST" "$skill")"
-        warn "skipped: consumer-modified .anvil/skills/$skill (last installed: ${prior_version:-unknown}, current: v$ANVIL_VERSION; legacy install, no recorded hash; re-run with --force to overwrite — future installs will auto-detect)"
+        if [[ "$BODY_STATE" == "no-baseline" ]]; then
+          # Legacy install (manifest pre-dates the hash-tracking change, or the
+          # manifest is missing entirely). Fall back to today's conservative
+          # behavior: assume consumer-modified and require --force.
+          warn "skipped: consumer-modified .anvil/skills/$skill (last installed: ${prior_version:-unknown}, current: v$ANVIL_VERSION; legacy install, no recorded hash; re-run with --force to overwrite — future installs will auto-detect)"
+        else
+          # A file the previous install shipped was edited or deleted, or the
+          # source now ships a path the consumer filled first. Preserve their
+          # work, and name the paths --force would take from them.
+          warn "skipped: consumer-modified .anvil/skills/$skill (last installed: ${prior_version:-unknown}, current: v$ANVIL_VERSION; re-run with --force to overwrite)"
+          for f in ${BODY_COLLIDING_FILES[@]+"${BODY_COLLIDING_FILES[@]}"}; do
+            note ".anvil/skills/$skill/$f is a file Anvil did not write at a path this release now ships; --force overwrites it"
+          done
+        fi
         SKIPPED_OVERRIDES+=("$skill")
         # Importable lib mirror is always installed even when the body
         # is skipped — it's unconditional code, not an override target.
-        if [[ -d "$src_skill_lib" ]]; then
-          do_action "install $dst_skill_pylib from $src_skill_lib (importable mirror)" \
-            replace_tree "$src_skill_lib" "$dst_skill_pylib"
-          do_action "install $dst_skill_bodylib from $src_skill_lib (documented invocation path, #743)" \
-            replace_tree "$src_skill_lib" "$dst_skill_bodylib"
-        fi
-        if [[ -f "$src_skill_init" ]]; then
-          do_action "install $dst_skill_pyinit from $src_skill_init" \
-            copy_file_with_parents "$src_skill_init" "$dst_skill_pyinit"
-        fi
-        do_action "regenerate Claude registration shim at .claude/skills/anvil-$skill/SKILL.md" \
-          write_shim "$skill" "$shim_dir" "$shim_file"
-        do_action "regenerate Codex registration shim at .agents/skills/anvil-$skill/SKILL.md" \
-          write_codex_shim "$skill" "$codex_shim_dir" "$codex_shim_file"
-        continue
-      else
-        # Recorded hash exists and differs from the current dst hash → the
-        # consumer actually modified the install. Preserve their work.
-        prior_version="$(read_recorded_version "$MANIFEST" "$skill")"
-        warn "skipped: consumer-modified .anvil/skills/$skill (last installed: ${prior_version:-unknown}, current: v$ANVIL_VERSION; re-run with --force to overwrite)"
-        SKIPPED_OVERRIDES+=("$skill")
         if [[ -d "$src_skill_lib" ]]; then
           do_action "install $dst_skill_pylib from $src_skill_lib (importable mirror)" \
             replace_tree "$src_skill_lib" "$dst_skill_pylib"
@@ -3838,9 +4118,10 @@ for skill in "${SELECTED_SKILLS[@]}"; do
   fi
 
   # Copy the skill body (everything except lib/) into the consumer-override
-  # location. Under --dry-run this is a no-op described by the action label.
+  # location, over the body that is there. Under --dry-run this is a no-op
+  # described by the action label.
   do_action "install .anvil/skills/$skill from source (body only, lib mirrored separately) [$verdict]" \
-    copy_skill_body_excluding_lib "$src_skill" "$dst_skill"
+    copy_skill_body_excluding_lib "$src_skill" "$dst_skill" ${stale_files[@]+"${stale_files[@]}"}
 
   # Copy the skill's Python lib subdir into the importable mirror (always —
   # unconditional code, not a consumer-override target).
@@ -3879,7 +4160,11 @@ for skill in "${SELECTED_SKILLS[@]}"; do
   # WOULD install); this keeps the dry-run-honesty contract intact (the
   # manifest is not written in dry-run mode either; see Stage 9 do_action
   # wrapper).
-  set_skill_hash "$skill" "$(dir_hash_body_only "$src_skill")"
+  set_skill_hash "$skill" "$(body_files_hash "$src_skill" ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"})"
+  # Record which body files this install wrote -- the set the hash is the
+  # digest of -- so the next re-install compares and replaces exactly those
+  # and leaves a file the consumer added alone (issue #1637).
+  set_skill_files "$skill" "$(printf '%s\n' ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"})"
   # Record the Anvil version this skill was actually installed under, parallel
   # to the hash. On a later skip run this is what read_recorded_version reads
   # back to report staleness ("last installed: vX") — issue #633.
@@ -4636,6 +4921,13 @@ for skipped in ${SKIPPED_OVERRIDES[@]+"${SKIPPED_OVERRIDES[@]}"}; do
   if [[ -n "$prior_ver" ]]; then
     set_skill_version "$skipped" "$prior_ver"
   fi
+  # The recorded file list travels with the hash (issue #1637): it is what
+  # tells a consumer file from a shipped one on the next install, and a
+  # skipped skill keeps the body -- and so the list -- of the install before.
+  prior_files="$(read_recorded_file_list "$MANIFEST" "$skipped")"
+  if [[ -n "$prior_files" ]]; then
+    set_skill_files "$skipped" "$prior_files"
+  fi
 done
 
 json_object_from_skill_hashes() {
@@ -4660,14 +4952,40 @@ json_object_from_skill_versions() {
   printf '}'
 }
 
+# Build the `skill_files` JSON object from the parallel-array file table: one
+# skill per line, each a JSON array of the body files its last install wrote.
+# Empty table emits `{}`. Issue #633's shape, #1637's field.
+json_object_from_skill_files() {
+  local first=true second i p
+  printf '{'
+  for ((i = 0; i < ${#SKILL_FILES_KEYS[@]}; i++)); do
+    if $first; then first=false; else printf ','; fi
+    printf '\n    "%s": [' "${SKILL_FILES_KEYS[$i]}"
+    second=true
+    while IFS= read -r p; do
+      [[ -n "$p" ]] || continue
+      # JSON string escapes, so the manifest stays parseable whatever a path
+      # holds. No shipped path needs them; see read_recorded_file_list.
+      p="${p//\\/\\\\}"
+      p="${p//\"/\\\"}"
+      if $second; then second=false; else printf ', '; fi
+      printf '"%s"' "$p"
+    done <<< "${SKILL_FILES_VALUES[$i]}"
+    printf ']'
+  done
+  printf '\n  }'
+}
+
 INSTALLED_JSON="$(json_array_from_list ${INSTALLED_SKILLS[@]+"${INSTALLED_SKILLS[@]}"})"
 SKIPPED_JSON="$(json_array_from_list ${SKIPPED_OVERRIDES[@]+"${SKIPPED_OVERRIDES[@]}"})"
 HASHES_JSON="$(json_object_from_skill_hashes)"
 VERSIONS_JSON="$(json_object_from_skill_versions)"
+FILES_JSON="$(json_object_from_skill_files)"
 
 do_action "write $MANIFEST" \
   write_manifest "$TARGET" "$MANIFEST" "$ANVIL_VERSION" "$ANVIL_COMMIT" \
-                 "$INSTALLED_JSON" "$SKIPPED_JSON" "$HASHES_JSON" "$VERSIONS_JSON" "2" "$LIB_HASH"
+                 "$INSTALLED_JSON" "$SKIPPED_JSON" "$HASHES_JSON" "$VERSIONS_JSON" "2" "$LIB_HASH" \
+                 "$FILES_JSON"
 
 # Machine-local sidecar (issue #894 — C6): anvil_source / install_date never
 # land in the tracked manifest above. Written unconditionally alongside it
