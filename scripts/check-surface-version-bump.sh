@@ -38,9 +38,9 @@
 #
 # Usage:
 #   check-surface-version-bump.sh --base <ref> [--head <ref>] [--tip <ref>]
-#     --base <ref>   Git ref/sha to diff FROM (the PR's base commit, e.g. a
-#                    fetched base sha, or origin/main for a local check).
-#                    Required.
+#     --base <ref>   Required base-branch ref (CI: its tip at event time).
+#                    Diffs start at its merge base with --head when available,
+#                    otherwise at the supplied ref.
 #     --head <ref>   Git ref/sha to diff TO. Defaults to HEAD.
 #     --tip <ref>    The base branch's CURRENT tip (CI: origin/<base_ref>).
 #                    Optional; see "Concurrent bumps" below.
@@ -64,10 +64,9 @@
 # `env: PR_BODY: ${{ github.event.pull_request.body }}`); the commit-message
 # path needs no extra plumbing beyond --base/--head.
 #
-# Concurrent bumps (--tip, #1508): --base is the PR's merge point, so on its own
-# the gate only asks "did this branch bump VERSION relative to where it
-# started?". The invariant is "does this merge advance VERSION relative to
-# main?". When a sibling PR bumps VERSION on main after this PR branched, both
+# Concurrent bumps (--tip, #1508): the merge-base diff shows whether the PR
+# bumped VERSION. The merge must also advance VERSION relative to main.
+# When a sibling PR bumps VERSION on main after this PR branched, both
 # can land on the same number and both pass --base alone -- the second merge
 # then adds installed surface with no net VERSION change. --tip is NOT a
 # replacement for --base (a direct diff against the tip would count main's own
@@ -283,24 +282,25 @@ if [[ -n "$TIP" ]] && ! git rev-parse --verify --quiet "${TIP}^{commit}" >/dev/n
   exit 2
 fi
 
-# Deliberately a direct two-ref diff, not a merge-base-narrowed one -- this
-# script is invoked from CI checkouts that may be shallow, where base and head
-# histories need not share enough depth to resolve a merge-base. A direct diff
-# answers the question this check actually cares about ("does applying head's
-# changes touch the installed surface without touching VERSION") without
-# requiring ancestry.
-CHANGED_FILES="$(git diff --name-only "$BASE" "$HEAD" -- "${SURFACE_PATHS[@]}" 2>/dev/null || true)"
+# Exclude changes that landed only on the base branch after the PR branched.
+# --pr already resolved the merge base above. Explicit refs can come from a
+# shallow checkout or unrelated histories, so keep the direct diff as fallback.
+DIFF_BASE="$BASE"
+if [[ "$PR_MODE" -eq 0 ]]; then
+  DIFF_BASE="$(git merge-base "$BASE" "$HEAD")" || DIFF_BASE="$BASE"
+fi
+CHANGED_FILES="$(git diff --name-only "$DIFF_BASE" "$HEAD" -- "${SURFACE_PATHS[@]}" 2>/dev/null || true)"
 
 if [[ -z "$CHANGED_FILES" ]]; then
   echo "check-surface-version-bump: OK — no installed-surface changes in this diff."
   exit 0
 fi
 
-VERSION_CHANGED="$(git diff --name-only "$BASE" "$HEAD" -- VERSION 2>/dev/null || true)"
+VERSION_CHANGED="$(git diff --name-only "$DIFF_BASE" "$HEAD" -- VERSION 2>/dev/null || true)"
 
 if [[ -n "$VERSION_CHANGED" ]]; then
   if [[ -n "$TIP" ]]; then
-    # A VERSION bump relative to --base is not enough: it must also advance
+    # A VERSION bump on the PR branch must also advance
     # past what the base branch holds NOW (#1508). `git show` failing means one
     # side has no VERSION file -- unevaluable, so exit 2 rather than guess.
     HEAD_VERSION="$(git show "${HEAD}:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
