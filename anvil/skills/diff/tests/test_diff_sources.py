@@ -147,6 +147,36 @@ def test_resolve_version_pair_explicit_missing_to_raises(tmp_path: Path) -> None
 
 
 # ---------------------------------------------------------------------------
+# resolve_critic_base
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_critic_base_passes_numbered_dir_through(tmp_path: Path) -> None:
+    version_dir = _make_version(tmp_path, "acme", 3, "v3\n")
+    assert sources.resolve_critic_base(version_dir) == version_dir
+
+
+def test_resolve_critic_base_follows_symlink_to_numbered_target(tmp_path: Path) -> None:
+    target = _make_version(tmp_path, "acme", 3, "v3\n")
+    os.symlink("acme.3", tmp_path / "acme.latest")
+    base = sources.resolve_critic_base(tmp_path / "acme.latest")
+    assert base == target.resolve()
+    assert base.name == "acme.3"
+
+
+def test_resolve_critic_base_keeps_real_latest_directory(tmp_path: Path) -> None:
+    latest = tmp_path / "acme.latest"
+    latest.mkdir()
+    assert sources.resolve_critic_base(latest) == latest
+
+
+def test_resolve_critic_base_dangling_symlink_falls_back(tmp_path: Path) -> None:
+    latest = tmp_path / "acme.latest"
+    os.symlink("acme.9", latest)
+    assert sources.resolve_critic_base(latest) == latest
+
+
+# ---------------------------------------------------------------------------
 # resolve_deslop_pair
 # ---------------------------------------------------------------------------
 

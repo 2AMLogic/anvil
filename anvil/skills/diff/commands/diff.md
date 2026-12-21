@@ -90,7 +90,16 @@ replacement. Each side is tagged with its OWN 1-based line numbers
 ### 3. Assemble the overlay(s)
 
 - `versions` mode (unless `--no-review-overlay`): for BOTH resolved
-  version dirs, `lib/overlay.py::load_review_overlay(version_dir)`
+  version dirs, `lib/sources.py::resolve_critic_base` names the
+  directory the critic siblings sit beside. A `.latest` symlink is
+  followed to its numbered target, because the `.latest` family is
+  maintained per suffix — `<slug>.latest` can point at revision 3 while
+  `<slug>.latest.review` still points at revision 2's review, or at
+  nothing — so the pane shows the review of the revision it displays,
+  and the default selection and an explicit `--to N` of the same
+  revision show the same review (#1645). A real `<slug>.latest`
+  *directory* has no target; its siblings are discovered beside it.
+  `lib/overlay.py::load_review_overlay` then
   discovers every `.review`-shaped critic sibling
   (`anvil.lib.critics.discover_critics` / `load_review`) and translates
   scores (skipping unowned/`None` dims) and findings into overlay

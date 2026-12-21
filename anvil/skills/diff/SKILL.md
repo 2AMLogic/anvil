@@ -78,9 +78,13 @@ anvil's own signals**, so "read the review JSON, then find the paragraph
 it means" becomes one screen:
 
 - **`.review/` sidecar** (`versions` mode only, unless `--no-review-overlay`):
-  every critic sibling of each version dir (`anvil.lib.critics
+  every critic sibling of each displayed revision (`anvil.lib.critics
   .discover_critics` / `load_review`) is translated into per-dimension
-  score notes and per-finding notes. A note anchors to a line when the
+  score notes and per-finding notes. A `.latest` pin is followed to its
+  numbered target first (`lib/sources.py::resolve_critic_base`): the
+  `.latest` family advances per suffix, so discovering beside the alias
+  could show revision 2's score on an unreviewed revision 3 or hide a
+  review that exists (#1645). A note anchors to a line when the
   critic's `evidence_span` carries one (the documented
   `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`);
   otherwise it renders as a document-level note in an "unanchored"
@@ -170,7 +174,8 @@ pattern). Files (per the #58 distinct-filename convention):
   discipline.
 - `anvil/skills/diff/tests/test_diff_sources.py` — body-file resolution,
   version enumeration, version-pair resolution (including the pinned
-  `.latest` symlink case), deslop-pair resolution.
+  `.latest` symlink case), the critic-sibling base of a `.latest` symlink,
+  deslop-pair resolution.
 - `anvil/skills/diff/tests/test_diff_overlay.py` — review-sidecar
   translation (scores + findings, evidence_span line-anchoring, missing/
   malformed-sidecar graceful degradation), rhetoric-lint translation.
@@ -178,6 +183,7 @@ pattern). Files (per the #58 distinct-filename convention):
   ephemeral-port fetch (200 + body match), `serve_until_interrupt`'s
   print-then-close contract.
 - `anvil/skills/diff/tests/test_diff_cli.py` — all three modes end to
-  end, stdlib-only module-level imports, error paths.
+  end, stdlib-only module-level imports, error paths, and the review
+  shown for a default vs explicit selection of the same revision.
 - `anvil/skills/diff/tests/test_diff_readonly.py` — SHA-256 zero-mutation
   contract across all three modes and explicit `--out` handling.

@@ -28,6 +28,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -37,6 +38,15 @@ from tempfile import TemporaryDirectory
 _HERE = Path(__file__).resolve().parent
 _LIB_DIR = _HERE.parent / "lib"
 _CLI_PY = _LIB_DIR / "cli.py"
+
+_PANE_RE = re.compile(
+    r'<section class="pane pane-(?P<side>left|right)">(?P<body>.*?)</section>',
+    re.DOTALL,
+)
+_PANE_NOTE_RE = re.compile(
+    r'<li class="note-[^"]+"><strong>\[review:[^\]]+\]</strong>(.*?)</li>',
+    re.DOTALL,
+)
 
 
 def _load_cli():
@@ -199,6 +209,108 @@ class TestCliVersionsMode(unittest.TestCase):
                 rc = cli.main(["versions", td, "acme", "--no-serve"])
             self.assertEqual(rc, 1)
             self.assertTrue(buf_err.getvalue())
+
+
+def _write_review(critic_dir: Path, version_dir: str) -> None:
+    critic_dir.mkdir(parents=True, exist_ok=True)
+    (critic_dir / "_review.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "kind": "judgment",
+                "version_dir": version_dir,
+                "critic_id": "diff-test",
+                "scores": [
+                    {
+                        "dimension": "9_rhetorical_economy",
+                        "score": 6,
+                        "max": 7,
+                        "evidence_span": "acme.md:L1",
+                        "justification": f"Reviewed {version_dir}.",
+                    }
+                ],
+                "findings": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _make_thread(thread_dir: Path, revisions: int, reviewed: tuple) -> None:
+    for n in range(1, revisions + 1):
+        version_dir = thread_dir / f"acme.{n}"
+        version_dir.mkdir()
+        (version_dir / "acme.md").write_text(
+            f"Revision {n} opening line.\nSecond line.\n", encoding="utf-8"
+        )
+        if n in reviewed:
+            _write_review(thread_dir / f"acme.{n}.review", f"acme.{n}")
+
+
+def _render_versions(thread_dir: Path, *extra: str) -> str:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = cli.main(
+            ["versions", str(thread_dir), "acme", "--no-serve", "--lint", "none", *extra]
+        )
+    assert rc == 0
+    return buf.getvalue()
+
+
+def _note(version_dir: str) -> str:
+    return f" 9_rhetorical_economy: 6/7 -- Reviewed {version_dir}."
+
+
+def _pane_notes(html: str) -> dict:
+    """Map each pane (``left``/``right``) to the review notes rendered in it."""
+
+    return {
+        match.group("side"): _PANE_NOTE_RE.findall(match.group("body"))
+        for match in _PANE_RE.finditer(html)
+    }
+
+
+class TestCliVersionsModeReviewSelection(unittest.TestCase):
+    """A pane shows the review of the revision it displays, however that
+    revision was selected (#1645)."""
+
+    def test_review_alias_behind_body_symlink_is_not_shown(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=3, reviewed=(1, 2))
+            os.symlink("acme.3", thread_dir / "acme.latest")
+            os.symlink("acme.2.review", thread_dir / "acme.latest.review")
+
+            default = _pane_notes(_render_versions(thread_dir))
+            explicit = _pane_notes(_render_versions(thread_dir, "--to", "3"))
+
+            self.assertEqual(default, {"left": [_note("acme.2")], "right": []})
+            self.assertEqual(default, explicit)
+
+    def test_pinned_body_symlink_shows_its_own_review(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=3, reviewed=(2,))
+            os.symlink("acme.2", thread_dir / "acme.latest")
+
+            default = _pane_notes(_render_versions(thread_dir))
+            explicit = _pane_notes(_render_versions(thread_dir, "--to", "2"))
+
+            self.assertEqual(default, {"left": [], "right": [_note("acme.2")]})
+            self.assertEqual(default, explicit)
+
+    def test_real_latest_directory_keeps_discovery_beside_it(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=2, reviewed=())
+            latest = thread_dir / "acme.latest"
+            latest.mkdir()
+            (latest / "acme.md").write_text("Pinned opening line.\n", encoding="utf-8")
+            _write_review(thread_dir / "acme.latest.review", "acme.latest")
+
+            notes = _pane_notes(_render_versions(thread_dir))
+
+            self.assertEqual(notes, {"left": [], "right": [_note("acme.latest")]})
 
 
 class TestCliDeslopMode(unittest.TestCase):
