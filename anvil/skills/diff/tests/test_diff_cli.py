@@ -475,6 +475,97 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
         self.assertIn("<del>Strong</del>", secondary)
         self.assertIn("<ins>No</ins>", secondary)
 
+    def test_include_through_a_directory_symlink_and_dotdot_is_compared(
+        self,
+    ) -> None:
+        """``tables/../results`` is not ``results`` when ``tables`` is a link."""
+
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            for n, word in enumerate(("provisional", "confirmed"), start=1):
+                version_dir = thread_dir / f"acme.{n}"
+                _write_tex(
+                    version_dir / "main.tex",
+                    "\\input{results}\n\\input{tables/../results}\n",
+                )
+                _write_tex(version_dir / "results.tex", "Same.\n")
+                _write_tex(version_dir / "archive" / "results.tex", f"{word}.\n")
+                (version_dir / "archive" / "tables").mkdir()
+                os.symlink("archive/tables", version_dir / "tables")
+            page = self._page(thread_dir)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        block = self._file_block(page, "tables/../results.tex")
+        self.assertRegex(block, r"<del>[^<]*provisional")
+        self.assertRegex(block, r"<ins>[^<]*confirmed")
+
+    def test_swapped_section_directories_pair_their_children_by_include_path(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            swaps = (("control", "treated"), ("treated", "control"))
+            for n, targets in enumerate(swaps, start=1):
+                version_dir = thread_dir / f"acme.{n}"
+                _write_tex(
+                    version_dir / "main.tex",
+                    "\\input{sections/primary/section}\n"
+                    "\\input{sections/secondary/section}\n",
+                )
+                for variant, text in (
+                    ("control", "No response.\n"),
+                    ("treated", "Strong response.\n"),
+                ):
+                    directory = version_dir / "variants" / variant
+                    _write_tex(directory / "section.tex", "\\input{results}\n")
+                    _write_tex(directory / "results.tex", text)
+                (version_dir / "sections").mkdir()
+                for name, target in zip(("primary", "secondary"), targets):
+                    os.symlink(
+                        f"../variants/{target}", version_dir / "sections" / name
+                    )
+            page = self._page(thread_dir)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        primary = self._file_block(page, "sections/primary/results.tex")
+        self.assertIn("<del>No</del>", primary)
+        self.assertIn("<ins>Strong</ins>", primary)
+        secondary = self._file_block(page, "sections/secondary/results.tex")
+        self.assertIn("<del>Strong</del>", secondary)
+        self.assertIn("<ins>No</ins>", secondary)
+
+    def test_children_of_swapped_section_file_symlinks_are_compared(self) -> None:
+        """No file exists beside the links, so the includer names the child."""
+
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            swaps = (("control", "treated"), ("treated", "control"))
+            for n, targets in enumerate(swaps, start=1):
+                version_dir = thread_dir / f"acme.{n}"
+                _write_tex(
+                    version_dir / "main.tex",
+                    "\\input{sections/primary}\n\\input{sections/secondary}\n",
+                )
+                for variant, text in (
+                    ("control", "No response.\n"),
+                    ("treated", "Strong response.\n"),
+                ):
+                    directory = version_dir / "variants" / variant
+                    _write_tex(directory / "section.tex", "\\input{results}\n")
+                    _write_tex(directory / "results.tex", text)
+                (version_dir / "sections").mkdir()
+                for name, target in zip(("primary", "secondary"), targets):
+                    os.symlink(
+                        f"../variants/{target}/section.tex",
+                        version_dir / "sections" / f"{name}.tex",
+                    )
+            page = self._page(thread_dir)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        primary = self._file_block(page, "sections/primary.tex &gt; results.tex")
+        self.assertIn("<del>No</del>", primary)
+        self.assertIn("<ins>Strong</ins>", primary)
+
     def test_edit_inside_an_included_section_is_shown(self) -> None:
         with TemporaryDirectory() as td:
             thread_dir = Path(td)

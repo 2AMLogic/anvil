@@ -298,7 +298,12 @@ class FilePair:
 
 
 def _version_relative(file: Path, version_dir: Path) -> str:
-    return Path(os.path.relpath(file, version_dir)).as_posix()
+    # ``relative_to`` keeps a ``..`` that follows a symlinked directory;
+    # ``relpath`` would collapse it and merge two different include names.
+    try:
+        return file.relative_to(version_dir).as_posix()
+    except ValueError:
+        return Path(os.path.relpath(file, version_dir)).as_posix()
 
 
 def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:

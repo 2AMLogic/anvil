@@ -148,6 +148,21 @@ def _candidate_paths(target: str, including_dir: Path, job_dir: Path) -> List[Pa
     return [job_candidate, including_candidate]
 
 
+def _simplify_path(path: Path) -> Path:
+    """Drop each ``..`` that can be dropped without changing the file named.
+
+    After a symlinked directory, ``..`` leaves the link's *target*, so
+    ``tables/../x`` is not ``x`` there and is kept as written.
+    """
+    out = Path(path.parts[0])
+    for part in path.parts[1:]:
+        if part == ".." and out.name not in ("", "..") and not out.is_symlink():
+            out = out.parent
+        else:
+            out = out / part
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Result type
 # ---------------------------------------------------------------------------
@@ -175,6 +190,9 @@ class ResolvedTex:
             ``name`` is the path a file was included under, symlinks NOT
             followed, and ``file`` is its entry in ``files``. Unlike
             ``files``, two names for one backing file are both listed.
+            A child found beside its including file is named beside that
+            file's *name*; where no file exists there (the includer is a
+            file symlink) the name is ``<includer> > <target>``.
     """
 
     files: List[Path] = field(default_factory=list)
@@ -223,46 +241,58 @@ def resolve_tex_inputs(
         )
 
     result = ResolvedTex()
-    visited: set = set()
-    named: set = set()
+    texts: dict = {}  # real file -> text, ``None`` when unreadable
+    seen: set = set()  # (name, real file) pairs already handled
+    ancestors: set = set()  # real files on the current include chain
     job_dir = master.parent
 
-    def record(name: Path, real: Path) -> None:
-        if name not in named:
-            named.add(name)
-            result.includes.append((name, real))
-
-    def walk(path: Path) -> None:
-        # ``path`` is the include path as written; lexically normalized it
-        # names the file, while ``real`` identifies it for the cycle guard.
-        name = Path(os.path.normpath(path))
+    def walk(path: Path, name: Path) -> None:
+        # ``path`` is where the file is read from and ``real`` identifies it;
+        # ``name`` is the include path it was reached under.
+        name = _simplify_path(name)
         real = path.resolve()
-        if real in visited:
-            # Cycle / repeat guard: a file included twice (or two files
-            # \input-ing each other) is walked once, at first-seen position.
-            # A further name for it is still recorded, without recursing.
-            if real in result.files:
-                record(name, real)
+        if (name, real) in seen:
             return
-        visited.add(real)
-        try:
-            text = real.read_text(encoding=encoding, errors=errors)
-        except OSError:
-            # Unreadable file that nonetheless exists — treat like a missing
-            # target for robustness (never crash the resolver).
-            result.missing.append((str(real), str(path)))
+        seen.add((name, real))
+        first = real not in texts
+        if first:
+            try:
+                texts[real] = real.read_text(encoding=encoding, errors=errors)
+            except OSError:
+                # Unreadable file that nonetheless exists — treat like a
+                # missing target for robustness (never crash the resolver).
+                texts[real] = None
+                result.missing.append((str(real), str(path)))
+                return
+            result.files.append(real)
+        if texts[real] is None:
             return
-        result.files.append(real)
-        record(name, real)
-        for target in _extract_targets(text):
+        result.includes.append((name, real))
+        if real in ancestors:
+            # Cycle guard: two files \input-ing each other stop here.
+            return
+        ancestors.add(real)
+        # A file reached again under another name is walked again, so that
+        # its children are listed under that name too.
+        for target in _extract_targets(texts[real]):
             candidates = _candidate_paths(target, real.parent, job_dir)
             hit = next((c for c in candidates if c.is_file()), None)
-            if hit is not None:
-                walk(hit)
-            else:
-                result.missing.append((target, str(real)))
+            if hit is None:
+                if first:
+                    result.missing.append((target, str(real)))
+                continue
+            child = hit
+            if hit != candidates[0]:
+                # Found beside the including file: name it beside that
+                # file's include path, not its backing directory.
+                relative = hit.relative_to(real.parent)
+                child = name.parent / relative
+                if _simplify_path(child).resolve() != hit.resolve():
+                    child = name.parent / f"{name.name} > {relative}"
+            walk(hit, child)
+        ancestors.discard(real)
 
-    walk(master)
+    walk(master, master)
     result.body = "\n".join(
         f.read_text(encoding=encoding, errors=errors) for f in result.files
     )
