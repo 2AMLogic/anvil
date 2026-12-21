@@ -203,6 +203,28 @@ def test_repeated_include_deduplicated(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_includes_keeps_each_symlink_name_without_walking_twice(tmp_path):
+    master = _write(
+        tmp_path / "main.tex",
+        "\\input{sections/a}\n\\input{sections/b}\n\\input{sections/a.tex}\n",
+    )
+    target = _write(tmp_path / "variants" / "real.tex", "Text.\n").resolve()
+    (tmp_path / "sections").mkdir()
+    for name in ("a.tex", "b.tex"):
+        (tmp_path / "sections" / name).symlink_to("../variants/real.tex")
+
+    result = resolve_tex_inputs(master)
+
+    root = tmp_path.resolve()
+    assert result.files == [master.resolve(), target]
+    assert result.includes == [
+        (root / "main.tex", master.resolve()),
+        (root / "sections" / "a.tex", target),
+        (root / "sections" / "b.tex", target),
+    ]
+    assert result.body.count("Text.") == 1
+
+
 def test_include_recognized(tmp_path):
     r"""``\include{path}`` is recognized alongside ``\input``."""
     _write(tmp_path / "chapter1.tex", "Chapter one.\n")

@@ -85,7 +85,8 @@ that changed (issue #1663). So when both version dirs resolve to a
   cycle-safe) over each master, and `pair_tex_trees` lines the two trees
   up file by file. The masters are paired whatever they are named;
   every other file is paired by its path inside the version dir
-  (`sections/results.tex` with `sections/results.tex`). A `.tex` file
+  (`sections/results.tex` with `sections/results.tex`) — the path it is
+  included under, so a symlinked section keeps its own name. A `.tex` file
   the master does not reach is never compared.
 - The page gets one two-pane block per file
   (`anvil.lib.prose_diff.render_files_html`), headed by the file's path

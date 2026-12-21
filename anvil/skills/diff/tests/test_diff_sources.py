@@ -78,6 +78,46 @@ def test_resolve_tex_tree_stays_version_relative_through_a_latest_symlink(
     assert [s.path for s in tree.sources] == ["main.tex", "sections/results.tex"]
 
 
+def test_resolve_tex_tree_names_symlinked_sections_by_include_path(
+    tmp_path: Path,
+) -> None:
+    """Two include names are two sources, even on one backing file."""
+
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(
+        version_dir / "main.tex",
+        "\\input{sections/primary}\n\\input{sections/secondary}\n",
+    )
+    target = _write_tex(version_dir / "variants" / "control.tex", "No response.\n")
+    (version_dir / "sections").mkdir()
+    for name in ("primary.tex", "secondary.tex"):
+        os.symlink("../variants/control.tex", version_dir / "sections" / name)
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert [s.path for s in tree.sources] == [
+        "main.tex",
+        "sections/primary.tex",
+        "sections/secondary.tex",
+    ]
+    assert [s.file for s in tree.sections] == [target.resolve()] * 2
+
+
+def test_resolve_tex_tree_reports_a_symlinked_includer_by_its_include_path(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(version_dir / "main.tex", "\\input{sections/primary}\n")
+    _write_tex(version_dir / "variants" / "control.tex", "\\input{sections/gone}\n")
+    (version_dir / "sections").mkdir()
+    os.symlink("../variants/control.tex", version_dir / "sections" / "primary.tex")
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert len(tree.unresolved) == 1
+    assert "included from sections/primary.tex" in tree.unresolved[0]
+
+
 def test_resolve_tex_tree_reports_an_unresolved_include_with_its_including_file(
     tmp_path: Path,
 ) -> None:

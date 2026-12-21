@@ -310,8 +310,9 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
     paper review reads through -- with the same tree traversal rules:
     comment-aware, ``.tex``-defaulting, cycle-safe, and
     blind to any ``.tex`` file the master does not reach. Each source is
-    named by its path inside ``version_dir``, which is how two versions
-    are lined up.
+    named by the path it is included under, relative to ``version_dir``
+    (a symlink keeps its own name, not its target's), which is how two
+    versions are lined up.
 
     Invalid UTF-8 bytes are replaced, matching the diff CLI text reader.
     Raises :class:`VersionPairError` if the master cannot be read or the
@@ -330,12 +331,15 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
         raise VersionPairError(f"could not read the TeX master: {entry}")
 
     sources = tuple(
-        TexSource(path=_version_relative(f, version_dir), file=f)
-        for f in resolved.files
+        TexSource(path=_version_relative(name, version_dir), file=file)
+        for name, file in resolved.includes
     )
+    # The resolver reports the including file by its real path; show the
+    # (first) name the author included it under.
+    names = {file: name for name, file in reversed(resolved.includes)}
     unresolved = tuple(
         f"{target} — included from "
-        f"{_version_relative(Path(including), version_dir)} — "
+        f"{_version_relative(names.get(Path(including), Path(including)), version_dir)} — "
         "not found on this side, not compared"
         for target, including in resolved.missing
     )

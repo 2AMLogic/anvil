@@ -443,6 +443,38 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
         start = page.index(f'<h2 class="file">{path}<span')
         return page[start : page.index("</main>", start)]
 
+    def test_swapped_section_symlinks_are_paired_by_include_path(self) -> None:
+        """The backing files never change; which one each section shows does."""
+
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            swaps = (("control", "treated"), ("treated", "control"))
+            for n, targets in enumerate(swaps, start=1):
+                version_dir = thread_dir / f"acme.{n}"
+                _write_tex(
+                    version_dir / "main.tex",
+                    "\\input{sections/primary}\n\\input{sections/secondary}\n",
+                )
+                _write_tex(version_dir / "variants" / "control.tex", "No response.\n")
+                _write_tex(
+                    version_dir / "variants" / "treated.tex", "Strong response.\n"
+                )
+                (version_dir / "sections").mkdir()
+                for name, target in zip(("primary", "secondary"), targets):
+                    os.symlink(
+                        f"../variants/{target}.tex",
+                        version_dir / "sections" / f"{name}.tex",
+                    )
+            page = self._page(thread_dir)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        primary = self._file_block(page, "sections/primary.tex")
+        self.assertIn("<del>No</del>", primary)
+        self.assertIn("<ins>Strong</ins>", primary)
+        secondary = self._file_block(page, "sections/secondary.tex")
+        self.assertIn("<del>Strong</del>", secondary)
+        self.assertIn("<ins>No</ins>", secondary)
+
     def test_edit_inside_an_included_section_is_shown(self) -> None:
         with TemporaryDirectory() as td:
             thread_dir = Path(td)

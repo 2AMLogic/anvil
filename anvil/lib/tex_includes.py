@@ -47,6 +47,7 @@ The module is pure-stdlib (no third-party deps), mirroring
 from __future__ import annotations
 
 import re
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -170,11 +171,16 @@ class ResolvedTex:
             joined by a single newline. This is the reviewable document —
             the master PLUS its resolved children — for scoring,
             quoted-evidence checks, and section-keyed comments.
+        includes: ``(name, file)`` pairs in document order, master first:
+            ``name`` is the path a file was included under, symlinks NOT
+            followed, and ``file`` is its entry in ``files``. Unlike
+            ``files``, two names for one backing file are both listed.
     """
 
     files: List[Path] = field(default_factory=list)
     missing: List[tuple] = field(default_factory=list)
     body: str = ""
+    includes: List[tuple] = field(default_factory=list)
 
     @property
     def has_missing(self) -> bool:
@@ -218,13 +224,25 @@ def resolve_tex_inputs(
 
     result = ResolvedTex()
     visited: set = set()
+    named: set = set()
     job_dir = master.parent
 
+    def record(name: Path, real: Path) -> None:
+        if name not in named:
+            named.add(name)
+            result.includes.append((name, real))
+
     def walk(path: Path) -> None:
+        # ``path`` is the include path as written; lexically normalized it
+        # names the file, while ``real`` identifies it for the cycle guard.
+        name = Path(os.path.normpath(path))
         real = path.resolve()
         if real in visited:
             # Cycle / repeat guard: a file included twice (or two files
             # \input-ing each other) is walked once, at first-seen position.
+            # A further name for it is still recorded, without recursing.
+            if real in result.files:
+                record(name, real)
             return
         visited.add(real)
         try:
@@ -235,6 +253,7 @@ def resolve_tex_inputs(
             result.missing.append((str(real), str(path)))
             return
         result.files.append(real)
+        record(name, real)
         for target in _extract_targets(text):
             candidates = _candidate_paths(target, real.parent, job_dir)
             hit = next((c for c in candidates if c.is_file()), None)
