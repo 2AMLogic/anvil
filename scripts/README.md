@@ -80,11 +80,14 @@ every install by Stage 8) closes that gap from the consumer side:
 
 It resolves the recorded source checkout (the gitignored `.anvil/.install-local.json` sidecar
 first, falling back to a legacy pre-#894 install's inline `anvil_source` field in
-`install-metadata.json`), reads the manifest's `installed_skills`, and re-invokes that source's
-own `install-anvil.sh` with exactly that skill set and no `--force` — the existing hash-tracked
-"preserve consumer edits, auto-upgrade unmodified files" contract *is* the non-destructive
-refresh, and passing back the unchanged skill selection means the installer's removed-skill
-prune can never fire (resync never uninstalls).
+`install-metadata.json`), reads the manifest's `installed_skills` **and** `skipped_overrides`
+together — a consumer-modified skill the installer preserved (#152) is still on disk, so it stays
+in the set; the installer re-evaluates it, skips it again while it is still edited, and carries its
+hash and version forward (#1666) — and re-invokes that source's own `install-anvil.sh` with
+exactly that skill set and no `--force` — the existing hash-tracked "preserve consumer edits,
+auto-upgrade unmodified files" contract *is* the non-destructive refresh, and passing back the
+unchanged on-disk skill selection means the installer's removed-skill prune can never fire
+(resync never uninstalls).
 
 ### Install layout convention (resolved per issue #1)
 

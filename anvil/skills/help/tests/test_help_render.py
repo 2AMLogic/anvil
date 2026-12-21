@@ -102,6 +102,59 @@ def test_deepdive_manifest_ghost_skill(tmp_path):
     assert "not found on disk" in text.lower()
 
 
+def _frozen_repo(tmp_path) -> None:
+    """`essay` consumer-modified (frozen at 0.8.0), `memo` installed normally."""
+
+    build_repo(tmp_path)
+    write_manifest(
+        tmp_path,
+        installed_skills=["memo"],
+        skipped_overrides=["essay"],
+        skill_versions={"memo": "0.9.0", "essay": "0.8.0"},
+    )
+
+
+def _bullets(text: str, skill: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith(f"- **{skill}**")]
+
+
+def test_overview_marks_a_consumer_modified_skill(tmp_path):
+    """Issue #1666: a skill under `skipped_overrides` is installed, so it is
+    listed -- and marked as the consumer's own preserved body."""
+    _frozen_repo(tmp_path)
+    text = introspect.render_help(tmp_path)
+
+    (essay,) = _bullets(text, "essay")
+    assert "consumer-modified" in essay
+    assert "0.8.0" in essay
+    assert "--force" in essay
+    (memo,) = _bullets(text, "memo")
+    assert "consumer-modified" not in memo
+    assert "- **project-scout**" not in text
+
+
+def test_overview_marks_a_consumer_modified_skill_with_no_recorded_version(tmp_path):
+    _frozen_repo(tmp_path)
+    write_manifest(
+        tmp_path, installed_skills=["memo"], skipped_overrides=["essay"]
+    )
+    text = introspect.render_help(tmp_path)
+
+    (essay,) = _bullets(text, "essay")
+    assert "consumer-modified" in essay
+
+
+def test_deepdive_lists_a_consumer_modified_skill(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    _frozen_repo(tmp_path)
+    text = introspect.render_help(tmp_path, skill="essay")
+
+    assert "not installed" not in text.lower()
+    assert "consumer-modified" in text.lower()
+    assert "**Version:** 0.8.0" in text
+    assert "/anvil:essay-draft" in text
+
+
 def test_zero_skills_does_not_crash(tmp_path):
     write_manifest(tmp_path, installed_skills=[])
     text = introspect.render_help(tmp_path)

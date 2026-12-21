@@ -12,9 +12,10 @@
 # This script ships INTO a consumer repo at `.anvil/scripts/resync-installed.sh`
 # (written by `scripts/install-anvil.sh`, mirroring this file). It is a thin,
 # deliberately non-reimplementing delegator: it resolves the recorded Anvil
-# source checkout, reads the currently-installed skill set from the tracked
-# manifest, and re-invokes THAT source's own `scripts/install-anvil.sh`
-# against the consumer repo with exactly that skill set and no `--force`.
+# source checkout, reads the on-disk skill set from the tracked manifest's
+# two lists (`installed_skills` and `skipped_overrides`), and re-invokes THAT
+# source's own `scripts/install-anvil.sh` against the consumer repo with
+# exactly that skill set and no `--force`.
 #
 # Why delegate instead of re-copying files itself (unlike Loom's resync,
 # which walks defaults/ directly): `install-anvil.sh` already owns the full
@@ -32,11 +33,23 @@
 # installer to re-run and *which* skills to pass it.
 #
 # NEVER UNINSTALLS: the skill set passed to the re-invoked installer is read
-# directly from the target's OWN `.anvil/install-metadata.json` `installed_skills`
-# (the same list a bare re-run of the installer would reconcile against, per
-# Stage 7.6's provenance-checked prune). Passing back exactly what was already
-# installed means the prune's "previously installed, not in the current
-# selection" removal condition can never be satisfied by this script.
+# directly from the target's OWN `.anvil/install-metadata.json` — the two
+# disjoint lists that together name what is on disk (the same lists a bare
+# re-run of the installer would reconcile against, per Stage 7.6's
+# provenance-checked prune):
+#   * `installed_skills` — the bodies the recorded source last copied;
+#   * `skipped_overrides` — the consumer-modified bodies the installer
+#     preserved instead (issue #152). They stay installed and stay frozen, so
+#     they must stay in the set too: the installer re-evaluates each one,
+#     skips it again while it is still edited, and carries its recorded hash
+#     and version forward. Reading `installed_skills` alone dropped a frozen
+#     skill from the manifest for good, and the narrowed install that
+#     followed let Stage 7.5's agent prune delete its registrations
+#     (issue #1666). Linked installs, which have no per-skill skip, never
+#     reach this path (see LINKED INSTALLS).
+# Passing back exactly what is already on disk means the prune's
+# "previously installed, not in the current selection" removal condition can
+# never be satisfied by this script.
 #
 # SOURCE RESOLUTION (sidecar-then-inline fallback, matching the
 # `/repo:update-tools` contract documented in `.claude/commands/repo/update-tools.md`):
@@ -73,7 +86,8 @@
 # Exit codes:
 #   0 - Success (or --dry-run with no error; or a linked install whose
 #       channel still satisfies the repo).
-#   1 - Error (no .anvil/ install found, no manifest, no resolvable source
+#   1 - Error (no .anvil/ install found, no manifest, a manifest naming no
+#       skill in installed_skills or skipped_overrides, no resolvable source
 #       checkout, or the re-invoked installer itself exited non-zero).
 #   2 - A linked install whose channel no longer satisfies the repo (see
 #       LINKED INSTALLS above). Nothing was written.
@@ -180,6 +194,23 @@ read_json_integer_field() {
     || true
 }
 
+read_json_string_array_field() {
+  # $1 = file, $2 = field name. A JSON array of strings as a comma-separated
+  # list (the shape install-anvil.sh's json_array_from_list writes). Empty
+  # when the key is absent or the array is `[]`.
+  local file="$1" field="$2" block
+  block="$(tr '\n' ' ' < "$file" \
+    | grep -oE "\"$field\"[[:space:]]*:[[:space:]]*\[[^]]*\]" \
+    | head -n1)" || true
+  [[ -n "$block" ]] || { echo ""; return 0; }
+  printf '%s' "$block" \
+    | sed -E 's/.*\[([^]]*)\].*/\1/' \
+    | tr ',' '\n' \
+    | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//' \
+    | sed '/^$/d' \
+    | paste -sd, -
+}
+
 # True when $1 >= $2 as X.Y.Z versions. `sort -V` orders them numerically per
 # component (as scripts/check-surface-version-bump.sh compares VERSIONs); a
 # plain string comparison would rank 0.11.9 above 0.11.10.
@@ -276,34 +307,47 @@ INSTALLER="$ANVIL_SOURCE/scripts/install-anvil.sh"
 info "resolved Anvil source: $ANVIL_SOURCE (via $SOURCE_FROM)"
 
 # ----- resolve the currently-installed skill set ----------------------------
-INSTALLED_SKILLS_BLOCK="$(tr '\n' ' ' < "$MANIFEST" \
-  | grep -oE '"installed_skills"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
-  | head -n1)" || true
+# The manifest names what is on disk in two disjoint lists: installed_skills
+# (bodies this source last copied) and skipped_overrides (consumer-modified
+# bodies the installer preserved instead, issue #152). Both go back. A frozen
+# skill's body, registrations and agent files are all still installed, so
+# the re-invoked installer must keep seeing it: it re-evaluates the skill,
+# skips it again while it is still edited, and carries its hash and version
+# forward. Passing installed_skills alone dropped the skill from the
+# manifest for good, and the narrowed install that followed let Stage 7.5's
+# agent prune delete its registrations (issue #1666).
+MANIFEST_INSTALLED="$(read_json_string_array_field "$MANIFEST" installed_skills)"
+MANIFEST_SKIPPED="$(read_json_string_array_field "$MANIFEST" skipped_overrides)"
 
-if [[ -z "$INSTALLED_SKILLS_BLOCK" ]]; then
-  err "manifest at $MANIFEST has no installed_skills -- nothing to resync"
+if [[ -z "$MANIFEST_INSTALLED" && -z "$MANIFEST_SKIPPED" ]]; then
+  err "manifest at $MANIFEST names no skill in installed_skills or skipped_overrides -- nothing to resync"
   exit 1
 fi
 
-INSTALLED_SKILLS_CSV="$(printf '%s' "$INSTALLED_SKILLS_BLOCK" \
-  | sed -E 's/.*\[([^]]*)\].*/\1/' \
-  | tr ',' '\n' \
-  | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//' \
-  | sed '/^$/d' \
-  | paste -sd, -)"
+# installed_skills first, then any skipped_overrides entry not already named
+# (the two lists are disjoint by contract; the dedup keeps a hand-edited
+# manifest from passing one skill twice).
+RESYNC_SKILLS=()
+while IFS= read -r skill; do
+  [[ -n "$skill" ]] || continue
+  already_listed=false
+  for listed in ${RESYNC_SKILLS[@]+"${RESYNC_SKILLS[@]}"}; do
+    [[ "$listed" == "$skill" ]] && { already_listed=true; break; }
+  done
+  $already_listed || RESYNC_SKILLS+=("$skill")
+done < <(printf '%s\n%s\n' "$MANIFEST_INSTALLED" "$MANIFEST_SKIPPED" | tr ',' '\n')
+RESYNC_SKILLS_CSV="$(IFS=,; echo "${RESYNC_SKILLS[*]}")"
 
-if [[ -z "$INSTALLED_SKILLS_CSV" ]]; then
-  err "manifest's installed_skills is empty -- nothing to resync"
-  exit 1
+info "installed skill set (from manifest, unchanged by this resync): $RESYNC_SKILLS_CSV"
+if [[ -n "$MANIFEST_SKIPPED" ]]; then
+  info "consumer-modified, re-evaluated but never overwritten (skipped_overrides): $MANIFEST_SKIPPED"
 fi
-
-info "installed skill set (from manifest, unchanged by this resync): $INSTALLED_SKILLS_CSV"
 
 # ----- re-invoke the resolved installer, non-destructively -----------------
 # Never --force (preserves consumer-modified skill bodies via the existing
 # hash-tracked skip logic); always passes back exactly the recorded skill
 # selection (never uninstalls, see header note).
-INSTALLER_ARGS=(-y "--skills=$INSTALLED_SKILLS_CSV")
+INSTALLER_ARGS=(-y "--skills=$RESYNC_SKILLS_CSV")
 $DRY_RUN && INSTALLER_ARGS+=(--dry-run)
 
 info "running: $INSTALLER ${INSTALLER_ARGS[*]} $REPO_ROOT"
