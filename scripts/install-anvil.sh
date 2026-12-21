@@ -1358,43 +1358,16 @@ read_recorded_version() {
     || true
 }
 
-# Read the recorded `installed_skills` JSON ARRAY from an existing manifest,
-# emitting one skill name per line (empty output if the manifest or the field
-# is absent). Issue #716 — the Stage 7.6 removed-skill reconciliation prune
-# needs the PRIOR install's skill set to compute the removal candidates as a
-# provenance-checked set difference (previous installed_skills - current
-# selection), NOT a bare disk scan. Reading from the manifest is what makes the
-# prune installer-owned-only: a consumer-authored .anvil/skills/<name>/ that
-# anvil never installed is never in any manifest's installed_skills, so it can
-# never appear in the removal set. This mirrors read_recorded_hash /
-# read_recorded_version (the manifest is the source of truth for "did anvil put
-# this here").
-#
-# `installed_skills` is emitted by write_manifest via json_array_from_list as a
-# flat array of quoted strings, e.g.:
-#   "installed_skills": ["memo", "deck", "paper"]
-# Pure-bash tr/grep/sed (no jq dependency); flatten newlines first so the parse
-# is independent of one-line vs. pretty-printed JSON. `|| true` guards every
-# no-match branch so a legacy/empty manifest returns "" instead of tripping
-# `set -euo pipefail`.
-read_recorded_installed_skills() {
-  local manifest="$1"
-  [[ -f "$manifest" ]] || { echo ""; return; }
-  local block inner
-  # Isolate the `installed_skills` array body: `[...]` up to the first `]`.
-  block="$(tr '\n' ' ' < "$manifest" \
-    | grep -oE '"installed_skills"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
-    | head -n1)" || true
-  [[ -n "$block" ]] || { echo ""; return; }
-  # Strip the `"installed_skills": [` opener and trailing `]` so only the array
-  # contents remain — otherwise the `"installed_skills"` key token itself would
-  # be extracted as a bogus skill name by the quoted-string grep below.
-  inner="$(printf '%s' "$block" \
-    | sed -E 's/^"installed_skills"[[:space:]]*:[[:space:]]*\[//; s/\][[:space:]]*$//')"
-  # Split on commas, then extract each quoted string. An empty array (`[]`)
-  # yields no quoted tokens, so the grep matches nothing and `|| true` keeps
-  # the empty result from killing the installer.
-  printf '%s' "$inner" \
+# Emit one skill name per line from a flat manifest array written by
+# json_array_from_list. A missing manifest, missing field or empty array
+# yields no names. Flatten pretty-printed manifests before selecting the field.
+read_recorded_skill_list() {
+  local manifest="$1" field="$2"
+  [[ -f "$manifest" ]] || return 0
+  tr '\n' ' ' < "$manifest" \
+    | grep -oE "\"${field}\"[[:space:]]*:[[:space:]]*\[[^]]*\]" \
+    | head -n1 \
+    | sed -E 's/^[^[]*\[//; s/\]$//' \
     | tr ',' '\n' \
     | grep -oE '"[^"]+"' \
     | sed -E 's/^"(.*)"$/\1/' \
@@ -2848,7 +2821,7 @@ link_preflight_consumer() {
   if [[ -f "$LINK_MANIFEST" && "$LINK_PRIOR_LINKED" != true ]]; then
     while IFS= read -r skill; do
       [[ -n "$skill" ]] && LINK_PRIOR_SKILLS+=("$skill")
-    done < <(read_recorded_installed_skills "$LINK_MANIFEST")
+    done < <(read_recorded_skill_list "$LINK_MANIFEST" installed_skills)
   fi
   LINK_REMOVED_SKILLS=()
   for skill in ${LINK_PRIOR_SKILLS[@]+"${LINK_PRIOR_SKILLS[@]}"}; do
@@ -3412,22 +3385,26 @@ skill_selected() {
 # A prior manifest entry establishes who installed the skill. Its body hash,
 # when available, tells us whether that copy is still safe to remove.
 REMOVED_SKILLS=()
-while IFS= read -r prev_skill; do
-  [[ -n "$prev_skill" ]] || continue
-  skill_selected "$prev_skill" && continue
-  REMOVED_SKILLS+=("$prev_skill")
-
-  recorded_hash="$(read_recorded_hash "$MANIFEST" "$prev_skill")"
-  [[ -n "$recorded_hash" ]] || continue  # Legacy entry without a baseline.
-  dst_skill="$TARGET/.anvil/skills/$prev_skill"
-  assert_no_symlink_target "$TARGET" "$dst_skill"
-  [[ -e "$dst_skill" ]] || continue  # Only stale registrations remain.
-  current_hash="$(dir_hash_body_only "$dst_skill")" \
-    || error "cannot verify .anvil/skills/$prev_skill before pruning"
-  if [[ "$current_hash" != "$recorded_hash" ]]; then
-    error "refusing to prune consumer-modified .anvil/skills/$prev_skill. Save your edits, restore the installed body, and rerun the installer."
-  fi
-done < <(read_recorded_installed_skills "$MANIFEST")
+for prior_list in installed_skills skipped_overrides; do
+  while IFS= read -r prev_skill; do
+    [[ -n "$prev_skill" ]] || continue
+    skill_selected "$prev_skill" && continue
+    recorded_hash="$(read_recorded_hash "$MANIFEST" "$prev_skill")"
+    # A skipped override may be a body Anvil never installed. Only a
+    # carried-forward install hash establishes ownership in that list.
+    [[ "$prior_list" == installed_skills || -n "$recorded_hash" ]] || continue
+    REMOVED_SKILLS+=("$prev_skill")
+    [[ -n "$recorded_hash" ]] || continue  # Legacy installed skill.
+    dst_skill="$TARGET/.anvil/skills/$prev_skill"
+    assert_no_symlink_target "$TARGET" "$dst_skill"
+    [[ -e "$dst_skill" ]] || continue  # Only stale registrations remain.
+    current_hash="$(dir_hash_body_only "$dst_skill")" \
+      || error "cannot verify .anvil/skills/$prev_skill before pruning"
+    if [[ "$current_hash" != "$recorded_hash" ]]; then
+      error "refusing to prune consumer-modified .anvil/skills/$prev_skill. Save your edits, restore the installed body, and rerun the installer."
+    fi
+  done < <(read_recorded_skill_list "$MANIFEST" "$prior_list")
+done
 
 # ----- Confirmation prompt --------------------------------------------------
 if [[ "$NON_INTERACTIVE" != true && "$DRY_RUN" != true ]]; then
@@ -4074,22 +4051,9 @@ fi
 # including dispatchable `anvil-<name>-*.md` agent shims pointing at command
 # files with no supported skill behind them (the worst part of the split-brain).
 #
-# The authoritative removal signal is a set difference against the PRIOR
-# manifest, NOT a bare disk scan:
-#
-#     REMOVED_SKILLS = previous_installed_skills - SELECTED_SKILLS
-#
-# CRITICAL SAFETY (why we read the manifest, not the disk): a naive
-# `disk_dirs - SELECTED_SKILLS` walk would also match — and delete — a
-# consumer-authored `.anvil/skills/<their-own-doctype>/` that anvil never
-# shipped. Provenance is the distinguishing signal: a name only becomes a
-# removal candidate if it was in a PREVIOUS manifest's `installed_skills` (i.e.
-# anvil itself installed it). The copy preflight builds this list and checks
-# recorded body hashes before the first write.
-# This mirrors the read_recorded_hash / read_recorded_version provenance
-# pattern Stage 7 already uses against the pre-overwrite manifest. A
-# consumer-authored skill is never in any manifest's installed_skills, so it
-# can never enter REMOVED_SKILLS — it survives untouched.
+# The copy preflight plans this list from the prior manifest before any write.
+# It includes deselected installed_skills and skipped_overrides with a carried
+# install hash. A skipped name alone does not establish ownership of the body.
 #
 # For each removed name, all five installer-owned path families are removed
 # (directory blow-away for the four dir families, glob removal for the agent

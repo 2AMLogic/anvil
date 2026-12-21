@@ -131,7 +131,9 @@ narrowed or the new release retired it, the installer first checks the skill bod
 its recorded hash. If the body has changed, both `--dry-run` and the real install stop and
 name its path before changing any files. Save your edits outside the skill directory,
 restore the installed body, and rerun. This check also applies with `--force`.
-Skills without a recorded hash retain the legacy removal behavior.
+This includes skills that a previous reinstall listed in `skipped_overrides` with a
+carried-forward hash. Without a recorded hash, legacy `installed_skills` entries still
+qualify for cleanup, and skipped override bodies stay in place.
 
 **One-time migration cost for legacy installs**: manifests written before this change have
 no `skill_hashes` block. The first re-install after upgrading the installer will treat every
