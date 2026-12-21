@@ -779,12 +779,14 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
 # The ``audit_clean`` verdict line the audit commands write to verdict.md.
 # The commands' prose spells it three ways — ``**audit_clean: true.**``,
 # ``**audit_clean: TRUE**`` and `` `audit_clean: true` `` — so the label,
-# the value and any wrapping emphasis or backticks are tolerated the same
-# way the memo verdict fields are (issue #912). First match wins, like
-# ``parse_memo_verdict_total``.
+# the value and any wrapping emphasis or backticks are tolerated. Only a
+# declaration that *opens* its line counts (list, quote and heading markers
+# aside): a mid-sentence mention, such as a note on what an earlier audit
+# recorded, is not this audit's verdict.
 _AUDIT_CLEAN_LINE = re.compile(
-    r"\*?\*?audit_clean\*?\*?\s*:\s*`?[*_]{0,2}(true|false)[*_]{0,2}`?",
-    re.IGNORECASE,
+    r"^[ \t]*(?:(?:[-+*>]|#{1,6})[ \t]+)*"
+    r"[*_`]*audit_clean[*_`]*[ \t]*:[ \t*_`]*(true|false)(?![a-z0-9])",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # CriticalFlag type the adapter raises for ``audit_clean: false``. The
@@ -800,7 +802,9 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     machine-readable record and wins (the first block that has it); the
     ``verdict.md`` line is read only when no block does — the memoir
     ``corpus-audit`` sibling records it there alone. A non-bool value in
-    a block is not a record and falls through the same way.
+    a block is not a record and falls through the same way. If several
+    ``verdict.md`` lines declare the field, any ``false`` wins, so a
+    quoted earlier ``true`` cannot clear a block.
     """
     for block in _iter_summary_json_blocks(summary_md):
         if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):
@@ -808,10 +812,10 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     verdict_path = critic_dir / "verdict.md"
     if not verdict_path.exists():
         return None
-    m = _AUDIT_CLEAN_LINE.search(verdict_path.read_text())
-    if not m:
+    values = _AUDIT_CLEAN_LINE.findall(verdict_path.read_text())
+    if not values:
         return None
-    return m.group(1).lower() == "true"
+    return all(value.lower() == "true" for value in values)
 
 
 def _adapt_unscored_audit(
@@ -862,7 +866,11 @@ def _adapt_unscored_audit(
     )
 
 
-_SUMMARY_JSON_BLOCK = re.compile(r"```json\s*(\{.+?\})\s*```", re.DOTALL)
+# The body may be empty (``{}``) but never runs past a line-opening fence, so
+# one match cannot swallow two blocks.
+_SUMMARY_JSON_BLOCK = re.compile(
+    r"```json\s*(\{(?:(?!\n[ \t]*```).)*?\})\s*```", re.DOTALL
+)
 
 
 def _iter_summary_json_blocks(text: str) -> Iterator[dict]:

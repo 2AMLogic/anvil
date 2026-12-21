@@ -272,7 +272,7 @@ def test_cli_no_longer_skips_the_example_audit_sibling(capsys):
         "# Verdict\n\n**audit_clean: true.**\n",
         "# Verdict\n\n**audit_clean: TRUE**\n",
         "# Verdict\n\n`audit_clean: true`\n",
-        "verdict line: *audit_clean*: `true`\n",
+        "- *audit_clean*: `true`\n",
     ],
 )
 def test_verdict_line_spellings_read_clean(tmp_path, verdict):
@@ -309,6 +309,29 @@ def test_verdict_line_spellings_read_flagged(tmp_path, verdict):
     assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
 
 
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        # A mid-sentence mention of an earlier result is not a declaration.
+        "The previous audit recorded `audit_clean: true`.\n\n"
+        "**audit_clean: false.**\n",
+        # Wrapped prose can open a line with one; ``false`` still wins.
+        "The previous audit recorded\n`audit_clean: true`.\n\n"
+        "**audit_clean: false.**\n",
+    ],
+)
+def test_earlier_mention_does_not_override_the_verdict_line(tmp_path, verdict):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        summary_blocks=[{"total_claims": 5, "verified": 3}],
+        verdict=verdict,
+    )
+
+    review = _load_quietly(critic_dir)
+
+    assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
+
+
 def test_summary_block_is_read_before_the_verdict_line(tmp_path):
     critic_dir = _write_audit_dir(
         tmp_path / "thread.1.audit",
@@ -324,11 +347,12 @@ def test_summary_block_is_read_before_the_verdict_line(tmp_path):
     assert review.critical_flags == []
 
 
-def test_audit_clean_in_a_later_summary_block_is_found(tmp_path):
+@pytest.mark.parametrize("first_block", [{"provenance_summary": {"total_claims": 5}}, {}])
+def test_audit_clean_in_a_later_summary_block_is_found(tmp_path, first_block):
     critic_dir = _write_audit_dir(
         tmp_path / "thread.1.audit",
         summary_blocks=[
-            {"provenance_summary": {"total_claims": 5}},
+            first_block,
             {"critic": "corpus-audit", "audit_clean": False},
         ],
     )
