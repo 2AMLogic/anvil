@@ -17,6 +17,30 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-21
 
+- **PR #1704**: fix: skip "not raised" bullets when parsing legacy critical flags
+- **Issue #1650** (closed): Legacy adapter counts "not raised" critical-flag bullets as raised flags
+- **PR #1678**: fix: reject project-share cover paths inside the output directory
+- **Issue #1652** (closed): Reject a cover note stored in the directory project-share will rebuild
+- **PR #1640**: fix(project-book): tie a chapter's score and audit to the staged version
+- **Issue #1629** (closed): Tie a chapter’s audited state to the version staged by project-book
+- **PR #1693**: refactor(render-gate): import memo theme resolver by package path
+- **Issue #1679** (closed): Remove the sys.path insert from the memo render gate: the theme resolver imports by package path, and CI cannot see a wrong path walk
+- **PR #1683**: test: guard installed markdown against Antigravity read ceiling
+- **Issue #1658** (closed): Add a test that keeps installed docs under Antigravity's 46,080-byte / 800-line read ceiling: nothing checks it, and deck-revise.md is 1,005 bytes below
+- **PR #1682**: ci: run the uv-gated installer tests in the pytest job
+- **Issue #1635** (closed): CI's pytest job has no uv, so 145 installer tests are skipped on every PR
+- **PR #1675**: fix: preserve edited skill bodies before copy installs prune them
+- **Issue #1647** (closed): Check for consumer edits before pruning a deselected skill in copy installs
+- **PR #1641**: fix(paper): ship the measured reader-flow brief as a pinned file
+- **Issue #1632** (closed): Restore the measured reader-flow lens brief in paper-review step 4j
+- **PR #1660**: docs: refresh ROADMAP Next, Blocked and Done against the tracker
+- **Issue #1638** (closed): Refresh ROADMAP.md Next and Blocked: three listed issues are closed and Next item 2 is done
+- **PR #1642**: test(install): check the default-root dry run leaves the link root unchanged
+- **Issue #1633** (closed): test_host_and_link_share_the_default_root fails wherever /opt/2amlogic exists: it asserts the link root is absent
+- **PR #1622**: fix: build essay claim-ledger parsing on shared provenance parser
+- **Issue #1615** (closed): Remove claim_ledger.py's copy of the provenance-table parser: build parse_claim_ledger on anvil.lib.provenance_anchor
+- **PR #1627**: refactor: parse anvil-lint-disable in one shared lib module
+- **Issue #1614** (closed): Consolidate anvil-lint-disable suppression parsing into one anvil/lib helper (7 identical regex copies, 8 copied functions)
 - **PR #1625**: refactor(installer): remove uncalled dir_hash, repoint its comments
 - **Issue #1621** (closed): Remove dead dir_hash() from install-anvil.sh: uncalled since #269, and live comments still cite it as the source of skill_hashes
 - **PR #1611**: feat(paper): add multi-read union helper for reader-flow recurrence
