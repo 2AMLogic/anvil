@@ -147,6 +147,10 @@ HTML string (no CDN assets, no `<script>`). Then:
   Nothing is written, rendered or served. Pass a destination outside
   the inputs — next to the version dirs in the thread dir is fine.
 
+- **A protected directory cannot be inspected** (`versions` mode) —
+  `--out` exits 1 and names the path whose inspection failed. Omit
+  `--out` to view the diff without an explicit export destination.
+
 - **Version dir / body file not found** (`versions` mode) — a clean
   `VersionPairError` message on stderr naming the missing path; exit 1.
   No output written.

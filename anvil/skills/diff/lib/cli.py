@@ -269,16 +269,15 @@ def main(argv: Optional[list] = None) -> int:
                 )
             left_label = args.left_label or from_path.name
             right_label = args.right_label or to_path.name
-            # The body files are named on their own as well as through
-            # their version dirs: a body that is a symlink resolves
-            # outside the tree that would otherwise cover it. They come
-            # first so an --out on a body reports the file, not its dir.
-            protected += [
-                sources.ProtectedInput(left_file, "left body file"),
-                sources.ProtectedInput(right_file, "right body file"),
-            ]
-            protected += sources.version_dir_inputs(from_path)
-            protected += sources.version_dir_inputs(to_path)
+            if args.out:
+                # Name bodies first so a refusal identifies the file,
+                # including a symlink to a body outside the version tree.
+                protected += [
+                    sources.ProtectedInput(left_file, "left body file"),
+                    sources.ProtectedInput(right_file, "right body file"),
+                ]
+                protected += sources.version_dir_inputs(from_path)
+                protected += sources.version_dir_inputs(to_path)
 
         elif args.mode == "deslop":
             thread_dir = Path(args.thread_dir)
@@ -310,6 +309,9 @@ def main(argv: Optional[list] = None) -> int:
 
     except (sources.VersionPairError, sources.OutputConflictError) as exc:
         print(f"diff cli: {exc}", file=sys.stderr)
+        return 1
+    except sources.OutputInspectionError as exc:
+        print(f"diff cli: refusing to write --out {args.out}: {exc}", file=sys.stderr)
         return 1
 
     if args.mode == "versions" and not args.no_review_overlay:

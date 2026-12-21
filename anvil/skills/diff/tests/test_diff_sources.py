@@ -210,7 +210,10 @@ def _protected_names(inputs) -> list:
     return sorted(item.path.name for item in inputs)
 
 
-def test_version_dir_inputs_cover_the_dir_and_every_sibling(tmp_path: Path) -> None:
+@pytest.mark.parametrize("relative", [False, True])
+def test_version_dir_inputs_cover_the_dir_and_every_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: bool
+) -> None:
     version_dir = _make_version(tmp_path, "acme", 2, "body\n")
     (tmp_path / "acme.2.review").mkdir()
     (tmp_path / "acme.2.review" / "_review.json").write_text("{}", encoding="utf-8")
@@ -224,6 +227,9 @@ def test_version_dir_inputs_cover_the_dir_and_every_sibling(tmp_path: Path) -> N
     (tmp_path / "acme.2.review.bak").mkdir()
     (tmp_path / "acme.2.html").write_text("<html>", encoding="utf-8")
 
+    if relative:
+        monkeypatch.chdir(tmp_path)
+        version_dir = Path(version_dir.name)
     inputs = sources.version_dir_inputs(version_dir)
 
     assert _protected_names(inputs) == ["acme.2", "acme.2.handout", "acme.2.review"]

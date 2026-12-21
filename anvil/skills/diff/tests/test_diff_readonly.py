@@ -22,6 +22,7 @@ Test filename is distinct per the #58 packaging convention.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -207,7 +208,7 @@ def _assert_refused(
     rc, out, err = result
     assert rc == 1, f"expected a refusal, got rc={rc} stdout={out!r} stderr={err!r}"
     assert "--out" in err and "refusing" in err, err
-    assert str(names) in err, f"error must name the conflicting input: {err!r}"
+    assert str(names) in err, f"error must name the affected path: {err!r}"
     assert "wrote" not in out
     assert _snapshot(root) == before, "a refused export must not touch the inputs"
 
@@ -371,6 +372,42 @@ def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
     )
 
     _assert_refused(result, names=thread_dir / conflict, root=tmp_path, before=before)
+
+
+@pytest.mark.parametrize("blocked_path", ["thread", "thread/acme.2.review"])
+def test_versions_mode_refuses_out_when_input_discovery_is_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked_path: str
+) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    scorecard = thread_dir / "acme.2.review" / "_review.json"
+    blocked_dir = tmp_path / blocked_path
+    before = _snapshot(tmp_path)
+    iterdir = Path.iterdir
+    scandir = os.scandir
+
+    def guarded_iterdir(path):
+        if path == blocked_dir:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return iterdir(path)
+
+    def guarded_scandir(path):
+        if Path(path) == blocked_dir:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return scandir(path)
+
+    args = ["versions", str(thread_dir), "acme", "--from", "1", "--to", "2", "--no-serve"]
+    with monkeypatch.context() as mock_fs:
+        mock_fs.setattr(Path, "iterdir", guarded_iterdir)
+        mock_fs.setattr(os, "scandir", guarded_scandir)
+        # A known file is still readable when its directory cannot be listed.
+        assert scorecard.read_bytes()
+        export = _run([*args, "--out", str(tmp_path / "report.html")])
+        view = _run(args)
+
+    _assert_refused(export, names=blocked_dir, root=tmp_path, before=before)
+    assert "cannot list directory" in export[2]
+    assert view[0] == 0, view[2]
+    assert view[1].startswith("<!DOCTYPE html>")
 
 
 @pytest.mark.parametrize("link_kind", ["hardlink", "symlink"])

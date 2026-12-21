@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
@@ -41,6 +42,7 @@ from anvil.lib.latest_resolution import resolve_latest
 __all__ = [
     "VersionPairError",
     "OutputConflictError",
+    "OutputInspectionError",
     "ProtectedInput",
     "resolve_body_file",
     "enumerate_versions",
@@ -68,6 +70,10 @@ class OutputConflictError(ValueError):
     collides with. Like :class:`VersionPairError` it is a "clean error":
     the CLI prints it on stderr and exits 1 with nothing written.
     """
+
+
+class OutputInspectionError(ValueError):
+    """Raised when the export guard cannot inspect a protected path."""
 
 
 @dataclass(frozen=True)
@@ -290,15 +296,18 @@ def _sibling_dirs(version_dir: Path) -> List[Path]:
     ``anvil/lib/snippets/version_layout.md`` makes every
     ``<thread>.{N}.<tag>/`` sibling immutable once written -- critic,
     pre-draft and terminal alike -- so a payload-less or malformed one is
-    protected as well. Non-throwing: an unreadable parent yields ``[]``.
+    protected as well. An inspection error leaves the export unsafe.
     """
 
     prefix = f"{version_dir.name}."
     found: List[Path] = []
+    parent = version_dir.parent
     try:
-        children = sorted(version_dir.parent.iterdir())
-    except OSError:
-        return found
+        children = sorted(parent.iterdir())
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot list directory {parent}: {exc.strerror or exc}"
+        ) from exc
     for child in children:
         if not child.name.startswith(prefix):
             continue
@@ -306,10 +315,14 @@ def _sibling_dirs(version_dir: Path) -> List[Path]:
         if not tag or "." in tag:
             continue
         try:
-            if child.is_dir():
+            if stat.S_ISDIR(child.stat().st_mode):
                 found.append(child)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
+        except OSError as exc:
+            raise OutputInspectionError(
+                f"cannot inspect {child}: {exc.strerror or exc}"
+            ) from exc
     return found
 
 
@@ -330,11 +343,11 @@ def version_dir_inputs(version_dir: Path) -> List[ProtectedInput]:
 
     version_dir = Path(version_dir)
     inputs: List[ProtectedInput] = []
-    seen = set()
-    for candidate in (version_dir, Path(os.path.realpath(version_dir))):
-        if candidate in seen:
-            continue
-        seen.add(candidate)
+    candidates = [version_dir]
+    resolved = Path(os.path.realpath(version_dir))
+    if resolved != version_dir.absolute():
+        candidates.append(resolved)
+    for candidate in candidates:
         inputs.append(
             ProtectedInput(candidate, "selected version directory", tree=True)
         )
@@ -424,9 +437,14 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
 def _matching_tree_file(out: Path, tree: Path) -> Optional[Path]:
     """Find the protected file that shares the export destination."""
 
+    def on_error(exc: OSError) -> None:
+        raise OutputInspectionError(
+            f"cannot list directory {exc.filename or tree}: {exc.strerror or exc}"
+        ) from exc
+
     # Walk the actual tree without recursing into linked directories.
     # samefile follows links on the file entries themselves.
-    for directory, _, filenames in os.walk(tree):
+    for directory, _, filenames in os.walk(tree, onerror=on_error):
         for filename in filenames:
             path = Path(directory) / filename
             if _same_path(out, path):
