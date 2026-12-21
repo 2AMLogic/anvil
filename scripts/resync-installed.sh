@@ -86,8 +86,8 @@
 # Exit codes:
 #   0 - Success (or --dry-run with no error; or a linked install whose
 #       channel still satisfies the repo).
-#   1 - Error (no .anvil/ install found, no manifest, a manifest naming no
-#       skill in installed_skills or skipped_overrides, no resolvable source
+#   1 - Error (no .anvil/ install found, no manifest or installed_skills
+#       array, no skills in either manifest list, no resolvable source
 #       checkout, or the re-invoked installer itself exited non-zero).
 #   2 - A linked install whose channel no longer satisfies the repo (see
 #       LINKED INSTALLS above). Nothing was written.
@@ -196,18 +196,18 @@ read_json_integer_field() {
 
 read_json_string_array_field() {
   # $1 = file, $2 = field name. A JSON array of strings as a comma-separated
-  # list (the shape install-anvil.sh's json_array_from_list writes). Empty
-  # when the key is absent or the array is `[]`.
+  # list (the shape install-anvil.sh's json_array_from_list writes). An
+  # empty array succeeds with no output. An absent or non-array field fails.
   local file="$1" field="$2" block
   block="$(tr '\n' ' ' < "$file" \
     | grep -oE "\"$field\"[[:space:]]*:[[:space:]]*\[[^]]*\]" \
     | head -n1)" || true
-  [[ -n "$block" ]] || { echo ""; return 0; }
+  [[ -n "$block" ]] || return 1
   printf '%s' "$block" \
     | sed -E 's/.*\[([^]]*)\].*/\1/' \
     | tr ',' '\n' \
     | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//' \
-    | sed '/^$/d' \
+    | sed '/^[[:space:]]*$/d' \
     | paste -sd, -
 }
 
@@ -316,8 +316,14 @@ info "resolved Anvil source: $ANVIL_SOURCE (via $SOURCE_FROM)"
 # forward. Passing installed_skills alone dropped the skill from the
 # manifest for good, and the narrowed install that followed let Stage 7.5's
 # agent prune delete its registrations (issue #1666).
-MANIFEST_INSTALLED="$(read_json_string_array_field "$MANIFEST" installed_skills)"
-MANIFEST_SKIPPED="$(read_json_string_array_field "$MANIFEST" skipped_overrides)"
+# Only an explicit empty installed_skills array permits an override-only
+# selection. An incomplete manifest could make the installer prune agents
+# for skills that are still installed.
+if ! MANIFEST_INSTALLED="$(read_json_string_array_field "$MANIFEST" installed_skills)"; then
+  err "manifest at $MANIFEST has no installed_skills array -- nothing to resync"
+  exit 1
+fi
+MANIFEST_SKIPPED="$(read_json_string_array_field "$MANIFEST" skipped_overrides)" || MANIFEST_SKIPPED=""
 
 if [[ -z "$MANIFEST_INSTALLED" && -z "$MANIFEST_SKIPPED" ]]; then
   err "manifest at $MANIFEST names no skill in installed_skills or skipped_overrides -- nothing to resync"
