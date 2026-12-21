@@ -16,7 +16,9 @@ for Anvil. It handles:
   (``verdict.md`` + ``scoring.md`` + ``comments.md``) and the ip-uspto
   hybrid (``_summary.md`` + ``findings.md`` + ``_meta.json``) and emitting
   a ``Review`` so existing skill output remains discoverable while the
-  per-skill migration to ``_review.json`` is rolled out separately.
+  per-skill migration to ``_review.json`` is rolled out separately. A memo
+  ``verdict.md`` that states its advance threshold supplies the review's
+  ``threshold``; the declared point pool stands in when it states none.
 
 Discovery precedence: when a critic sibling directory contains both
 ``_review.json`` and one of the legacy file triples, the canonical JSON
@@ -460,6 +462,32 @@ _MEMO_DECISION = re.compile(
 _MEMO_NO_GO_VERDICT = re.compile(
     r"\*?\*?Verdict\*?\*?:\s*`?NO[-_]GO`?", re.IGNORECASE
 )
+# An explicitly stated numeric advance threshold (issue #1630), in either
+# word order: label first (``threshold ≥39``, ``advance threshold ≥35``,
+# ``**Advance threshold**: 39``) or number first, where the operator
+# describes the total's relation to the cutoff (``≥ 35 advance threshold``,
+# ``< 35 advance threshold``, ``≥ 39 audit-grade threshold``). Either the
+# ``advance`` / ``audit-grade`` qualifier or the ``≥`` relational must be
+# present, so an identifier (``bridge_threshold_floor``), a heading
+# (``§Threshold``), ordinary prose ("above threshold and") or another kind
+# of threshold (``Quorum threshold: 4``) is not a cutoff. The number must
+# be a whole number of points: a decimal or a percentage does not parse.
+_MEMO_THRESHOLD_GAP = r"[\s`*_]*"
+_MEMO_THRESHOLD_LABEL_FIRST = re.compile(
+    r"(?:(?:advance\s+)?threshold" + _MEMO_THRESHOLD_GAP + r"(?:≥|>=)"
+    r"|advance\s+threshold" + _MEMO_THRESHOLD_GAP + r":)"
+    + _MEMO_THRESHOLD_GAP
+    + r"(?P<value>\d+)(?![\d.])(?!\s*%)",
+    re.IGNORECASE,
+)
+_MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
+    r"(?<![\w.])(?P<value>\d+)(?![\d.])(?!\s*%)"
+    + _MEMO_THRESHOLD_GAP
+    + r"(?:≥|>=|>|<)?"
+    + _MEMO_THRESHOLD_GAP
+    + r"(?:advance\s+|audit[-\s]?grade\s+)threshold",
+    re.IGNORECASE,
+)
 
 
 def _adapt_memo_legacy(critic_dir: Path) -> Review:
@@ -468,7 +496,13 @@ def _adapt_memo_legacy(critic_dir: Path) -> Review:
     scoring_md = (critic_dir / "scoring.md").read_text()
     comments_md = (critic_dir / "comments.md").read_text()
 
-    total, threshold = parse_memo_verdict_total(verdict_md)
+    total, pool = parse_memo_verdict_total(verdict_md)
+    # A verdict that states the cutoff it was decided against is compared
+    # to that cutoff; the point pool is the fallback, and stays so for a
+    # stated cutoff above the pool, which no total could ever meet.
+    threshold = parse_memo_verdict_threshold(verdict_md)
+    if threshold is None or (pool is not None and threshold > pool):
+        threshold = pool
     advance = parse_memo_verdict_decision(verdict_md)
     critical_flags = _parse_memo_critical_flags(verdict_md)
     no_go = bool(_MEMO_NO_GO_VERDICT.search(verdict_md))
@@ -520,6 +554,29 @@ def parse_memo_verdict_total(text: str) -> Tuple[Optional[int], Optional[int]]:
     if not m:
         return None, None
     return int(m.group(1)), int(m.group(2))
+
+
+def parse_memo_verdict_threshold(text: str) -> Optional[int]:
+    """Parse an explicitly stated numeric advance threshold from verdict.md.
+
+    A verdict that names the cutoff it was decided against —
+    ``(threshold ≥39, customer-facing tier)``, ``(advance threshold ≥35)``,
+    ``(≥ 35 advance threshold)`` — yields that number, in either word
+    order. Where ``parse_memo_verdict_total``'s second element is the
+    declared point pool, this is the cutoff a total is compared against.
+
+    Returns ``None`` when no cutoff is stated, and when the text states two
+    different ones — which applies is not decided here, so the caller keeps
+    its fallback. Prose that merely uses the word ``threshold`` (another
+    kind of threshold, an identifier, a heading), a decimal and a
+    percentage all read as "not stated".
+    """
+    values: set[int] = set()
+    for pattern in (_MEMO_THRESHOLD_LABEL_FIRST, _MEMO_THRESHOLD_NUMBER_FIRST):
+        values.update(int(m.group("value")) for m in pattern.finditer(text))
+    if len(values) != 1:
+        return None
+    return values.pop()
 
 
 def parse_memo_verdict_decision(text: str) -> Optional[bool]:
@@ -1316,6 +1373,7 @@ __all__ = [
     "parse_memo_scoring_table",
     "parse_memo_verdict_total",
     "parse_memo_verdict_decision",
+    "parse_memo_verdict_threshold",
     "parse_memo_verdict_no_go",
     "parse_memo_verdict_kill_rationale",
     "aggregate",

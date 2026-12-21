@@ -18,7 +18,8 @@ Covers:
   reviews list.
 - ``compute_verdict`` boundary cases: at threshold, just below, just
   above, with critical flag (top-level and per-dim).
-- Legacy adapter for the memo prose triple.
+- Legacy adapter for the memo prose triple, including the stated advance
+  threshold a ``verdict.md`` carries (issue #1630).
 - Legacy adapter for the ip-uspto hybrid.
 """
 
@@ -40,6 +41,7 @@ from anvil.lib.critics import (
     load_review,
     parse_memo_scoring_table,
     parse_memo_verdict_decision,
+    parse_memo_verdict_threshold,
     parse_memo_verdict_total,
 )
 from anvil.lib.review_schema import (
@@ -675,6 +677,144 @@ def test_legacy_memo_adapter_advance_hint_used_when_total_missing(tmp_path):
     assert review.threshold is None
 
 
+def _load_memo_legacy_verdict(review_dir: Path, verdict_md: str) -> Review:
+    """Write a memo prose triple carrying ``verdict_md`` and load it."""
+    review_dir.mkdir()
+    (review_dir / "verdict.md").write_text(verdict_md)
+    (review_dir / "scoring.md").write_text(
+        "| # | Dimension | Weight | Score | Justification |\n"
+        "| 1 | dim1 | 5 | 5 | Good. |\n"
+    )
+    (review_dir / "comments.md").write_text("")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return load_review(review_dir)
+
+
+# A verdict that states its own cutoff is compared against that cutoff,
+# not against the point pool (issue #1630). The exact parenthetical each
+# shipped example uses, covering both word orders.
+_STATED_CUTOFF_PHRASES = [
+    ("(threshold ≥39, customer-facing tier)", 39),
+    ("(rubric `anvil-essay-v1`, advance threshold ≥35)", 35),
+]
+
+
+@pytest.mark.parametrize(
+    "phrase, stated", _STATED_CUTOFF_PHRASES, ids=["datasheet", "essay"]
+)
+def test_legacy_memo_adapter_uses_stated_advance_threshold(
+    tmp_path, phrase, stated
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        f"**Total: 40 / 44** {phrase}\n**Decision**: advance: true\n",
+    )
+    assert review.threshold == stated
+    assert review.verdict == Verdict.ADVANCE
+
+
+def test_legacy_memo_adapter_stated_threshold_score_below_cutoff(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 38 / 44 (threshold ≥39)\n**Decision**: advance: false\n",
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.REVISE
+
+
+def test_legacy_memo_adapter_stated_threshold_feeds_canonical_rule(tmp_path):
+    """The stated cutoff drives the canonical comparison, hint or no hint."""
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 36 / 44 (advance threshold ≥35)\n**Decision**: advance: false\n",
+    )
+    # 36 >= 35 → ADVANCE despite the "advance: false" hint.
+    assert review.threshold == 35
+    assert review.verdict == Verdict.ADVANCE
+
+
+def test_legacy_memo_adapter_critical_flag_beats_stated_threshold(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 40 / 44 (threshold ≥39)\n**Decision**: advance: true\n\n"
+        "## Critical flags\n\n"
+        "- **factual_error**: TAM figure contradicts the cited source.\n",
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.BLOCK
+
+
+def test_legacy_memo_adapter_no_go_beats_stated_threshold(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Verdict**: NO-GO\n**Total**: 40 / 44 (threshold ≥39)\n"
+        "**Decision**: advance: true\n",
+    )
+    assert review.verdict == Verdict.NO_GO
+
+
+@pytest.mark.parametrize(
+    "verdict_md",
+    [
+        # Two different cutoffs stated: which one applies is not decidable.
+        (
+            "**Total**: 40 / 44 (threshold ≥39, customer-facing tier; the "
+            "general-work threshold ≥35 does not apply)\n"
+            "**Decision**: advance: true\n"
+        ),
+        # A cutoff above the point pool can never be met, so it is not the
+        # cutoff the reviewer's own decision was made against.
+        "**Total**: 40 / 44 (threshold ≥80)\n**Decision**: advance: true\n",
+    ],
+    ids=["two-cutoffs", "above-pool"],
+)
+def test_legacy_memo_adapter_unclear_cutoff_falls_back_to_pool(
+    tmp_path, verdict_md
+):
+    review = _load_memo_legacy_verdict(tmp_path / "acme.1.review", verdict_md)
+    assert review.threshold == 44
+    assert review.verdict == Verdict.REVISE
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_DATASHEET_EXAMPLE = (
+    "anvil/skills/datasheet/examples/ax101-family/ax101-objdet/"
+    "ax101-objdet.1.review"
+)
+_ESSAY_EXAMPLE = (
+    "anvil/skills/essay/examples/the-version-dir-is-the-unit/"
+    "the-version-dir-is-the-unit/the-version-dir-is-the-unit.1.review"
+)
+
+# Shipped examples with no ``_review.json`` whose verdict.md states its
+# cutoff and whose reviewer advanced them (issue #1630), pinned to the
+# cutoff each states.
+_SHIPPED_STATED_CUTOFF_EXAMPLES = [
+    (_DATASHEET_EXAMPLE, 39),
+    (_ESSAY_EXAMPLE, 35),
+]
+
+
+@pytest.mark.parametrize(
+    "relative, stated",
+    _SHIPPED_STATED_CUTOFF_EXAMPLES,
+    ids=["datasheet", "essay"],
+)
+def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
+    review_dir = _REPO_ROOT / relative
+    assert (review_dir / "verdict.md").is_file(), review_dir
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        review = load_review(review_dir)
+    assert review.threshold == stated
+    assert review.verdict == Verdict.ADVANCE
+    agg = aggregate([review])
+    assert agg.threshold == stated
+    assert agg.verdict == Verdict.ADVANCE
+
+
 def test_legacy_memo_adapter_null_scores(tmp_path):
     review_dir = tmp_path / "acme.1.review"
     review_dir.mkdir()
@@ -1208,3 +1348,64 @@ def test_parse_memo_verdict_decision_bolded_value():
     """``Decision: `advance: **true**` `` (value-bolded) parses correctly."""
     assert parse_memo_verdict_decision("Decision: `advance: **true**`") is True
     assert parse_memo_verdict_decision("Decision: advance: false") is False
+
+
+def test_parse_memo_verdict_threshold_label_first():
+    """A cutoff stated label-first: ``threshold ≥39``, ``advance threshold: 35``."""
+    assert parse_memo_verdict_threshold(
+        "**Total: 40 / 44** (threshold ≥39, customer-facing tier)"
+    ) == 39
+    assert parse_memo_verdict_threshold(
+        "**Total: 39 / 44** (rubric `anvil-essay-v1`, advance threshold ≥35)"
+    ) == 35
+    assert parse_memo_verdict_threshold("Total **44/44** (threshold >= 35)") == 35
+    assert parse_memo_verdict_threshold("**Advance threshold**: 39") == 39
+
+
+def test_parse_memo_verdict_threshold_number_first():
+    """A cutoff stated number-first; the operator describes the total."""
+    assert parse_memo_verdict_threshold(
+        "Total **43/44** (≥ 35 advance threshold)"
+    ) == 35
+    assert parse_memo_verdict_threshold(
+        "Total **33/44** (< 35 advance threshold)"
+    ) == 35
+    assert parse_memo_verdict_threshold(
+        "**Total **44/44** (≥ 39 audit-grade threshold)"
+    ) == 39
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # No cutoff stated (the threshold-less legacy shapes).
+        "**Total**: 35 / 40\n**Decision**: advance: true\n",
+        "**Total**: 41/44. Advance: true.**",
+        # "threshold" as an identifier, a heading or ordinary prose.
+        "`bridge_threshold_floor=t_scp`",
+        "quorum intersection + Byzantine threshold — at `:92–94`",
+        "total is above threshold and there are zero unresolved",
+        'is the SCP safety threshold" — §Threshold authorization',
+        "The **threshold-floor invariant** `t \\geq t_{",
+        # A threshold that is not the advance cutoff.
+        "Quorum threshold: 4 of 9",
+        "placeholder scan passed (threshold: 0)",
+        # A percentage is not a point cutoff.
+        "advance threshold ≥80%",
+    ],
+)
+def test_parse_memo_verdict_threshold_ignores_unlabeled_numbers(text):
+    assert parse_memo_verdict_threshold(text) is None
+
+
+def test_parse_memo_verdict_threshold_requires_a_single_cutoff():
+    # Stated twice with the same value: unambiguous.
+    assert parse_memo_verdict_threshold("advance threshold ≥35 (threshold ≥ 35)") == 35
+    # Two different cutoffs: which one applies is not decidable.
+    assert (
+        parse_memo_verdict_threshold(
+            "(threshold ≥39, customer-facing tier) — the general-work "
+            "threshold ≥35 does not apply here"
+        )
+        is None
+    )
