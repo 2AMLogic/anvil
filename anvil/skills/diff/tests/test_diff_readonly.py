@@ -374,6 +374,40 @@ def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
     _assert_refused(result, names=thread_dir / conflict, root=tmp_path, before=before)
 
 
+@pytest.mark.parametrize("directory", ["acme.2", "acme.2.review"])
+@pytest.mark.parametrize("filename", ["legend.svg", "new-report.html"])
+def test_versions_mode_refuses_out_through_linked_subdirectories(
+    tmp_path: Path, directory: str, filename: str
+) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    shared = tmp_path / "shared-figures"
+    shared.mkdir()
+    (shared / "legend.svg").write_text("<svg/>\n", encoding="utf-8")
+    protected = thread_dir / directory
+    figures = protected / "figures"
+    if figures.exists():
+        figures.rmdir()
+    try:
+        figures.symlink_to(shared, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+    before = _snapshot(tmp_path)
+    args = ["versions", str(thread_dir), "acme", "--from", "1", "--to", "2", "--no-serve"]
+
+    result = _run([*args, "--out", str(figures / filename)])
+
+    _assert_refused(result, names=protected, root=tmp_path, before=before)
+    assert f"inside {protected} (" in result[2]
+
+    report = thread_dir / "report.html"
+    rc, _, err = _run([*args, "--out", str(report)])
+    assert rc == 0, err
+    assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+    after = _snapshot(tmp_path)
+    assert after.pop(str(report.relative_to(tmp_path)))
+    assert after == before
+
+
 @pytest.mark.parametrize(
     ("blocked_path", "operation"),
     [

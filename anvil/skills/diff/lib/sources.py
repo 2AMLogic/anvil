@@ -408,11 +408,12 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     path or aliases a file in a protected tree.
     Identity is decided on the filesystem, not on the typed string: a
     relative path, a ``..`` detour, a symlink (dangling or not) and a hard
-    link to an input are all the input. ``out`` is resolved first so that
-    ``..`` is applied after symlinks, then each of its ancestors is
-    compared against the protected trees -- which is what catches a file
-    that does not exist yet inside a version dir. Files in those trees
-    also need an identity check for aliases outside the tree.
+    link to an input are all the input. Check ancestors of both the
+    resolved destination (so ``..`` is applied after symlinks) and the
+    supplied path. A linked subdirectory can lead outside a protected
+    tree, so resolution alone would hide its protected ancestor. Files
+    in those trees also need an identity check for aliases outside the
+    tree.
 
     A destination outside every protected path returns ``None``; nothing
     is created, opened or written here either way.
@@ -420,13 +421,14 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
 
     out = Path(out)
     resolved = Path(os.path.realpath(out))
+    ancestors = dict.fromkeys((*resolved.parents, *out.absolute().parents))
     for item in protected:
         path, role = item.path, item.role
         if _same_path(resolved, path):
             relation = "it is"
         elif not item.tree:
             continue
-        elif any(_same_path(ancestor, path) for ancestor in resolved.parents):
+        elif any(_same_path(ancestor, path) for ancestor in ancestors):
             relation = "it is inside"
         else:
             alias = _matching_tree_file(resolved, path)
