@@ -116,13 +116,16 @@ def init_thread(scratch_root: Union[str, Path], slug: str) -> Path:
     ``emit/`` deliverables (issue #1674).
     """
     root = Path(scratch_root)
+    root.mkdir(parents=True, exist_ok=True)
     thread_dir = root / slug
     suffix = 2
-    while thread_dir.exists():
-        thread_dir = root / f"{slug}-{suffix}"
-        suffix += 1
-    thread_dir.mkdir(parents=True, exist_ok=True)
-    return thread_dir
+    while True:
+        try:
+            thread_dir.mkdir()
+            return thread_dir
+        except FileExistsError:
+            thread_dir = root / f"{slug}-{suffix}"
+            suffix += 1
 
 
 def version_dir_name(thread_dir: Path, n: int) -> str:

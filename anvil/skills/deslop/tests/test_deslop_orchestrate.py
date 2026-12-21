@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
+import pytest
 from _deslop_fixtures import CLEAN_MARKDOWN, PASTED_SLOPPY_TEXT, SLOPPY_MARKDOWN
 from _deslop_skill_lib import ingest, orchestrate
 
@@ -82,6 +85,41 @@ def test_same_basename_inputs_get_separate_threads(tmp_path: Path) -> None:
     assert about.cleaned_text_path.read_text(encoding="utf-8") == _ABOUT_CLEAN
     assert "about" in about.rationale_path.read_text(encoding="utf-8")
     assert "pricing" in pricing.rationale_path.read_text(encoding="utf-8")
+
+
+def test_concurrent_inputs_keep_their_own_diffs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch_root = tmp_path / "scratch"
+    scratch_root.mkdir()
+    sources = [tmp_path / section / "index.md" for section in ("about", "pricing")]
+    for src in sources:
+        src.parent.mkdir()
+        src.write_text(f"{src.parent.name} draft\n", encoding="utf-8")
+
+    # Hold both callers just before they try to create the same directory.
+    barrier = Barrier(2, timeout=10)
+    mkdir = Path.mkdir
+
+    def synchronized_mkdir(path, *args, **kwargs):
+        if path == scratch_root / "index":
+            barrier.wait()
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", synchronized_mkdir)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(_ingest_and_emit, scratch_root, src, f"{src.parent.name} edited\n")
+            for src in sources
+        ]
+        results = [future.result() for future in futures]
+
+    assert {result.thread_dir.name for result in results} == {"index", "index-2"}
+    for src, result in zip(sources, results):
+        assert result.diff_path == result.thread_dir / "emit" / "changes.diff"
+        diff = result.diff_path.read_text(encoding="utf-8")
+        assert diff == result.diff
+        assert f"-{src.parent.name} draft\n+{src.parent.name} edited\n" in diff
 
 
 def test_same_stem_different_suffix_inputs_get_separate_threads(tmp_path: Path) -> None:
