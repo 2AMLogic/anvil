@@ -91,14 +91,13 @@ replacement. Each side is tagged with its OWN 1-based line numbers
 
 - `versions` mode (unless `--no-review-overlay`): for BOTH resolved
   version dirs, `lib/sources.py::resolve_critic_base` names the
-  directory the critic siblings sit beside. A `.latest` symlink is
-  followed to its numbered target, because the `.latest` family is
-  maintained per suffix — `<slug>.latest` can point at revision 3 while
-  `<slug>.latest.review` still points at revision 2's review, or at
-  nothing — so the pane shows the review of the revision it displays,
-  and the default selection and an explicit `--to N` of the same
-  revision show the same review (#1645). A real `<slug>.latest`
-  *directory* has no target; its siblings are discovered beside it.
+  directory the critic siblings sit beside. A selected version symlink
+  is followed to its numbered target. Body and review aliases can
+  advance independently, so discover critics beside the selected target
+  to show the review of the revision each pane displays. Default selection
+  and an explicit `--to N` of the same revision show the same review
+  (#1645). For a real directory, discover critic siblings beside the
+  directory itself. See the review-sidecar section of `../SKILL.md`.
   `lib/overlay.py::load_review_overlay` then
   discovers every `.review`-shaped critic sibling
   (`anvil.lib.critics.discover_critics` / `load_review`) and translates
