@@ -696,6 +696,116 @@ def test_legacy_memo_adapter_null_scores(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Legacy adapter — "not raised" critical-flag bullets (issue #1650)
+# ---------------------------------------------------------------------------
+
+_NOT_RAISED_SCORING_MD = (
+    "| # | Dimension | Weight | Score | Justification |\n"
+    "|---|---|---|---|---|\n"
+    "| 1 | evidence_quality | 5 | 5 | Good. |\n"
+)
+
+_PAPER_REVIEW_DIRS = (
+    "bold-synthesis-labeled/build-latency-history-problem/"
+    "build-latency-history-problem.1.review",
+    "underclaiming-buried-lede/build-cache-miss-study/"
+    "build-cache-miss-study.1.review",
+)
+
+
+def _load_legacy_verdict(tmp_path: Path, verdict_md: str) -> Review:
+    review_dir = tmp_path / "acme.1.review"
+    review_dir.mkdir()
+    (review_dir / "verdict.md").write_text(verdict_md)
+    (review_dir / "scoring.md").write_text(_NOT_RAISED_SCORING_MD)
+    (review_dir / "comments.md").write_text("")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return load_review(review_dir)
+
+
+def _numeric_verdict(total: int | None, threshold: int | None) -> Verdict:
+    assert total is not None and threshold is not None
+    return Verdict.ADVANCE if total >= threshold else Verdict.REVISE
+
+
+@pytest.mark.parametrize(
+    "bullet",
+    [
+        "- **Citation error**: not raised. Every `\\cite{}` resolves to a "
+        "complete entry.",
+        "- **Close prior work ignored**: not raised",
+        "- **Self-contradiction (flag 1)**: not raised. Gate clean; the peg "
+        "invariant is stated once.",
+        "- **Numerical inconsistency**: **Not raised** — Table 1 and §4 agree.",
+        "- not raised. Nothing under this heading.",
+    ],
+)
+def test_legacy_adapter_not_raised_bullet_is_not_a_flag(tmp_path, bullet):
+    review = _load_legacy_verdict(
+        tmp_path,
+        "**Total**: 40 / 40\n\n## Critical flags\n\nNone.\n\n" + bullet + "\n",
+    )
+
+    assert review.critical_flags == []
+    assert review.verdict == Verdict.ADVANCE
+
+
+def test_legacy_adapter_keeps_raised_flags_beside_not_raised_bullets(tmp_path):
+    review = _load_legacy_verdict(
+        tmp_path,
+        "**Total**: 40 / 40\n\n## Critical flags\n\n"
+        "- **Citation error**: not raised. Every `\\cite{}` resolves.\n"
+        "- **Citation error**: raised. §3 cites Lo et al. (2019), whose "
+        "retraction was not raised in the text.\n"
+        "- **Missing experiment (not raised by the first reviewer)**: raised "
+        "here. The §5 claim has none.\n"
+        "- Risks section omits a known dealbreaker around regulatory exposure.\n",
+    )
+
+    flags = review.critical_flags
+    assert len(flags) == 3
+    assert flags[0].type == "citation_error"
+    assert flags[0].justification.startswith("raised.")
+    assert "raised here." in flags[1].justification
+    assert flags[2].type == "unspecified"
+    assert flags[2].justification.startswith("Risks section")
+    assert review.verdict == Verdict.BLOCK
+
+
+def test_legacy_adapter_no_go_stands_over_not_raised_bullets(tmp_path):
+    review = _load_legacy_verdict(
+        tmp_path,
+        "# NO-GO — terminal\n\n**Verdict**: NO-GO\n\n## Critical flags\n\n"
+        "- **Citation error**: not raised.\n",
+    )
+
+    assert review.critical_flags == []
+    assert review.verdict == Verdict.NO_GO
+
+
+@pytest.mark.parametrize("review_dir", _PAPER_REVIEW_DIRS)
+def test_shipped_paper_reviews_load_without_critical_flags(review_dir):
+    """Each example states a disposition per flag type, so none is a flag.
+
+    The verdict then follows the numeric total/threshold rule whichever
+    cutoff the prose parser reads (#1630 moves that independently).
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        review = load_review(
+            Path(__file__).resolve().parents[2]
+            / "anvil/skills/paper/examples"
+            / review_dir
+        )
+    agg = aggregate([review])
+
+    assert review.critical_flags == []
+    assert agg.critical_flags == []
+    assert agg.verdict is _numeric_verdict(agg.total, agg.threshold)
+
+
+# ---------------------------------------------------------------------------
 # Legacy adapter — ip-uspto hybrid
 # ---------------------------------------------------------------------------
 
