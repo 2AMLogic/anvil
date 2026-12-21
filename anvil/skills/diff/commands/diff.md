@@ -76,6 +76,16 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   it must be supplied here). Returns the rationale path too, when
   `emit/rationale.md` exists.
 - **`files`** — the two paths are used directly; each must exist.
+- **A TeX thread** (`versions` mode, both bodies `.tex`) — the pair is
+  not two files but two trees. `lib/sources.py::resolve_tex_tree` walks
+  each master through `anvil.lib.tex_includes.resolve_tex_inputs` (the
+  paper review's resolver: comment-aware, `.tex`-defaulting, cycle-safe)
+  and `pair_tex_trees` lines the trees up: the two masters together,
+  then every reached file by its path inside the version dir
+  (`sections/results.tex` with `sections/results.tex`). A file reached
+  on one side only is kept, against nothing; a `.tex` file the master
+  does not reach is not compared. An `\input` with no file behind it is
+  recorded on that side.
 
 ### 2. Read + diff
 
@@ -86,6 +96,16 @@ word-level diff over the whole document's token stream (not
 line-paired), so a pure rewrap does not read as a full-paragraph
 replacement. Each side is tagged with its OWN 1-based line numbers
 (no row-alignment between sides).
+
+For a TeX thread this runs once per paired file, so each block's line
+numbers are the file's own. The page is then rendered with
+`anvil.lib.prose_diff.render_files_html`: one two-pane block per file,
+headed by its path and `unchanged`, `changed`, `added` or `removed`; a
+file missing on one side says "not present on this side" in that pane.
+Review notes keep their single-file placement (on the masters' block,
+where their line numbers are read); the lint runs over every compared
+file. The verdict line counts the files (`word-level diff (side-by-side)
+· 4 files compared, 1 changed`).
 
 ### 3. Assemble the overlay(s)
 
@@ -139,6 +159,12 @@ HTML string (no CDN assets, no `<script>`). Then:
   overlay for that critic sibling is simply omitted (see step 3).
 - **Zero rhetoric-lint findings** — the lint overlay section is simply
   absent from the rendered page; not an error.
+- **Unresolved `\input` in a TeX thread** — not an error either: the page
+  is written (exit `0`) with the missing include listed at the top under
+  its side, "Sources not compared (before)" or "(after)", and the verdict
+  line ends `— comparison incomplete` rather than calling the papers
+  identical. A master that cannot be read at all is a clean
+  `VersionPairError` (exit 1), like a missing body file.
 
 ## Read-only guarantee
 

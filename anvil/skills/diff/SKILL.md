@@ -71,6 +71,42 @@ findings annotated inline on the lines they describe.
    arbitrary file pair) — the deterministic rhetoric-lint overlay still
    applies when `--lint` requests it.
 
+## TeX threads: the whole `\input` tree is compared
+
+A paper's body file is a master that `\input`s its sections, and a
+revise pass usually edits a section, not the master. Diffing the two
+masters alone then reports "identical — no differences" over a paper
+that changed (issue #1663). So when both version dirs resolve to a
+`.tex` body, `versions` mode compares the **tree**:
+
+- `lib/sources.py::resolve_tex_tree` runs the framework's include
+  resolver (`anvil.lib.tex_includes.resolve_tex_inputs` — the one the
+  paper review reads through: comment-aware, `.tex`-defaulting,
+  cycle-safe) over each master, and `pair_tex_trees` lines the two trees
+  up file by file. The masters are paired whatever they are named;
+  every other file is paired by its path inside the version dir
+  (`sections/results.tex` with `sections/results.tex`). A `.tex` file
+  the master does not reach is never compared.
+- The page gets one two-pane block per file
+  (`anvil.lib.prose_diff.render_files_html`), headed by the file's path
+  and `unchanged`, `changed`, `added` or `removed`, each with its own
+  line numbers — an edit appears under the name of the section it was
+  made in, at that section's line. The verdict line counts the files:
+  `word-level diff (side-by-side) · 4 files compared, 1 changed`.
+- An `\input` with no file behind it is listed at the top of the page
+  under its own side ("Sources not compared (before)") and the verdict
+  ends `— comparison incomplete`: the missing section was never
+  compared, so the page cannot call the papers identical — not even
+  when every file it could read matches.
+- A single-file paper (no includes) gets the ordinary one-file page and
+  verdict.
+
+Review notes are placed as on a single-file page — against the masters'
+block, where their line numbers are read (placing a note by the file its
+evidence span names is #1651's concern) — and the rhetoric lint runs
+over every compared file, so a finding sits in the block it was found
+in.
+
 ## Sidecar overlay
 
 The differentiator is not the diff — it is the diff **annotated with
@@ -121,14 +157,16 @@ usable page with that section simply omitted — never an exception. See
 1. Resolve the input pair for the requested mode via `lib/sources.py`
    (`resolve_version_pair` / `resolve_deslop_pair` / a direct path pair
    for `files`).
-2. Read both files' text (the only file reads this skill performs).
-3. Diff the text with `anvil.lib.prose_diff.diff_prose` — word-level,
-   per-side line tagging.
+2. Read the resolved files' text — the pair, or for a TeX thread every
+   file the two masters reach (the only file reads this skill performs).
+3. Diff each file pair's text with `anvil.lib.prose_diff.diff_prose` —
+   word-level, per-side line tagging.
 4. Assemble the overlay(s) via `lib/overlay.py`
    (`load_review_overlay` / `load_rhetoric_lint_overlay`) per the
    requested mode and `--lint` selection.
 5. Render the self-contained page with
-   `anvil.lib.prose_diff.render_html`.
+   `anvil.lib.prose_diff.render_html` (one file) or
+   `render_files_html` (a TeX tree).
 6. Serve it via `lib/server.py` (`build_server` +
    `serve_until_interrupt`), printing the URL — or, with `--no-serve`
    (or automatically with `ANTIGRAVITY_AGENT` set or non-TTY stdout), write/print
@@ -168,6 +206,14 @@ pattern). Files (per the #58 distinct-filename convention):
   pure-rewrap minimal diff, insertions/deletions, non-ASCII/emoji
   tokens, HTML self-containment, overlay rendering, stdlib-only import
   discipline.
+- The TeX include-tree comparison (issue #1663): `test_prose_diff.py`
+  covers the multi-file page (per-file headings and statuses, local line
+  numbers, the verdict over several files, unread sources withholding the
+  identical verdict); `anvil/skills/diff/tests/test_diff_sources.py` the
+  tree resolution and two-version pairing; `test_diff_cli.py`
+  (`TestCliVersionsModeTexIncludes`) the page end to end, including a
+  nested include and a file outside the tree; `test_diff_readonly.py`
+  the zero-mutation contract over the whole tree.
 - `anvil/skills/diff/tests/test_diff_sources.py` — body-file resolution,
   version enumeration, version-pair resolution (including the pinned
   `.latest` symlink case), deslop-pair resolution.

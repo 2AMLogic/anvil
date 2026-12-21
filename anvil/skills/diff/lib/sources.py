@@ -15,24 +15,39 @@ module is filesystem-shape-only, mirroring ``anvil.lib.critics
 3. **Two arbitrary files** — the escape hatch; the CLI just diffs two
    paths directly and never touches this module.
 
-Read-only, non-mutating: every function here only stats/lists/reads
-directory entries. Nothing is written, ever.
+For a TeX thread the "file" of mode 1 is a tree: ``resolve_tex_tree``
+walks the entry file's ``\\input``/``\\include`` children through
+``anvil.lib.tex_includes`` and ``pair_tex_trees`` lines two versions up
+file by file, so a revision made inside an included section is compared
+instead of vanishing behind a byte-identical master (issue #1663). That
+walk is the one place here that reads file content -- the masters' and
+their children's, to find the next include -- and it reads nothing else.
+
+Read-only, non-mutating: nothing is written, ever.
 """
 
 from __future__ import annotations
 
+import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 from anvil.lib.latest_resolution import resolve_latest
+from anvil.lib.tex_includes import resolve_tex_inputs
 
 __all__ = [
     "VersionPairError",
+    "TexSource",
+    "TexTree",
+    "FilePair",
     "resolve_body_file",
     "enumerate_versions",
     "resolve_version_pair",
     "resolve_deslop_pair",
+    "resolve_tex_tree",
+    "pair_tex_trees",
 ]
 
 
@@ -224,3 +239,137 @@ def resolve_deslop_pair(
 
     rationale = thread_dir / "emit" / "rationale.md"
     return origin, cleaned, (rationale if rationale.is_file() else None)
+
+
+# ---------------------------------------------------------------------------
+# TeX include trees (issue #1663)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TexSource:
+    """One file of a version's ``\\input``/``\\include`` tree.
+
+    ``path`` is the file's location relative to its version dir, with
+    ``/`` separators (``sections/results.tex``) -- the name the page shows
+    and the key two versions are paired on. ``file`` is where it is on
+    disk.
+    """
+
+    path: str
+    file: Path
+
+
+@dataclass(frozen=True)
+class TexTree:
+    """The TeX sources one version brings to a comparison.
+
+    ``sources`` lists the entry file first, then every section it reaches,
+    in document order. ``unresolved`` carries one operator-facing message
+    per ``\\input``/``\\include`` with no file behind it: the paper is not
+    fully known on this side, and whatever those includes held was not
+    compared.
+    """
+
+    sources: Tuple[TexSource, ...]
+    unresolved: Tuple[str, ...]
+
+    @property
+    def entry(self) -> TexSource:
+        return self.sources[0]
+
+    @property
+    def sections(self) -> Tuple[TexSource, ...]:
+        return self.sources[1:]
+
+
+@dataclass(frozen=True)
+class FilePair:
+    """Two files to diff against each other, and the name the page gives them.
+
+    A ``None`` ``left`` or ``right`` means the file was not reachable on
+    that side. A ``None`` ``path`` is the single-file page, which names
+    no file.
+    """
+
+    path: Optional[str]
+    left: Optional[Path]
+    right: Optional[Path]
+
+
+def _version_relative(file: Path, version_dir: Path) -> str:
+    return Path(os.path.relpath(file, version_dir)).as_posix()
+
+
+def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
+    """Resolve the ``\\input``/``\\include`` tree rooted at ``entry``.
+
+    ``entry`` is the body file :func:`resolve_body_file` picked for
+    ``version_dir`` (its master). The walk is
+    ``anvil.lib.tex_includes.resolve_tex_inputs`` -- the resolver the
+    paper review reads through -- so the diff sees exactly the sources a
+    reviewer does: comment-aware, ``.tex``-defaulting, cycle-safe, and
+    blind to any ``.tex`` file the master does not reach. Each source is
+    named by its path inside ``version_dir``, which is how two versions
+    are lined up.
+
+    Raises :class:`VersionPairError` when ``entry`` or a child cannot be
+    read; a missing child is not that case (it is reported in
+    ``unresolved``).
+    """
+
+    version_dir = Path(version_dir).resolve()
+    try:
+        resolved = resolve_tex_inputs(entry)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise VersionPairError(
+            f"could not resolve the TeX sources under {version_dir}: {exc}"
+        ) from exc
+
+    sources = tuple(
+        TexSource(path=_version_relative(f, version_dir), file=f)
+        for f in resolved.files
+    )
+    unresolved = tuple(
+        f"{target} — included from "
+        f"{_version_relative(Path(including), version_dir)} — "
+        "not found on this side, not compared"
+        for target, including in resolved.missing
+    )
+    return TexTree(sources=sources, unresolved=unresolved)
+
+
+def pair_tex_trees(left: TexTree, right: TexTree) -> List[FilePair]:
+    """Line two versions' TeX trees up file by file.
+
+    The entry files are paired whatever they are named -- they are the two
+    versions' masters -- and every other source is paired by
+    version-relative path. A section only one version reaches is still
+    listed, against ``None``, so the page can say it was added or removed.
+    The entry comes first, then the left version's sections in document
+    order, then any section only the right version reaches.
+    """
+
+    pairs = [
+        FilePair(
+            path=_pair_label(left.entry.path, right.entry.path),
+            left=left.entry.file,
+            right=right.entry.file,
+        )
+    ]
+    right_sections = {source.path: source for source in right.sections}
+    seen = set()
+    for source in left.sections:
+        other = right_sections.get(source.path)
+        pairs.append(
+            FilePair(source.path, source.file, other.file if other else None)
+        )
+        seen.add(source.path)
+    for source in right.sections:
+        if source.path not in seen:
+            pairs.append(FilePair(source.path, None, source.file))
+    return pairs
+
+
+def _pair_label(left: str, right: str) -> str:
+    return left if left == right else f"{left} → {right}"

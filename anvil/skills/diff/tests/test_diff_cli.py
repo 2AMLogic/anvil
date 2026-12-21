@@ -373,5 +373,225 @@ class TestCliAgentNonBlockingGuard(unittest.TestCase):
             self.assertIn("ANTIGRAVITY_AGENT", doc)
 
 
+def _write_tex(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class TestCliVersionsModeTexIncludes(unittest.TestCase):
+    """A TeX revision is compared over its ``\\input`` tree (issue #1663)."""
+
+    IDENTICAL = "identical — no differences"
+    MASTER = (
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\input{sections/%s}\n"
+        "\\end{document}\n"
+    )
+
+    @staticmethod
+    def _results(word: str) -> str:
+        return (
+            "\\section{Results}\n"
+            "This will delve into the topic.\n"
+            f"The result is {word}.\n"
+        )
+
+    def _versions(
+        self,
+        thread_dir: Path,
+        words: tuple = ("provisional", "confirmed"),
+        through: str = "results",
+    ) -> None:
+        """``acme.1`` and ``acme.2``: byte-identical masters whose ``\\input``
+        reaches ``through``, and a results section carrying ``words[0]`` /
+        ``words[1]``."""
+
+        for n, word in enumerate(words, start=1):
+            version_dir = thread_dir / f"acme.{n}"
+            _write_tex(version_dir / "main.tex", self.MASTER % through)
+            _write_tex(version_dir / "sections" / "results.tex", self._results(word))
+
+    def _page(
+        self, thread_dir: Path, review_overlay: bool = False, lint: str = "none"
+    ) -> str:
+        """The page ``versions --from 1 --to 2 --no-serve`` prints."""
+
+        argv = [
+            "versions",
+            str(thread_dir),
+            "acme",
+            "--from",
+            "1",
+            "--to",
+            "2",
+            "--no-serve",
+            "--lint",
+            lint,
+        ]
+        if not review_overlay:
+            argv.append("--no-review-overlay")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(argv)
+        self.assertEqual(rc, 0)
+        return buf.getvalue()
+
+    def _file_block(self, page: str, path: str) -> str:
+        """The ``<main>`` block the page gives the file at ``path``."""
+
+        start = page.index(f'<h2 class="file">{path}<span')
+        return page[start : page.index("</main>", start)]
+
+    def test_edit_inside_an_included_section_is_shown(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir)
+            page = self._page(thread_dir)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        self.assertIn(
+            '<h2 class="file">main.tex<span class="status">unchanged</span></h2>', page
+        )
+        self.assertIn(
+            '<h2 class="file">sections/results.tex<span class="status">changed</span>'
+            "</h2>",
+            page,
+        )
+        results = self._file_block(page, "sections/results.tex")
+        self.assertRegex(results, r"<del>[^<]*provisional")
+        self.assertRegex(results, r"<ins>[^<]*confirmed")
+        # Line numbers are local to the section: the edit is line 3 of
+        # results.tex, not line 6 of a master-plus-section concatenation.
+        self.assertIn('class="line changed" data-line="3"', results)
+
+    def test_edit_behind_a_nested_include_is_shown(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir, through="experiments")
+            for n in (1, 2):
+                _write_tex(
+                    thread_dir / f"acme.{n}" / "sections" / "experiments.tex",
+                    "\\section{Experiments}\n\\input{sections/results}\n",
+                )
+            page = self._page(thread_dir)
+
+        results = self._file_block(page, "sections/results.tex")
+        self.assertRegex(results, r"<del>[^<]*provisional")
+        self.assertRegex(results, r"<ins>[^<]*confirmed")
+        self.assertIn(
+            '<h2 class="file">sections/experiments.tex<span class="status">unchanged'
+            '</span></h2>',
+            page,
+        )
+
+    def test_tex_file_outside_the_include_tree_is_ignored(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir, words=("alike", "alike"))
+            drafts = ((1, "ZZORPHANED old draft.\n"), (2, "ZZORPHANED new draft.\n"))
+            for n, draft in drafts:
+                _write_tex(thread_dir / f"acme.{n}" / "sections" / "unused.tex", draft)
+            page = self._page(thread_dir)
+
+        self.assertIn(self.IDENTICAL, page)
+        self.assertNotIn("ZZORPHANED", page)
+        self.assertNotIn("unused.tex", page)
+
+    def test_identical_single_file_papers_keep_the_identical_verdict(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            for n in (1, 2):
+                _write_tex(
+                    thread_dir / f"acme.{n}" / "main.tex",
+                    "\\documentclass{article}\nSame paper.\n",
+                )
+            page = self._page(thread_dir)
+
+        self.assertIn(self.IDENTICAL, page)
+        self.assertNotIn('class="file"', page)
+
+    def test_unresolved_include_is_reported_on_its_side(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir, words=("alike", "alike"))
+            (thread_dir / "acme.1" / "sections" / "results.tex").unlink()
+            page = self._page(thread_dir)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        self.assertIn("comparison incomplete", page)
+        self.assertNotIn("Sources not compared (after)", page)
+        before = page.split("Sources not compared (before)")[1].split("</div>")[0]
+        self.assertIn("sections/results", before)
+        self.assertIn("main.tex", before)
+
+    def test_section_only_the_newer_version_reaches_is_marked_added(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir, words=("alike", "alike"))
+            newer = thread_dir / "acme.2"
+            _write_tex(newer / "main.tex", self.MASTER % "discussion")
+            _write_tex(newer / "sections" / "discussion.tex", "A new discussion.\n")
+            page = self._page(thread_dir)
+
+        added = self._file_block(page, "sections/discussion.tex")
+        self.assertIn('<span class="status">added</span>', added)
+        left_pane, right_pane = added.split('pane-left">')[1].split('pane-right">')
+        self.assertIn("not present on this side", left_pane)
+        self.assertRegex(right_pane, r"<ins>[^<]*discussion")
+        self.assertIn(
+            '<h2 class="file">sections/results.tex<span class="status">removed</span>'
+            "</h2>",
+            page,
+        )
+        self.assertNotIn(self.IDENTICAL, page)
+
+    def test_review_notes_still_render_for_a_tex_comparison(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir)
+            review_dir = thread_dir / "acme.2.review"
+            review_dir.mkdir()
+            (review_dir / "_review.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1",
+                        "kind": "judgment",
+                        "version_dir": "acme.2",
+                        "critic_id": "diff-test",
+                        "scores": [
+                            {
+                                "dimension": "9_rhetorical_economy",
+                                "score": 6,
+                                "max": 7,
+                                "evidence_span": "main.tex:L2",
+                                "justification": "Tightened.",
+                            }
+                        ],
+                        "findings": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            page = self._page(thread_dir, review_overlay=True)
+
+        right_pane = self._file_block(page, "main.tex").split('pane-right">')[1]
+        row = right_pane[right_pane.index('<div class="line" data-line="2">') :]
+        self.assertIn("Tightened.", row[: row.index("</div>")])
+        self.assertNotIn("Tightened.", self._file_block(page, "sections/results.tex"))
+
+    def test_lint_runs_over_each_compared_section(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            self._versions(thread_dir)
+            page = self._page(thread_dir, lint="right")
+
+        results = self._file_block(page, "sections/results.tex")
+        left_pane, right_pane = results.split('pane-left">')[1].split('pane-right">')
+        self.assertIn("rhetoric_lint", right_pane)
+        self.assertNotIn("rhetoric_lint", left_pane)
+        self.assertNotIn("rhetoric_lint", self._file_block(page, "main.tex"))
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
