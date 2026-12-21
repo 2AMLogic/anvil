@@ -91,6 +91,7 @@ anvil/lib/
   atomic_write.py              Atomic tmp-sibling + `os.replace` writes (#1104).
   body_resolution.py           Shared body-file resolution for version-dir verifiers (#1110).
   frontmatter.py               Shared YAML-frontmatter extraction (#1075).
+  lint_disable.py              Shared `anvil-lint-disable` directive parsing (#1614).
   testing.py                   Shared test-support helpers (tree hashing) (#1125).
   word_count.py                Canonical essay word count (#1349).
   examples/                    `review-example.json` & `vision-review-example.json`.

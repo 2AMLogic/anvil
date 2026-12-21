@@ -260,7 +260,7 @@ def test_escape_hatch_downgrades_finding_to_info():
 
 def test_escape_hatch_above_line_also_works():
     """A standalone directive on the line directly above the token also
-    downgrades the finding (mirrors ``memo_image_refs._collect_disabled_lines``).
+    downgrades the finding (``anvil.lib.lint_disable.disabled_lines_next_content``).
     """
     deck_body = (
         "# Deck\n"

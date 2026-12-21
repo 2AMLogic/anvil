@@ -79,11 +79,11 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from anvil.lib.audience_check import (
     _LATEX_HEADING_RE,
     _LATEX_LEVELS,
-    _LINT_DISABLE_RE,
     _MD_HEADING_RE,
     _Line,
     _document_lines,
     _excerpt,
+    _suppressed_lines,
     _walk_scopes,
 )
 from anvil.lib.body_resolution import record_body_path, resolve_body_path
@@ -161,11 +161,9 @@ def _rows(lines: Sequence[_Line], *, latex: bool) -> List[_Row]:
             if _BEGIN_DOC_RE.search(ln.base):
                 start = i + 1
                 break
-    suppress_at: set = set()
-    for i, ln in enumerate(lines):
-        for m in _LINT_DISABLE_RE.finditer(ln.raw):
-            if CHECK_NAME in {r.strip() for r in m.group("rules").split(",")}:
-                suppress_at.update((i, i + 1))
+    # 1-based positions in the flattened stream: a directive suppresses its
+    # own row and the one after it, even across an include boundary.
+    suppressed = _suppressed_lines([ln.raw for ln in lines], CHECK_NAME)
     rows: List[_Row] = []
     for i, (ln, heading, region, section, _art) in enumerate(
         _walk_scopes(lines, latex=latex)
@@ -173,7 +171,7 @@ def _rows(lines: Sequence[_Line], *, latex: bool) -> List[_Row]:
         if i < start:
             continue
         text = "" if _MACRO_DEF_RE.match(ln.prose) else _blank_args(ln.prose)
-        rows.append(_Row(i, ln, text, region, section, heading, i in suppress_at))
+        rows.append(_Row(i, ln, text, region, section, heading, i + 1 in suppressed))
     return rows
 
 
