@@ -195,6 +195,19 @@ class TestMalformedDeclaration(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertEqual(result.violations[0].kind, "malformed-declaration")
 
+    def test_empty_marker_does_not_consume_next_line(self):
+        result = check_constant_consistency(
+            "% anvil-const:\n"
+            "% anvil-const: name=rate value=5\n"
+        )
+        self.assertEqual(
+            [(d.name, d.value, d.line_no) for d in result.declarations],
+            [("rate", "5", 2)],
+        )
+        self.assertEqual(
+            [v.kind for v in result.violations], ["malformed-declaration"]
+        )
+
 
 class TestUnitMismatch(unittest.TestCase):
     def test_same_value_different_unit_is_unit_mismatch(self):
@@ -300,6 +313,33 @@ class TestCommentedOutDeclarations(unittest.TestCase):
         result = check_constant_consistency(src)
         self.assertTrue(result.passed)
         self.assertEqual([d.value for d in result.declarations], ["2"])
+
+    def test_quoted_marker_does_not_hide_next_line(self):
+        src = (
+            "% Syntax example: % anvil-const:\n"
+            "% anvil-const: name=rate value=5\n"
+            "% anvil-const: name=rate value=6\n"
+        )
+        result = check_constant_consistency(src)
+        self.assertEqual(
+            [(d.name, d.value, d.line_no) for d in result.declarations],
+            [("rate", "5", 2), ("rate", "6", 3)],
+        )
+        self.assertFalse(result.passed)
+        self.assertEqual([v.kind for v in result.violations], ["value-mismatch"])
+
+    def test_printed_marker_does_not_hide_inline_marker(self):
+        src = (
+            "Syntax example: \\% anvil-const: % anvil-const: name=rate value=5\n"
+            "% anvil-const: name=rate value=6\n"
+        )
+        result = check_constant_consistency(src)
+        self.assertEqual(
+            [(d.name, d.value, d.line_no) for d in result.declarations],
+            [("rate", "5", 1), ("rate", "6", 2)],
+        )
+        self.assertFalse(result.passed)
+        self.assertEqual([v.kind for v in result.violations], ["value-mismatch"])
 
     def test_escaped_percent_before_inline_marker_still_counts(self):
         src = "Fee & 5\\% & rate \\\\ % anvil-const: name=fee value=5 unit=percent\n"

@@ -125,12 +125,10 @@ __all__ = [
 # A standalone-line OR inline-suffix marker: the regex is NOT anchored to
 # line-start-after-whitespace-only, so the same pattern matches a comment on
 # its own line and a trailing table-row comment (mirrors how pinmap's row
-# parser ignores everything before ``%``). A match counts only where its ``%``
-# opens the line's comment — the first unescaped ``%`` (see
-# ``_live_text_and_comment_starts``). Marker text inside an existing comment
-# (a commented-out marker, or prose quoting the marker) is commentary, not a
-# declaration.
-_MARKER_RE = re.compile(r"%\s*anvil-const:\s*(?P<attrs>[^\n]*)")
+# parser ignores everything before ``%``). Match only at the first unescaped
+# ``%`` of each line (see ``_live_text_and_comment_starts``). Whitespace in the
+# marker cannot include a newline, so every match stays on its own line.
+_MARKER_RE = re.compile(r"%[^\S\n]*anvil-const:[^\S\n]*(?P<attrs>[^\n]*)")
 _ATTR_RE = re.compile(r"(?P<key>[A-Za-z_][\w-]*)=(?P<value>\S+)")
 
 # \newcommand{\Name}{body}  /  \renewcommand{\Name}{body} — best-effort,
@@ -274,23 +272,23 @@ def _first_unescaped_percent(line: str) -> int:
     return -1
 
 
-def _live_text_and_comment_starts(tex_source: str) -> tuple[str, set[int]]:
+def _live_text_and_comment_starts(tex_source: str) -> tuple[str, list[int]]:
     """Split ``tex_source`` into the text TeX sees and where its comments open.
 
     Returns ``(live_text, comment_starts)``. ``live_text`` is ``tex_source``
     with every comment blanked to spaces (newlines kept), so an offset into it
     is the same offset into ``tex_source``; a ``\\newcommand`` counts only
     when it is matched there. ``comment_starts`` holds the absolute offset of
-    each line's first unescaped ``%``; a marker counts only when its ``%`` is
-    one of them.
+    each line's first unescaped ``%``, in source order; markers are matched
+    only at these positions.
     """
-    comment_starts: set[int] = set()
+    comment_starts: list[int] = []
     lines: list[str] = []
     offset = 0
     for line in tex_source.split("\n"):
         at = _first_unescaped_percent(line)
         if at >= 0:
-            comment_starts.add(offset + at)
+            comment_starts.append(offset + at)
             line = line[:at] + " " * (len(line) - at)
         lines.append(line)
         offset += len(line) + 1
@@ -312,8 +310,9 @@ def _parse_one(
     found = False
     live_text, comment_starts = _live_text_and_comment_starts(tex_source)
 
-    for match in _MARKER_RE.finditer(tex_source):
-        if match.start() not in comment_starts:
+    for comment_start in comment_starts:
+        match = _MARKER_RE.match(tex_source, comment_start)
+        if match is None:
             continue
         found = True
         line_no = tex_source.count("\n", 0, match.start()) + 1
