@@ -21,7 +21,9 @@ bullet list, one labelled sentence per bullet::
 
 A section with no numbered entries is read from its top-level bullets
 instead, numbered ``3.1``/``3.2``/... in document order — the ids
-``ip-uspto`` itself cites a brief's features by.
+``ip-uspto`` itself cites a brief's features by. In an intake bullet, a
+leading decimal is part of the text unless punctuation after the ID or
+a following bold label marks it as a numbered entry.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -43,6 +45,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import List, Optional, Sequence
 
@@ -130,14 +133,15 @@ _TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
 # "## Inventive features (the disclosure denominator)", and the
 # non-provisional intake's "## 3. Key inventive features" all match.
 _FEATURE_HEADING_RE = re.compile(
-    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*(?:key\s+)?inventive\s+features?\b.*$",
+    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*"
+    r"(?P<key>key\s+)?inventive\s+features?\b.*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _ANY_HEADING_RE = re.compile(r"^#{1,6}\s+\S.*$", re.MULTILINE)
 
 # "3.1 **Label.** body", "3.1 Label — body", "- 3.1 **Label.** body"
 _ENTRY_RE = re.compile(
-    r"^\s*[-*]?\s*(?P<ident>\d+\.\d+)[.)]?\s+(?P<rest>\S.*)$",
+    r"^\s*[-*]?\s*(?P<ident>\d+\.\d+)(?P<end>[.)])?\s+(?P<rest>\S.*)$",
 )
 _BOLD_LABEL_RE = re.compile(r"^\*\*(?P<label>[^*]+?)\*\*\.?\s*(?P<body>.*)$")
 
@@ -166,23 +170,6 @@ def _frontmatter_title(text: str) -> Optional[str]:
 def _strip_frontmatter(text: str) -> str:
     m = _FRONTMATTER_RE.match(text)
     return text[m.end():] if m else text
-
-
-def _feature_section(body: str) -> Optional[str]:
-    """Slice the feature section out of ``body``.
-
-    The section is ``§3 — Inventive features`` or the intake's
-    ``## 3. Key inventive features``. Returns ``None`` when the brief has
-    no such heading (the caller then falls back to a whole-document
-    numbered-entry scan).
-    """
-
-    m = _FEATURE_HEADING_RE.search(body)
-    if not m:
-        return None
-    start = m.end()
-    nxt = _ANY_HEADING_RE.search(body, start)
-    return body[start: nxt.start()] if nxt else body[start:]
 
 
 # ---------------------------------------------------------------------------
@@ -277,73 +264,60 @@ def _split_text(rest: str, colon_label: bool = False) -> tuple:
     return "", rest
 
 
-def _parse_entries(section: str) -> List[tuple]:
-    """Split ``section`` into ``(ident, label, body)`` triples."""
+def _read_entries(
+    lines: List[str], starts: dict[int, re.Match], *, numbered: bool
+) -> List[tuple]:
+    """Each start owns the following lines up to the next selected start."""
+    entries = []
+    boundaries = [*sorted(starts), len(lines)]
+    for ordinal, (start, stop) in enumerate(pairwise(boundaries), 1):
+        match = starts[start]
+        ident = match["ident"] if numbered else f"3.{ordinal}"
+        label, body = _split_text(
+            match["rest"].strip(), colon_label=not numbered
+        )
+        text = "\n".join([body, *lines[start + 1 : stop]]).strip()
+        entries.append((ident, label, text))
+    return entries
 
-    entries: List[tuple] = []
-    current_ident: Optional[str] = None
-    current_label = ""
-    current_body: List[str] = []
 
-    def flush() -> None:
-        if current_ident is not None:
-            entries.append(
-                (current_ident, current_label, "\n".join(current_body).strip())
-            )
+def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
+    """Find entry boundaries outside the content of Markdown list items."""
+    next_heading = _ANY_HEADING_RE.search(body, heading.end())
+    stop = next_heading.start() if next_heading else len(body)
+    lines = body[heading.end() : stop].splitlines()
+    numbered = {}
+    bullets = {}
+    bullet_numbers = {}
+    content_indent = None
 
-    for line in section.splitlines():
-        m = _ENTRY_RE.match(line)
-        if m:
-            flush()
-            current_ident = m.group("ident")
-            current_label, body = _split_text(m.group("rest").strip())
-            current_body = [body]
+    for index, line in enumerate(lines):
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        if content_indent is not None and indent >= content_indent:
             continue
-        if current_ident is not None:
-            current_body.append(line)
 
-    flush()
-    return entries
+        bullet = _BULLET_RE.match(line)
+        if bullet:
+            content_indent = len(line[: bullet.start("rest")].expandtabs(4))
+            bullets[index] = bullet
+            entry = _ENTRY_RE.match(bullet["rest"])
+            if entry:
+                bullet_numbers[index] = entry
+                if entry["end"] or _BOLD_LABEL_RE.match(entry["rest"]):
+                    numbered[index] = entry
+        elif entry := _ENTRY_RE.match(line):
+            content_indent = None
+            numbered[index] = entry
 
-
-def _parse_bullets(section: str) -> List[tuple]:
-    """Read a section's top-level list items as ``(ident, label, body)``.
-
-    Items are numbered ``3.1``/``3.2``/... in document order. A more
-    indented item, like any other line after an item, extends the item it
-    follows; text before the first item is not a feature.
-    """
-
-    entries: List[tuple] = []
-    content_indent: Optional[int] = None
-    current_label = ""
-    current_body: Optional[List[str]] = None
-
-    def flush() -> None:
-        if current_body is not None:
-            body = "\n".join(current_body).strip()
-            entries.append((f"3.{len(entries) + 1}", current_label, body))
-
-    for line in section.splitlines():
-        m = _BULLET_RE.match(line)
-        if m:
-            indent = len(m.group("indent").expandtabs(4))
-            if content_indent is None:
-                content_indent = (
-                    indent + len(m.group("marker")) + len(m.group("gap"))
-                )
-            if indent < content_indent:
-                flush()
-                current_label, body = _split_text(
-                    m.group("rest"), colon_label=True
-                )
-                current_body = [body]
-                continue
-        if current_body is not None:
-            current_body.append(line)
-
-    flush()
-    return entries
+    # In the intake's list, a bare decimal can be part of the label
+    # ("0.5 mm isolation slot"). Preserve the older provisional convention
+    # of list-wrapped, unpunctuated IDs when the list is numbered throughout.
+    if not heading["key"] and len(bullet_numbers) == len(bullets):
+        numbered.update(bullet_numbers)
+    if numbered:
+        return _read_entries(lines, numbered, numbered=True)
+    return _read_entries(lines, bullets, numbered=False)
 
 
 def parse_features(
@@ -367,11 +341,17 @@ def parse_features(
     title = _frontmatter_title(brief_text)
     body = _strip_frontmatter(brief_text)
 
-    section = _feature_section(body)
-    if section is None:
-        entries = _parse_entries(body)
+    heading = _FEATURE_HEADING_RE.search(body)
+    if heading:
+        entries = _parse_feature_section(body, heading)
     else:
-        entries = _parse_entries(section) or _parse_bullets(section)
+        lines = body.splitlines()
+        starts = {
+            i: match
+            for i, line in enumerate(lines)
+            if (match := _ENTRY_RE.match(line))
+        }
+        entries = _read_entries(lines, starts, numbered=True)
 
     features: List[Feature] = []
     for ident, label, text in entries:

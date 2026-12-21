@@ -107,6 +107,58 @@ def test_intake_range_bullet_in_a_later_section_is_not_a_feature():
     assert all("ptat-to-constant-current" not in f.terms for f in feats)
 
 
+@pytest.mark.parametrize("measurement", ["0.5", "3.1"])
+def test_measurement_in_intake_list_preserves_each_feature(measurement):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Split-path excitation network: balances bridge drift.\n"
+            f"- {measurement} mm isolation slot: decouples the sensor.\n"
+            "  - 0.2 mm shim limits deflection.\n"
+            "  0.8 mm clearance permits movement.\n"
+            "- Self-referencing offset node: cancels offset drift.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Split-path excitation network"),
+        ("3.2", f"{measurement} mm isolation slot"),
+        ("3.3", "Self-referencing offset node"),
+    ]
+    assert "shim" in feats[1].terms and "clearance" in feats[1].terms
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+def test_single_decimal_leading_intake_bullet_keeps_its_measurement():
+    feats = brief_features.parse_features(
+        _intake_brief("- 3.7 mm isolation slot: decouples the sensor.\n")
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "3.7 mm isolation slot")
+    ]
+
+
+def test_explicitly_numbered_bullets_keep_their_identifiers():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- 3.4 **Isolation slot.** Decouples the sensor.\n"
+            "- 3.7) Shield ring. Protects the bridge.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.4", "Isolation slot"), ("3.7", "Shield ring")
+    ]
+
+
+def test_plain_numbered_bullets_in_provisional_section_keep_their_ids():
+    feats = brief_features.parse_features(
+        "## §3 — Inventive features\n"
+        "- 3.4 Isolation slot. Decouples the sensor.\n"
+        "- 3.7 Shield ring. Protects the bridge.\n"
+    )
+    assert [f.ident for f in feats] == ["3.4", "3.7"]
+
+
 def test_intake_bullet_label_runs_to_the_first_colon():
     feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
     assert feats[0].text == (
