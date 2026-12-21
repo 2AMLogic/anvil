@@ -141,7 +141,7 @@ def resolve_version_pair(
 
     The right-hand directory is resolved first and the left-hand one is
     validated second, so a missing ``to_n`` is reported before a missing
-    ``from_n``. ``<slug>.<N>`` enumeration under ``thread_dir`` runs only
+    ``from_n``. Predecessor enumeration under ``thread_dir`` runs only
     when ``from_n`` is omitted: an explicit ``--from`` names its own
     directory and needs no predecessor (issue #1671).
 
