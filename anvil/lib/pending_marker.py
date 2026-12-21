@@ -65,6 +65,14 @@ Deterministic detection (pure regex — no LLM, no new deps)
    maintain — resolving a pending value means replacing the marker text
    with the real value, at which point the next detector pass finds
    nothing.
+4. **Included files** (issue #1634): for a ``.tex`` body, "the body" is
+   the entry file plus every ``\\input`` / ``\\include`` child, resolved
+   by ``anvil/lib/tex_includes.py::flatten_tex_inputs`` — the document
+   ``paper-review`` step 4 reviews. A marker in a section file gates like
+   one in ``main.tex``, and is reported with that file's path and line
+   (``sections/results.tex:L12``). A lint-disable directive covers lines
+   of its own file only. A body with no resolved include, and every
+   Markdown body, is scanned and reported exactly as before.
 
 Verdict wiring: a distinct, specially-resolved flag type (issue #842)
 ---------------------------------------------------------------------
@@ -185,11 +193,15 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from anvil.lib.body_resolution import record_body_path, resolve_body_path
+from anvil.lib.body_resolution import (
+    record_body_path,
+    record_source_paths,
+    resolve_body_path,
+)
 from anvil.lib.convergence import PENDING_DEPENDENCY_FLAG_TYPE
 from anvil.lib.lint_disable import disabled_lines_next_line
 from anvil.lib.review_schema import (
@@ -200,6 +212,7 @@ from anvil.lib.review_schema import (
     Score,
 )
 from anvil.lib.sidecar import write_critic_review_dir
+from anvil.lib.tex_includes import flatten_tex_inputs
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -298,6 +311,12 @@ class PendingMarker:
     pending_marker -->`` directive covers the marker's line — a suppressed
     marker is recorded (for the audit trail as an ``info`` finding) but
     never gates.
+
+    ``path`` is set only when the body pulls in other files (a ``.tex``
+    body with a resolved ``\\input``): it names the file the marker is in,
+    and ``line`` is then the line in that file. ``start`` / ``end`` are
+    offsets in the scanned text, which for such a body is the flattened
+    document rather than any one file.
     """
 
     source: str
@@ -306,27 +325,39 @@ class PendingMarker:
     start: int
     end: int
     suppressed: bool = False
+    path: Optional[str] = None
 
     def to_dict(self) -> dict:
-        return {
-            "source": self.source,
-            "raw": self.raw,
-            "line": self.line,
-            "suppressed": self.suppressed,
-        }
+        out: dict = {"source": self.source, "raw": self.raw}
+        if self.path is not None:
+            out["path"] = self.path
+        out["line"] = self.line
+        out["suppressed"] = self.suppressed
+        return out
 
 
-def find_pending_markers(text: str, *, latex: bool = False) -> List[PendingMarker]:
+def find_pending_markers(
+    text: str,
+    *,
+    latex: bool = False,
+    suppressed_lines: Optional[frozenset] = None,
+) -> List[PendingMarker]:
     """Extract every well-formed pending marker from ``text``.
 
     Pure function of the text (no filesystem). Set ``latex=True`` for
     ``.tex`` bodies (enables the LaTeX ``%``-comment mask). Markers covered
     by a ``<!-- anvil-lint-disable: pending_marker -->`` directive are
     returned with ``suppressed=True`` (callers exclude them from gating).
+
+    ``suppressed_lines`` replaces the directive scan with a ready set of
+    1-based lines of ``text``. The caller passes it when ``text`` was
+    assembled from several files, where a directive reaches the next line
+    of its own file rather than the next line of ``text``.
     """
     masked = _mask_text(text, latex=latex)
-    # A directive on line L suppresses a marker on line L and line L+1.
-    suppressed_lines = disabled_lines_next_line(text, CHECK_NAME)
+    if suppressed_lines is None:
+        # A directive on line L suppresses a marker on line L and line L+1.
+        suppressed_lines = disabled_lines_next_line(text, CHECK_NAME)
     markers: List[PendingMarker] = []
     for m in _PENDING_MARKER_RE.finditer(masked):
         source = m.group("source").strip()
@@ -417,6 +448,13 @@ class PendingMarkerResult:
     body_path: str
     markers: List[PendingMarker] = field(default_factory=list)
     expected_sources: List[str] = field(default_factory=list)
+    files: List[str] = field(default_factory=list)
+    """Every file scanned, body first, when the body pulls in others (a
+    ``.tex`` body with a resolved ``\\input``); empty otherwise."""
+
+    def _span(self, marker: PendingMarker) -> str:
+        """``<file>:L<line>`` for a marker — its own file when it has one."""
+        return f"{marker.path or self.body_path}:L{marker.line}"
 
     @property
     def active_markers(self) -> List[PendingMarker]:
@@ -452,17 +490,24 @@ class PendingMarkerResult:
         return not self.active_markers
 
     def to_json(self) -> dict:
-        return {
+        out: dict = {
             "check": CHECK_NAME,
             "version_dir": self.version_dir,
             "body_path": self.body_path,
-            "markers": [m.to_dict() for m in self.markers],
-            "outstanding_sources": self.outstanding_sources,
-            "suppressed_count": len(self.suppressed_markers),
-            "expected_sources": self.expected_sources,
-            "resolved_sources": self.resolved_sources,
-            "pass": self.passed(),
         }
+        if self.files:
+            out["files"] = list(self.files)
+        out.update(
+            {
+                "markers": [m.to_dict() for m in self.markers],
+                "outstanding_sources": self.outstanding_sources,
+                "suppressed_count": len(self.suppressed_markers),
+                "expected_sources": self.expected_sources,
+                "resolved_sources": self.resolved_sources,
+                "pass": self.passed(),
+            }
+        )
+        return out
 
     def to_critical_flags(self) -> List[CriticalFlag]:
         """One ``pending_dependency`` ``CriticalFlag`` summarizing every
@@ -495,7 +540,7 @@ class PendingMarkerResult:
                     f"with its real value. Never fabricate a value to clear "
                     f"this flag."
                 ),
-                evidence_span=f"{self.body_path}:L{active[0].line}",
+                evidence_span=self._span(active[0]),
             )
         ]
 
@@ -534,7 +579,7 @@ class PendingMarkerResult:
                     Finding(
                         severity=SEVERITY_SUPPRESSED,
                         dimension=DIM_PENDING,
-                        evidence_span=f"{self.body_path}:L{m.line}",
+                        evidence_span=self._span(m),
                         rationale=(
                             f"Suppressed pending marker {m.raw!r} (source: "
                             f"{m.source!r}) — covered by an "
@@ -555,7 +600,7 @@ class PendingMarkerResult:
                 Finding(
                     severity=SEVERITY_ACTIVE,
                     dimension=DIM_PENDING,
-                    evidence_span=f"{self.body_path}:L{m.line}",
+                    evidence_span=self._span(m),
                     rationale=(
                         f"Outstanding pending marker {m.raw!r} — declared "
                         f"as known-incomplete (source: {m.source!r}), not "
@@ -605,6 +650,10 @@ def check_pending_markers(
     from :func:`load_expected_pending_sources` against the thread root,
     i.e. ``version_dir.parent``); when omitted, the thread root's
     ``BRIEF.md`` is consulted automatically.
+
+    A ``.tex`` body is scanned together with its ``\\input`` /
+    ``\\include`` children (issue #1634); each marker found in such a
+    tree carries the path and line of the file it is in.
     """
     version_dir = Path(version_dir).resolve()
     if not version_dir.is_dir():
@@ -615,8 +664,29 @@ def check_pending_markers(
     body_file = resolve_body_path(
         version_dir, body=body, caller_name="pending_marker"
     )
-    text = body_file.read_text(encoding="utf-8")
-    markers = find_pending_markers(text, latex=body_file.suffix == ".tex")
+    latex = body_file.suffix == ".tex"
+    flat = flatten_tex_inputs(body_file) if latex else None
+    files: List[str] = []
+    markers: List[PendingMarker] = []
+    if flat is not None and len(flat.files) > 1:
+        labels = record_source_paths(version_dir, body_file, flat.files)
+        files = list(labels.values())
+        found = find_pending_markers(
+            flat.text,
+            latex=True,
+            suppressed_lines=flat.lines_where(
+                lambda source: disabled_lines_next_line(source, CHECK_NAME)
+            ),
+        )
+        for marker in found:
+            origin = flat.locate(marker.line)
+            markers.append(
+                replace(marker, path=labels[origin.path], line=origin.lineno)
+            )
+    else:
+        # One file: ``flat.text`` is the body's own text, read as before.
+        text = flat.text if flat is not None else body_file.read_text(encoding="utf-8")
+        markers = find_pending_markers(text, latex=latex)
     if expected_sources is None:
         expected_sources = load_expected_pending_sources(version_dir.parent)
     return PendingMarkerResult(
@@ -624,6 +694,7 @@ def check_pending_markers(
         body_path=record_body_path(version_dir, body_file),
         markers=markers,
         expected_sources=expected_sources,
+        files=files,
     )
 
 
@@ -668,7 +739,8 @@ def _build_cli_parser():
         description=(
             "Deterministic pending-measurement placeholder gate: detects "
             "well-formed [PENDING <source>] markers in a version "
-            "directory's body file. Emits an advisory Finding per marker "
+            "directory's body file and, for a .tex body, the files it "
+            "\\input's or \\include's. Emits an advisory Finding per marker "
             "and, when any active marker remains, a specially-resolved "
             "'pending_dependency' CriticalFlag (visible for the terminal- "
             "state gate but never forcing Verdict.BLOCK). Exit code 1 "

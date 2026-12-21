@@ -16,12 +16,15 @@ Public API:
 - :func:`record_body_path` — portfolio-relative path string for the
   result / sidecar (bare filename when inside ``version_dir``, else a path
   relative to the portfolio root, else absolute).
+- :func:`record_source_paths` — the same for a body together with the
+  files it pulls in (LaTeX ``\\input`` children), so a finding can cite
+  the file it is in (issue #1634).
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Dict, Optional, Sequence
 
 DEFAULT_FALLBACK_NAMES: Sequence[str] = ("main.tex",)
 """Default single-name fallback chain (the paper shape).
@@ -106,4 +109,36 @@ def record_body_path(version_dir: Path, body: Path) -> str:
         return str(body)
 
 
-__all__ = ["resolve_body_path", "record_body_path"]
+def record_source_paths(
+    version_dir: Path, body: Path, sources: Sequence[Path]
+) -> Dict[Path, str]:
+    """Path strings for a body and the files it pulls in, keyed by file.
+
+    ``sources`` is every file read for the body, the body among them (a
+    LaTeX body and its ``\\input`` children). The result has one entry per
+    source, in the order given.
+
+    The body keeps its :func:`record_body_path` string, so a finding in it
+    is cited as it was before the body had children. Any other file inside
+    ``version_dir`` keeps its directories (``sections/intro.tex``, POSIX
+    separators): two section files may share a filename, and the string
+    has to name one of them. A file outside ``version_dir`` falls back as
+    :func:`record_body_path` does — relative to the portfolio root, else
+    absolute.
+    """
+    version_dir = version_dir.resolve()
+    body = body.resolve()
+    labels: Dict[Path, str] = {}
+    for source in sources:
+        resolved = source.resolve()
+        if resolved == body:
+            labels[source] = record_body_path(version_dir, body)
+            continue
+        try:
+            labels[source] = resolved.relative_to(version_dir).as_posix()
+        except ValueError:
+            labels[source] = record_body_path(version_dir, resolved)
+    return labels
+
+
+__all__ = ["resolve_body_path", "record_body_path", "record_source_paths"]

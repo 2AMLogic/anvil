@@ -123,6 +123,20 @@ Deterministic subset (pure regex/arithmetic — no LLM, no new deps)
    Findings anchor on the LATER mention; a lint-disable on either
    mention's line suppresses the finding.
 
+6. **Included files** (issue #1634). For a ``.tex`` body the text
+   checked is the entry file with every ``\\input`` / ``\\include``
+   child expanded where it stands
+   (``anvil/lib/tex_includes.py::flatten_tex_inputs``) — the document
+   ``paper-review`` step 4 reviews, in the order it is read. Sections,
+   paragraph windows and bridging sentences therefore run across file
+   boundaries: a value in ``sections/intro.tex`` is compared with one in
+   ``sections/discussion.tex``, and master text between two includes can
+   bridge them. Each finding then carries the ``path`` of the file its
+   claim is in, ``line`` is the line in that file, and messages cite
+   ``<path>:L<line>``. A lint-disable directive covers lines of its own
+   file only. A body with no resolved include, and every Markdown body,
+   is checked and reported exactly as before.
+
 Severity wiring (advisory v1; ``blocking=True`` for essay #460)
 ----------------------------------------------------------------
 
@@ -193,9 +207,13 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
-from anvil.lib.body_resolution import record_body_path, resolve_body_path
+from anvil.lib.body_resolution import (
+    record_body_path,
+    record_source_paths,
+    resolve_body_path,
+)
 from anvil.lib.lint_disable import disabled_lines_next_line
 from anvil.lib.review_schema import (
     CriticalFlag,
@@ -205,6 +223,7 @@ from anvil.lib.review_schema import (
     Score,
 )
 from anvil.lib.sidecar import write_critic_review_dir
+from anvil.lib.tex_includes import flatten_tex_inputs
 
 
 # ---------------------------------------------------------------------------
@@ -811,7 +830,12 @@ def within_tolerance(claimed: float, computed: float) -> bool:
 
 @dataclass
 class NumericFinding:
-    """One numeric-consistency finding against a body claim."""
+    """One numeric-consistency finding against a body claim.
+
+    ``path`` is set only when the body pulls in other files (a ``.tex``
+    body with a resolved ``\\input``): it names the file the claim is in,
+    and ``line`` is then the line in that file.
+    """
 
     code: str            # gap_mismatch | unbridged_population | percent_mismatch | multiplier_mismatch | quoted_variant | unbridged_headline_pair
     severity: str        # "warning" (active) | "info" (suppressed)
@@ -821,18 +845,21 @@ class NumericFinding:
     computed: Optional[float]  # the window arithmetic (None when nothing bridges)
     message: str         # human-readable diagnostic with the actual arithmetic
     suppressed: bool = False
+    path: Optional[str] = None
 
     def to_dict(self) -> dict:
-        return {
-            "code": self.code,
-            "severity": self.severity,
-            "line": self.line,
-            "claim": self.claim,
-            "claimed": self.claimed,
-            "computed": self.computed,
-            "message": self.message,
-            "suppressed": self.suppressed,
-        }
+        out: dict = {"code": self.code, "severity": self.severity}
+        if self.path is not None:
+            out["path"] = self.path
+        out.update(
+            line=self.line,
+            claim=self.claim,
+            claimed=self.claimed,
+            computed=self.computed,
+            message=self.message,
+            suppressed=self.suppressed,
+        )
+        return out
 
 
 @dataclass
@@ -849,6 +876,13 @@ class NumericConsistencyResult:
     numbers_extracted: int = 0
     claims_checked: int = 0
     findings: List[NumericFinding] = field(default_factory=list)
+    files: List[str] = field(default_factory=list)
+    """Every file checked, body first, when the body pulls in others (a
+    ``.tex`` body with a resolved ``\\input``); empty otherwise."""
+
+    def _span(self, finding: NumericFinding) -> str:
+        """``<file>:L<line>`` for a finding — its own file when it has one."""
+        return f"{finding.path or self.body_path}:L{finding.line}"
 
     def passed(self) -> bool:
         """``True`` when no ACTIVE (unsuppressed) findings exist.
@@ -858,15 +892,22 @@ class NumericConsistencyResult:
         return not any(f.severity == SEVERITY_WARNING for f in self.findings)
 
     def to_json(self) -> dict:
-        return {
+        out: dict = {
             "check": CHECK_NAME,
             "version_dir": self.version_dir,
             "body_path": self.body_path,
-            "numbers_extracted": self.numbers_extracted,
-            "claims_checked": self.claims_checked,
-            "findings": [f.to_dict() for f in self.findings],
-            "pass": self.passed(),
         }
+        if self.files:
+            out["files"] = list(self.files)
+        out.update(
+            {
+                "numbers_extracted": self.numbers_extracted,
+                "claims_checked": self.claims_checked,
+                "findings": [f.to_dict() for f in self.findings],
+                "pass": self.passed(),
+            }
+        )
+        return out
 
     def to_critical_flags(self) -> List[CriticalFlag]:
         """One ``CriticalFlag`` per finding-code cluster (active findings only).
@@ -893,7 +934,7 @@ class NumericConsistencyResult:
                         f"{len(cluster)} {f.code} numeric-consistency "
                         f"finding(s): {sample}{more}"
                     ),
-                    evidence_span=f"{self.body_path}:L{cluster[0].line}",
+                    evidence_span=self._span(cluster[0]),
                 )
             )
         return flags
@@ -934,7 +975,7 @@ class NumericConsistencyResult:
                 Finding(
                     severity="minor" if nf.severity == SEVERITY_WARNING else "nit",
                     dimension=DIM_NUMERIC,
-                    evidence_span=f"{self.body_path}:L{nf.line}",
+                    evidence_span=self._span(nf),
                     rationale=nf.message,
                     suggested_fix=(
                         f"Reconcile the claim {nf.claim!r} with the values "
@@ -1423,13 +1464,23 @@ def _values_are_bridged(
     return False
 
 
+def _cite_line(line: int) -> str:
+    """How a message names a line of a single-file body."""
+    return f"line {line}"
+
+
 def _check_cross_section(
     masked: str,
     spans: List[Tuple[int, int, int]],
     excluded: List[Tuple[int, int]],
     suppressed_lines: frozenset,
+    cite: Callable[[int], str] = _cite_line,
 ) -> List[NumericFinding]:
-    """Quoted-variant and unbridged-headline-pair findings (issue #1399)."""
+    """Quoted-variant and unbridged-headline-pair findings (issue #1399).
+
+    ``cite`` renders a line of ``masked`` for a message; the caller swaps
+    it to name a file when the text was assembled from several.
+    """
     starts = [m.start() for m in _HEADING_RE.finditer(masked)]
     findings: List[NumericFinding] = []
 
@@ -1472,9 +1523,9 @@ def _check_cross_section(
                     later.lo,
                     earlier.lo,
                     (
-                        f"{later.raw.strip()!r} {later.unit} (line {later.line}) "
+                        f"{later.raw.strip()!r} {later.unit} ({cite(later.line)}) "
                         f"quotes the same quantity as {earlier.raw.strip()!r} "
-                        f"{earlier.unit} (line {earlier.line}, a different "
+                        f"{earlier.unit} ({cite(earlier.line)}, a different "
                         f"section) at a different rounding or range; shared "
                         f"context: {', '.join(sorted(earlier.anchors & later.anchors))}."
                     ),
@@ -1503,9 +1554,9 @@ def _check_cross_section(
                 later.a,
                 earlier.a,
                 (
-                    f"headline pair {later.raw.strip()!r} (line {later.line}) is "
+                    f"headline pair {later.raw.strip()!r} ({cite(later.line)}) is "
                     f"near-identical but unequal to {earlier.raw.strip()!r} "
-                    f"(line {earlier.line}, a different section) with no "
+                    f"({cite(earlier.line)}, a different section) with no "
                     f"sentence between them bridging the difference."
                 ),
             )
@@ -1533,9 +1584,9 @@ def _check_cross_section(
                 later.value,
                 earlier.value,
                 (
-                    f"headline value {later.raw!r} (line {later.line}) is "
+                    f"headline value {later.raw!r} ({cite(later.line)}) is "
                     f"near-identical but unequal to {earlier.raw!r} "
-                    f"(line {earlier.line}, a different section) with no "
+                    f"({cite(earlier.line)}, a different section) with no "
                     f"sentence between them bridging the difference."
                 ),
             )
@@ -1549,12 +1600,28 @@ def _check_cross_section(
 # ---------------------------------------------------------------------------
 
 
-def check_text(text: str, *, latex: bool = False) -> Tuple[List[NumericFinding], int, int]:
+def check_text(
+    text: str,
+    *,
+    latex: bool = False,
+    suppressed_lines: Optional[frozenset] = None,
+    locate: Optional[Callable[[int], Tuple[str, int]]] = None,
+) -> Tuple[List[NumericFinding], int, int]:
     """Run the numeric-consistency check over body text.
 
     Pure function of the text (no filesystem). Returns
     ``(findings, numbers_extracted, claims_checked)``. Set ``latex=True``
     for ``.tex`` bodies (enables the LaTeX ``%``-comment mask).
+
+    The last two arguments are for a ``text`` assembled from several
+    files (a ``.tex`` body with its ``\\input`` children expanded):
+
+    - ``suppressed_lines`` replaces the directive scan with a ready set
+      of 1-based lines of ``text``, because a directive reaches the next
+      line of its own file rather than the next line of ``text``.
+    - ``locate`` maps a 1-based line of ``text`` to the ``(path, line)``
+      it came from. Each finding then carries that ``path`` and ``line``,
+      and messages cite ``<path>:L<line>`` in place of ``line <n>``.
     """
     masked = _mask_text(text, latex=latex)
     spans = _paragraph_index(text)
@@ -1562,8 +1629,9 @@ def check_text(text: str, *, latex: bool = False) -> Tuple[List[NumericFinding],
     claims = _extract_claims(masked, spans)
     fractions = _extract_shapes(masked, spans, _FRACTION_RES)
     pairs = _extract_shapes(masked, spans, _PAIR_RES)
-    # A directive on line L suppresses claims on line L and line L+1.
-    suppressed_lines = disabled_lines_next_line(text, CHECK_NAME)
+    if suppressed_lines is None:
+        # A directive on line L suppresses claims on line L and line L+1.
+        suppressed_lines = disabled_lines_next_line(text, CHECK_NAME)
 
     findings: List[NumericFinding] = []
     for claim in claims:
@@ -1616,7 +1684,20 @@ def check_text(text: str, *, latex: bool = False) -> Tuple[List[NumericFinding],
             )
         )
     excluded = [(c.start, c.end) for c in claims]
-    findings.extend(_check_cross_section(masked, spans, excluded, suppressed_lines))
+    if locate is None:
+        findings.extend(_check_cross_section(masked, spans, excluded, suppressed_lines))
+        return findings, len(tokens), len(claims)
+
+    def cite(line: int) -> str:
+        path, source_line = locate(line)
+        return f"{path}:L{source_line}"
+
+    findings.extend(
+        _check_cross_section(masked, spans, excluded, suppressed_lines, cite)
+    )
+    # Translate last: the checks above order and compare lines of ``text``.
+    for finding in findings:
+        finding.path, finding.line = locate(finding.line)
     return findings, len(tokens), len(claims)
 
 
@@ -1636,6 +1717,10 @@ def check_numeric_consistency(
     chain. Raises ``FileNotFoundError`` when ``version_dir`` does not
     exist, an override path is missing, or no recognizable body file
     (``<slug>.md`` / ``main.tex``) exists.
+
+    A ``.tex`` body is checked together with its ``\\input`` /
+    ``\\include`` children, expanded in reading order (issue #1634);
+    findings in such a tree carry the path and line of the file they are in.
     """
     version_dir = Path(version_dir).resolve()
     if not version_dir.is_dir():
@@ -1646,14 +1731,36 @@ def check_numeric_consistency(
     body_file = resolve_body_path(
         version_dir, body=body, caller_name="numeric_consistency"
     )
-    text = body_file.read_text(encoding="utf-8")
-    findings, numbers, claims = check_text(text, latex=body_file.suffix == ".tex")
+    latex = body_file.suffix == ".tex"
+    flat = flatten_tex_inputs(body_file) if latex else None
+    files: List[str] = []
+    if flat is not None and len(flat.files) > 1:
+        labels = record_source_paths(version_dir, body_file, flat.files)
+        files = list(labels.values())
+
+        def locate(line: int) -> Tuple[str, int]:
+            origin = flat.locate(line)
+            return labels[origin.path], origin.lineno
+
+        findings, numbers, claims = check_text(
+            flat.text,
+            latex=True,
+            suppressed_lines=flat.lines_where(
+                lambda source: disabled_lines_next_line(source, CHECK_NAME)
+            ),
+            locate=locate,
+        )
+    else:
+        # One file: ``flat.text`` is the body's own text, read as before.
+        text = flat.text if flat is not None else body_file.read_text(encoding="utf-8")
+        findings, numbers, claims = check_text(text, latex=latex)
     return NumericConsistencyResult(
         version_dir=version_dir.name,
         body_path=record_body_path(version_dir, body_file),
         numbers_extracted=numbers,
         claims_checked=claims,
         findings=findings,
+        files=files,
     )
 
 
@@ -1697,7 +1804,8 @@ def _build_cli_parser():
             "extracts numbers and arithmetic claims (spread/gap/lead, "
             "percent, multiplier) from a version directory's body file "
             "and validates each claim against a same-paragraph (±1) "
-            "window. Advisory by default (warn-only)."
+            "window. A .tex body is read with the files it \\input's or "
+            "\\include's, in reading order. Advisory by default (warn-only)."
         ),
     )
     p.add_argument(
