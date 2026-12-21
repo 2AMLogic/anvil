@@ -153,6 +153,72 @@ def test_report_pinned_version_does_not_borrow_newer_audit(tmp_path, monkeypatch
     assert "describe a different version than the one staged" in md
 
 
+def test_report_ignores_same_named_critic_links_from_another_book(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    old_thread = make_thread(tmp_path / "old-book", "a", review_score=42, audit="clean")
+    current_book = tmp_path / "current-book"
+    current_thread = make_thread(current_book, "a", phases=["revise"])
+    for name in ("a.1.review", "a.1.audit"):
+        (current_thread / name).symlink_to(old_thread / name, target_is_directory=True)
+
+    md = R.render_report(
+        project_name="p",
+        threads=[_collect(current_book, "a", artifact_type="memoir")],
+        ordering_source=O.ORDERING_DOCUMENTS,
+    )
+    assert _chapter_row(md, "a") == (
+        "| `a` | .1 | REVISED | — | — | /anvil:memoir-review |"
+    )
+    assert "chapter included but has not converged" in md
+
+
+def test_report_skips_critic_links_when_looking_up_history(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    thread = make_thread(tmp_path, "a", version=1, review_score=42, audit="clean")
+    make_thread(tmp_path, "a", version=2, phases=["revise"])
+    make_thread(tmp_path, "a", version=3)
+    (thread / "a.latest").symlink_to("a.2", target_is_directory=True)
+    for tag in ("review", "audit"):
+        (thread / f"a.2.{tag}").symlink_to(f"a.1.{tag}", target_is_directory=True)
+
+    md = R.render_report(
+        project_name="p",
+        threads=[_collect(tmp_path, "a", artifact_type="memoir")],
+        ordering_source=O.ORDERING_DOCUMENTS,
+    )
+    assert _chapter_row(md, "a") == (
+        "| `a` | .2 | REVISED | — (.1: 42/44) | — (.1: clean) | /anvil:memoir-review |"
+    )
+
+
+def test_report_accepts_original_thread_info_positional_signature(tmp_path):
+    thread_dir = tmp_path / "a"
+    version_dir = thread_dir / "a.1"
+    thread = CL.ThreadInfo(
+        "a",
+        thread_dir,
+        version_dir,
+        "a.1",
+        version_dir / "chapter.tex",
+        CL.STATE_REVIEWED,
+        38,
+        44,
+        39,
+        None,
+        "/anvil:memoir-revise",
+        False,
+        ["Review score is below the advance threshold."],
+    )
+    md = R.render_report(
+        project_name="p", threads=[thread], ordering_source=O.ORDERING_DOCUMENTS
+    )
+    assert _chapter_row(md, "a") == (
+        "| `a` | .1 | REVIEWED | 38/44 | — | /anvil:memoir-revise |"
+    )
+    assert "- Review score is below the advance threshold." in md
+    assert "Placeholder chapters were generated" not in md
+
+
 def test_report_audit_of_staged_version_is_unlabelled(tmp_path):
     """Current evidence renders exactly as before — no parenthetical, no legend."""
     make_thread(

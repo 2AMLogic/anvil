@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -175,14 +176,6 @@ class ThreadInfo:
         ``"clean"`` / ``"flagged"`` / ``"present"`` when the staged
         version has its own ``.audit`` sibling, else ``None`` (rendered
         as ``—``).
-    other_review
-        The thread's highest-N review when it describes a version other
-        than the staged one (and has a readable score), else ``None``.
-        Reference only: never feeds ``state``, ``warnings`` or
-        ``next_command``.
-    other_audit
-        The thread's highest-N audit when it describes a version other
-        than the staged one, else ``None``. Reference only, as above.
     next_command
         Recommended next lifecycle command string, or ``None`` when the
         thread is quality-clear (rendered as ``—``).
@@ -191,6 +184,14 @@ class ThreadInfo:
         (EMPTY thread OR resolved version dir lacks the chapter file).
     warnings
         Build warnings recorded for the report (never block the compile).
+    other_review
+        The thread's highest-N review when it describes a version other
+        than the staged one (and has a readable score), else ``None``.
+        Reference only: never feeds ``state``, ``warnings`` or
+        ``next_command``.
+    other_audit
+        The thread's highest-N audit when it describes a version other
+        than the staged one, else ``None``. Reference only, as above.
     """
 
     slug: str
@@ -203,11 +204,19 @@ class ThreadInfo:
     rubric_total: Optional[int] = None
     advance_threshold: Optional[int] = None
     audit_state: Optional[str] = None
-    other_review: Optional[ReviewEvidence] = None
-    other_audit: Optional[AuditEvidence] = None
     next_command: Optional[str] = None
     needs_placeholder: bool = True
     warnings: List[str] = field(default_factory=list)
+    other_review: Optional[ReviewEvidence] = None
+    other_audit: Optional[AuditEvidence] = None
+
+
+def _is_critic_dir(path: Path) -> bool:
+    """Check for a directory without following a critic alias."""
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
 
 
 def _highest_sibling(thread_dir: Path, slug: str, tag: str) -> Optional[Path]:
@@ -224,13 +233,8 @@ def _highest_sibling(thread_dir: Path, slug: str, tag: str) -> Optional[Path]:
     except OSError:
         return None
     for child in children:
-        try:
-            if not child.is_dir():
-                continue
-        except OSError:
-            continue
         m = pattern.match(child.name)
-        if m is None:
+        if m is None or not _is_critic_dir(child):
             continue
         n = int(m.group(1))
         if n > best_n:
@@ -246,19 +250,10 @@ def _own_sibling(version_dir: Path, tag: str) -> Optional[Path]:
     that version dir's name. ``version_dir`` must already be dereferenced
     (a pinned ``<slug>.latest -> <slug>.3`` looks up ``<slug>.3.<tag>/``).
 
-    An alias is not evidence under its own name: for a real (non-symlink)
-    ``<slug>.latest/`` dir the framework still maintains the convenience
-    link ``<slug>.latest.review -> <slug>.<N>.review``, and that link
-    describes version N, not the ``.latest`` dir. Hence the dereferenced
-    name must match. Non-throwing.
+    Only a real critic directory provides evidence under its own name.
     """
     candidate = version_dir.parent / f"{version_dir.name}.{tag}"
-    try:
-        if candidate.is_dir() and candidate.resolve().name == candidate.name:
-            return candidate
-    except (OSError, RuntimeError):
-        pass
-    return None
+    return candidate if _is_critic_dir(candidate) else None
 
 
 def _other_version_sibling(

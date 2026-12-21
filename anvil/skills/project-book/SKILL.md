@@ -109,10 +109,10 @@ the 42/44 + clean audit belong to `.1`. Two layouts produce it — a chapter
 parenthesised version is then *newer* than the staged one). A legend line
 under the table repeats the rule whenever a parenthesised result appears.
 
-For a real (non-symlink) `<slug>.latest/` dir, the matching siblings are the
-real dirs `<slug>.latest.review/` / `<slug>.latest.audit/`; a
-`<slug>.latest.review` *symlink* aliases a numbered version's review and
-counts for that numbered version only.
+Both current and historical evidence come from real critic directories.
+The collector skips critic-directory symlinks and follows chapter version pins.
+For a real `<slug>.latest/` directory, the matching siblings are real
+`<slug>.latest.review/` and `<slug>.latest.audit/` directories.
 
 ## Configuration (BRIEF.md `build:` block — all optional)
 
