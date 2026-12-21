@@ -201,7 +201,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _rationale_notes(rationale_path: Optional[Path], overlay: ModuleType) -> list:
+def _rationale_notes(rationale_path: Optional[Path]) -> list:
     """Deslop rationale.md -> a flat list of unanchored OverlayNote.
 
     ``emit()`` writes rationale as a plain bullet list with no per-hunk
@@ -279,9 +279,6 @@ def main(argv: Optional[list] = None) -> int:
             ]
             protected += sources.version_dir_inputs(from_path)
             protected += sources.version_dir_inputs(to_path)
-            if not args.no_review_overlay:
-                left_overlay += overlay.load_review_overlay(from_path)
-                right_overlay += overlay.load_review_overlay(to_path)
 
         elif args.mode == "deslop":
             thread_dir = Path(args.thread_dir)
@@ -292,7 +289,6 @@ def main(argv: Optional[list] = None) -> int:
             left_label = args.left_label or "origin"
             right_label = args.right_label or "cleaned"
             protected += sources.deslop_inputs(thread_dir, origin)
-            rationale_notes = _rationale_notes(rationale, overlay)
 
         else:  # files
             left_file, right_file = Path(args.left), Path(args.right)
@@ -308,15 +304,19 @@ def main(argv: Optional[list] = None) -> int:
             ]
 
         # Refuse an --out aimed at an input here -- once the inputs are
-        # resolved, before the compared text is read, the page is rendered
-        # or a server is started -- so the refusal covers every serve mode
-        # and leaves nothing half-done.
+        # resolved, before reading any compared text or overlay payloads.
         if args.out:
             sources.check_output_path(Path(args.out), protected)
 
     except (sources.VersionPairError, sources.OutputConflictError) as exc:
         print(f"diff cli: {exc}", file=sys.stderr)
         return 1
+
+    if args.mode == "versions" and not args.no_review_overlay:
+        left_overlay += overlay.load_review_overlay(from_path)
+        right_overlay += overlay.load_review_overlay(to_path)
+    elif args.mode == "deslop":
+        rationale_notes = _rationale_notes(rationale)
 
     left_text = _read_text(left_file)
     right_text = _read_text(right_file)

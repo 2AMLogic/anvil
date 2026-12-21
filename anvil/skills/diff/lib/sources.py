@@ -376,24 +376,23 @@ def _same_path(a: Path, b: Path) -> bool:
     """
 
     try:
-        if os.path.samefile(a, b):
-            return True
+        return os.path.samefile(a, b)
     except OSError:
-        pass
-    return os.path.realpath(a) == os.path.realpath(b)
+        return os.path.realpath(a) == os.path.realpath(b)
 
 
 def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     """Refuse an ``--out`` destination that would write to an input.
 
-    Raises :class:`OutputConflictError` when ``out`` is one of the
-    ``protected`` paths, or lies at or under one marked ``tree=True``.
+    Raises :class:`OutputConflictError` when ``out`` names a protected
+    path or aliases a file in a protected tree.
     Identity is decided on the filesystem, not on the typed string: a
     relative path, a ``..`` detour, a symlink (dangling or not) and a hard
     link to an input are all the input. ``out`` is resolved first so that
     ``..`` is applied after symlinks, then each of its ancestors is
     compared against the protected trees -- which is what catches a file
-    that does not exist yet inside a version dir.
+    that does not exist yet inside a version dir. Files in those trees
+    also need an identity check for aliases outside the tree.
 
     A destination outside every protected path returns ``None``; nothing
     is created, opened or written here either way.
@@ -402,16 +401,34 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     out = Path(out)
     resolved = Path(os.path.realpath(out))
     for item in protected:
-        if _same_path(resolved, item.path):
+        path, role = item.path, item.role
+        if _same_path(resolved, path):
             relation = "it is"
-        elif item.tree and any(
-            _same_path(ancestor, item.path) for ancestor in resolved.parents
-        ):
+        elif not item.tree:
+            continue
+        elif any(_same_path(ancestor, path) for ancestor in resolved.parents):
             relation = "it is inside"
         else:
-            continue
+            alias = _matching_tree_file(resolved, path)
+            if alias is None:
+                continue
+            path, role = alias, f"file inside {path}"
+            relation = "it is"
         raise OutputConflictError(
-            f"refusing to write --out {out}: {relation} {item.path} "
-            f"({item.role}), an input of this diff. anvil:diff never "
+            f"refusing to write --out {out}: {relation} {path} "
+            f"({role}), an input of this diff. anvil:diff never "
             "writes to an input path -- pass a different --out location."
         )
+
+
+def _matching_tree_file(out: Path, tree: Path) -> Optional[Path]:
+    """Find the protected file that shares the export destination."""
+
+    # Walk the actual tree without recursing into linked directories.
+    # samefile follows links on the file entries themselves.
+    for directory, _, filenames in os.walk(tree):
+        for filename in filenames:
+            path = Path(directory) / filename
+            if _same_path(out, path):
+                return path
+    return None

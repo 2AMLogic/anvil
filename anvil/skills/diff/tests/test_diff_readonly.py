@@ -373,6 +373,30 @@ def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
     _assert_refused(result, names=thread_dir / conflict, root=tmp_path, before=before)
 
 
+@pytest.mark.parametrize("link_kind", ["hardlink", "symlink"])
+def test_versions_mode_refuses_out_that_aliases_a_critic_scorecard(
+    tmp_path: Path, link_kind: str
+) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    scorecard = thread_dir / "acme.2.review" / "_review.json"
+    out = tmp_path / "view.html"
+    try:
+        if link_kind == "hardlink":
+            os.link(scorecard, out)
+        else:
+            scorecard.rename(out)
+            scorecard.symlink_to(out)
+    except (OSError, NotImplementedError):
+        pytest.skip(f"{link_kind} not supported on this filesystem")
+    before = _snapshot(tmp_path)
+
+    result = _run(
+        ["versions", str(thread_dir), "acme", "--to", "2", "--no-serve", "--out", str(out)]
+    )
+
+    _assert_refused(result, names=scorecard, root=tmp_path, before=before)
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -435,6 +459,19 @@ def test_deslop_mode_refuses_out_aimed_at_an_input(tmp_path: Path, target: str) 
     )
 
     _assert_refused(result, names=victim, root=tmp_path, before=before)
+
+
+def test_deslop_mode_checks_out_before_reading_rationale(tmp_path: Path) -> None:
+    thread_dir, origin = _deslop_run(tmp_path)
+    rationale = thread_dir / "emit" / "rationale.md"
+    rationale.write_bytes("- Révisé.\n".encode("latin-1"))
+    before = _snapshot(tmp_path)
+
+    result = _run(
+        ["deslop", str(thread_dir), "--origin", str(origin), "--no-serve", "--out", str(origin)]
+    )
+
+    _assert_refused(result, names=origin, root=tmp_path, before=before)
 
 
 def test_deslop_mode_refuses_out_at_the_rationale_slot_when_absent(
