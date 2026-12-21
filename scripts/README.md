@@ -25,7 +25,7 @@ that coexists with Loom in the same consumer repo.
 | Flag | Purpose |
 |---|---|
 | `--skills=<a,b,c>` | Install only the listed skills (default: all). Validates names before writing. |
-| `--force` | Overwrite consumer-edited skill files (default: skip with warning). |
+| `--force` | Overwrite edits to selected skills (default: skip with warning). |
 | `--dry-run` | Print planned actions, write nothing. |
 | `--check-deps` | Check renderer dependencies (marp/pdftoppm/mmdc/pdfjam) and exit. |
 | `--no-sync` | Skip the post-install `uv sync --project .anvil` step. |
@@ -110,7 +110,7 @@ Running the installer twice produces a byte-identical `CLAUDE.md`.
 
 ### Override semantics
 
-Consumer edits to `.anvil/skills/<name>/` are detected by comparing the current destination
+For each selected skill, a copy install compares the current `.anvil/skills/<name>/`
 against a per-skill content hash recorded **at the time of the previous install** in
 `install-metadata.json` under `skill_hashes`. The hash (SHA-256 over the directory contents,
 shelled out to `shasum -a 256`) pins the "as-installed" snapshot, so re-installs can tell
@@ -128,6 +128,15 @@ apart two cases that look identical to a naive source-vs-destination diff:
 The `--dry-run` action line carries a per-skill verdict suffix
 (`[install fresh]`, `[recopy (identical to source)]`, `[auto-upgrade (unmodified-since-install)]`,
 `[overwrite (--force)]`) so the operator can tell which branch each skill would take.
+
+When a copy install would remove a previously installed skill, either because the selection
+narrowed or the new release retired it, the installer first checks the skill body against
+its recorded hash. If the body has changed, both `--dry-run` and the real install stop and
+name its path before changing any files. Save your edits outside the skill directory,
+restore the installed body, and rerun. This check also applies with `--force`.
+This includes skills that a previous reinstall listed in `skipped_overrides` with a
+carried-forward hash. Without a recorded hash, legacy `installed_skills` entries still
+qualify for cleanup, and skipped override bodies stay in place.
 
 **One-time migration cost for legacy installs**: manifests written before this change have
 no `skill_hashes` block. The first re-install after upgrading the installer will treat every
