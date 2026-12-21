@@ -267,6 +267,38 @@ def test_resync_runs_when_every_selected_skill_is_consumer_modified(tmp_path: Pa
         assert skill in staleness.stdout
 
 
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "non-array"])
+def test_resync_refuses_incomplete_skill_selection(tmp_path: Path, missing: bool) -> None:
+    """An override alone cannot establish the selection from an incomplete manifest."""
+    target = tmp_path / "incomplete-skill-selection"
+    target.mkdir()
+    _assert_ok(_install(target, skills="memo,essay,help"))
+    manifest = _freeze(target, "essay")
+    assert manifest["installed_skills"] == ["memo", "help"]
+    assert manifest["skipped_overrides"] == ["essay"]
+    if missing:
+        del manifest["installed_skills"]
+    else:
+        manifest["installed_skills"] = None
+
+    manifest_path = target / ".anvil" / "install-metadata.json"
+    manifest_path.write_text(json.dumps(manifest))
+    before_manifest = manifest_path.read_bytes()
+    before_mtime = manifest_path.stat().st_mtime_ns
+    agents_dir = target / ".claude" / "agents"
+    before_agents = {path.name: path.read_bytes() for path in agents_dir.glob("anvil-memo-*.md")}
+    assert before_agents, "test needs memo agent registrations to preserve"
+
+    result = _resync(target)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "has no installed_skills array" in result.stderr
+    assert "running:" not in result.stdout
+    assert manifest_path.read_bytes() == before_manifest
+    assert manifest_path.stat().st_mtime_ns == before_mtime
+    assert {path.name: path.read_bytes() for path in agents_dir.glob("anvil-memo-*.md")} == before_agents
+
+
 def test_resync_refuses_when_both_manifest_lists_are_empty(tmp_path: Path) -> None:
     """The "nothing to resync" refusal stays for a manifest that names no
     skill in either list."""
