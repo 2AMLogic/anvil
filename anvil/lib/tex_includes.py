@@ -368,7 +368,14 @@ def flatten_tex_inputs(
     def emit(real: Path, text: str, start: int, end: int) -> None:
         lineno = text.count("\n", 0, start) + 1
         for match in source_line.finditer(text, start, end):
-            pieces.append(match.group())
+            piece = match.group()
+            # A comment at the start of a source fragment must stay a
+            # comment. Check the actual emitted neighbours, including
+            # adjacent or nested includes, before a trailing backslash
+            # turns the following percent delimiter into an escaped \%.
+            if piece.startswith("%") and pieces and pieces[-1].endswith("\\"):
+                pieces[-1] += "\n"
+            pieces.append(piece)
             result.origins.append(SourceLine(real, lineno))
             lineno += 1
 
@@ -423,11 +430,6 @@ def flatten_tex_inputs(
                 elif _LATEX_COMMENT_RE.search(last):
                     if next_char and next_char != "\n" and not last.endswith("\n"):
                         pieces[-1] += "\n"
-                elif next_char == "%" and not last.endswith("\n"):
-                    # The parent's comment delimiter must stay a delimiter: a
-                    # child ending in a backslash would otherwise read as an
-                    # escaped ``\%`` once the files are concatenated.
-                    pieces[-1] += "\n"
                 elif next_char.isspace() and last.strip() and last.endswith("\n"):
                     pieces[-1] = last[:-1]
         emit(real, text, cursor, len(text))

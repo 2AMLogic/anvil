@@ -20,6 +20,8 @@ import json
 from pathlib import Path
 from typing import Dict
 
+import pytest
+
 from anvil.lib import numeric_consistency, pending_marker
 from anvil.lib.convergence import (
     PENDING_DEPENDENCY_FLAG_TYPE,
@@ -80,6 +82,45 @@ def _thread(tmp_path: Path, files: Dict[str, str], *, slug: str = "turb") -> Pat
 def _review(version_dir: Path, suffix: str) -> Review:
     sidecar = version_dir.parent / f"{version_dir.name}.{suffix}" / "_review.json"
     return Review.model_validate(json.loads(sidecar.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize(
+    ("prefix", "row_ending"),
+    [
+        pytest.param(r"\input{row}", "", id="adjacent-unterminated"),
+        pytest.param(r"\input{row}", "\n", id="adjacent-terminated"),
+        pytest.param(r"Control & reference \\", "", id="from-parent"),
+        pytest.param(r"\input{row}\input{empty}", "", id="after-empty-include"),
+    ],
+)
+def test_include_preserves_child_comment_boundary(
+    tmp_path: Path, capsys, prefix: str, row_ending: str
+) -> None:
+    # The row terminator from either the parent or an adjacent child
+    # must not escape the percent delimiter in note.tex.
+    files = {
+        "main.tex": (
+            PREAMBLE + "\\section{Intro}\n\n" + prefix + r"\input{note}" + "\n\n"
+            "\\section{Discussion}\n\n"
+            "Mean turbulence intensity reached 3.1 \\% downstream.\n" + END
+        ),
+        "row.tex": r"Control & reference \\" + row_ending,
+        "empty.tex": "",
+        "note.tex": "% Mean turbulence intensity reached 3.14 \\% downstream. [PENDING bench]\n",
+    }
+    version_dir = _thread(tmp_path, files)
+    pending_exit = pending_marker.main([str(version_dir), "--write-review"])
+    pending = json.loads(capsys.readouterr().out)
+    numeric_exit = numeric_consistency.main([str(version_dir), "--write-review"])
+    numeric = json.loads(capsys.readouterr().out)
+
+    assert (pending_exit, numeric_exit) == (0, 0)
+    assert pending["markers"] == []
+    assert pending["resolved_sources"] == ["bench"]
+    assert _review(version_dir, "pending").critical_flags == []
+    assert numeric["numbers_extracted"] == 1
+    assert numeric["findings"] == []
+    assert _review(version_dir, "numeric").findings == []
 
 
 # ---------------------------------------------------------------------------
