@@ -211,6 +211,7 @@ class TestCliVersionsMode(unittest.TestCase):
 # (six lines).
 _SPANS = {
     "BODY-L3": "paper.tex:L3",
+    "LEADING-SPACE": " paper.tex:L1",
     "INCLUDED-L2": "sections/method.tex:L2",
     "INCLUDED-L6": "sections/method.tex:L6",
     "BODY-PAST-EOF": "paper.tex:L40-L42",
@@ -302,6 +303,7 @@ class TestCliVersionsReviewNotePlacement(unittest.TestCase):
         # Neither a colliding thread-relative path nor a thread-only
         # alias makes the review's version-relative path name the body.
         body = thread_dir / review_on / "paper.tex"
+        (body.parent / " paper.tex").write_text("Separate file.\n", encoding="utf-8")
         (thread_dir / "sections").mkdir()
         (thread_dir / "sections" / "method.tex").symlink_to(body)
         (thread_dir / "alias.tex").symlink_to(body)
@@ -325,6 +327,31 @@ class TestCliVersionsReviewNotePlacement(unittest.TestCase):
             )
         self.assertEqual(rc, 0)
         return buf.getvalue()
+
+    def test_numbered_span_is_inline_for_explicit_and_latest_destination(self) -> None:
+        from anvil.lib.latest_resolution import update_latest_symlinks
+
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            _write_paper_version(thread / "paper.1", "First closing.")
+            _write_paper_version(thread / "paper.2", "Revised closing.")
+            _write_placement_review(
+                thread / "paper.2.review", {"NUMBERED": "paper.2/paper.tex:L2-L3"}
+            )
+            update_latest_symlinks(thread, "paper")
+            self.assertTrue((thread / "paper.latest").samefile(thread / "paper.2"))
+            args = ["versions", td, "paper", "--from", "1", "--lint", "none", "--no-serve"]
+            for destination in (["--to", "2"], []):
+                with self.subTest(destination=destination):
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = cli.main([*args, *destination])
+                    self.assertEqual(rc, 0)
+                    page = buf.getvalue()
+                    row = _row(_page_regions(page)["pane_right"], 2)
+                    for note in ("SCORE-NUMBERED", "FINDING-NUMBERED"):
+                        self.assertEqual(page.count(note), 1)
+                        self.assertIn(note, row)
 
     def test_every_note_is_shown_once_and_only_the_body_anchor_is_inline(
         self,

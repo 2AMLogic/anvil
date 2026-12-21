@@ -53,23 +53,23 @@ def _names_body(span_path: str, version_dir: Path, body_file: Path) -> bool:
     The documented span path is relative to the version dir. If it is
     missing there, a thread-relative path led by the version dir's own name
     (``acme-seed.3/memo.md``, the shape
-    ``anvil/lib/examples/review-example.json`` uses) is accepted too.
+    ``anvil/lib/examples/review-example.json`` uses) is accepted too,
+    including when ``.latest`` points at that numbered directory.
     Files are compared by identity, so a same-named file in an included
     directory or in a sibling version is not the body.
     """
 
     path = Path(span_path)
-    roots = [version_dir]
-    if path.parts and path.parts[0] == version_dir.name:
-        roots.append(version_dir.parent)
-
-    for root in roots:
+    try:
         try:
-            return (root / path).samefile(body_file)
+            return (version_dir / path).samefile(body_file)
         except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            return False
+            if path.parts and path.parts[0] in (
+                version_dir.name, version_dir.resolve().name
+            ):
+                return (version_dir.parent / path).samefile(body_file)
+    except (OSError, RuntimeError, ValueError):
+        return False
     return False
 
 
@@ -86,9 +86,7 @@ def _place(
     if not span:
         return None, None
     match = _SPAN_LINE_RE.search(span)
-    if not match or not _names_body(
-        span[: match.start()].strip(), version_dir, body_file
-    ):
+    if not match or not _names_body(span[: match.start()], version_dir, body_file):
         return None, span
     try:
         return int(match.group(1)), span
