@@ -341,6 +341,37 @@ class TestCommentedOutDeclarations(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertEqual([v.kind for v in result.violations], ["value-mismatch"])
 
+    def test_later_marker_on_same_line_does_not_overwrite_live_value(self):
+        for gap in ("   ", ""):
+            with self.subTest(gap=gap):
+                src = (
+                    "% anvil-const: name=rate value=5" + gap
+                    + "% anvil-const: name=rate value=6\n"
+                    "% anvil-const: name=rate value=6\n"
+                )
+                result = check_constant_consistency(src)
+                self.assertEqual(
+                    [(d.name, d.value, d.line_no) for d in result.declarations],
+                    [("rate", "5", 1), ("rate", "6", 2)],
+                )
+                self.assertEqual(
+                    [v.kind for v in result.violations], ["value-mismatch"]
+                )
+
+    def test_trailing_comment_after_marker_adds_no_attributes(self):
+        src = "% anvil-const: name=rate value=5 % was value=6 unit=ms\n"
+        result = check_constant_consistency(src)
+        self.assertEqual(
+            [(d.value, d.unit) for d in result.declarations], [("5", None)]
+        )
+
+    def test_percent_inside_an_attribute_value_is_kept(self):
+        src = "% anvil-const: name=fee value=5\\% unit=%\n"
+        result = check_constant_consistency(src)
+        self.assertEqual(
+            [(d.value, d.unit) for d in result.declarations], [("5\\%", "%")]
+        )
+
     def test_escaped_percent_before_inline_marker_still_counts(self):
         src = "Fee & 5\\% & rate \\\\ % anvil-const: name=fee value=5 unit=percent\n"
         result = check_constant_consistency(src)

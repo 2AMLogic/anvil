@@ -24,7 +24,9 @@ Only what TeX would see counts as a declaration (#1672). A marker counts when
 its ``%`` is the first unescaped ``%`` on its line — both placements above
 qualify, as does a row carrying a literal ``\\%`` before its marker — and
 marker text that sits inside an existing comment (a commented-out marker, or
-prose quoting the marker) is ignored. A ``\\newcommand`` that follows an
+prose quoting the marker) is ignored. That includes a further comment after a
+live marker: its attributes end at a ``%`` that follows whitespace or opens
+another marker. A ``\\newcommand`` that follows an
 unescaped ``%`` on its line is ignored the same way.
 
 ``check_constant_consistency(tex_source)`` parses every live ``% anvil-const:``
@@ -129,6 +131,12 @@ __all__ = [
 # ``%`` of each line (see ``_live_text_and_comment_starts``). Whitespace in the
 # marker cannot include a newline, so every match stays on its own line.
 _MARKER_RE = re.compile(r"%[^\S\n]*anvil-const:[^\S\n]*(?P<attrs>[^\n]*)")
+# The marker's attributes end where a further comment starts on the same line:
+# a ``%`` after whitespace, or one that opens another marker. ``\\%`` and a
+# ``%`` inside a value (``unit=%``) stay part of the attributes.
+_TRAILING_COMMENT_RE = re.compile(
+    r"(?<=\s)%|(?<!\\)%(?=[^\S\n]*anvil-const:)"
+)
 _ATTR_RE = re.compile(r"(?P<key>[A-Za-z_][\w-]*)=(?P<value>\S+)")
 
 # \newcommand{\Name}{body}  /  \renewcommand{\Name}{body} — best-effort,
@@ -316,9 +324,13 @@ def _parse_one(
             continue
         found = True
         line_no = tex_source.count("\n", 0, match.start()) + 1
+        # The leading space lets a ``%`` that starts the attributes count.
+        attr_text = _TRAILING_COMMENT_RE.split(
+            " " + match.group("attrs"), maxsplit=1
+        )[0]
         attrs = {
             m.group("key"): m.group("value")
-            for m in _ATTR_RE.finditer(match.group("attrs"))
+            for m in _ATTR_RE.finditer(attr_text)
         }
         name = attrs.get("name")
         value = attrs.get("value")
