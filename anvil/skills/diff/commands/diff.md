@@ -147,7 +147,7 @@ HTML string (no CDN assets, no `<script>`). Then:
   Nothing is written, rendered or served. Pass a destination outside
   the inputs — next to the version dirs in the thread dir is fine.
 
-- **A protected directory cannot be inspected** (`versions` mode) —
+- **A file identity check or protected directory listing fails.**
   `--out` exits 1 and names the path whose inspection failed. Omit
   `--out` to view the diff without an explicit export destination.
 

@@ -128,11 +128,11 @@ usable page with that section simply omitted — never an exception. See
     `emit/rationale.md` (the rationale slot is protected even when the
     run has no rationale).
 
-  The comparison is by filesystem identity, not by the typed string: a
-  relative path, a `..` detour, a symlink and a hard link to an input are
-  all refused. Every other destination — beside the compared files, in
-  the thread dir next to the version dirs, anywhere else — exports as
-  before.
+  The export checks filesystem identity, including relative paths,
+  `..` components, symlinks and hard links. If a permission or I/O
+  error prevents the check, the command exits `1` and names the path
+  it could not inspect. A separate report can be written beside the
+  compared files or next to the version directories.
 - **Localhost bind, ephemeral, no auth.** `lib/server.py::build_server`
   only ever binds `127.0.0.1` (`ALLOWED_HOST`) on an OS-assigned
   ephemeral port (`port=0` by default). No daemon, no state directory,

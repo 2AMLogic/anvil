@@ -379,19 +379,26 @@ def deslop_inputs(thread_dir: Path, origin: Path) -> List[ProtectedInput]:
     ]
 
 
-def _same_path(a: Path, b: Path) -> bool:
-    """True when ``a`` and ``b`` name one filesystem object.
-
-    ``os.path.samefile`` compares device + inode, so it sees through
-    symlinks, hard links and a case-insensitive filesystem's alternate
-    spellings -- but it needs both paths to exist. The resolved-path
-    comparison covers a path that does not exist yet.
-    """
-
+def _stat_if_present(path: Path) -> Optional[os.stat_result]:
     try:
-        return os.path.samefile(a, b)
-    except OSError:
+        return path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot inspect {path}: {exc.strerror or exc}"
+        ) from exc
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    """Compare file identities, falling back to names for missing paths."""
+
+    # Inspect both paths so a missing export cannot mask an unreadable input.
+    a_stat = _stat_if_present(a)
+    b_stat = _stat_if_present(b)
+    if a_stat is None or b_stat is None:
         return os.path.realpath(a) == os.path.realpath(b)
+    return os.path.samestat(a_stat, b_stat)
 
 
 def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
@@ -443,7 +450,7 @@ def _matching_tree_file(out: Path, tree: Path) -> Optional[Path]:
         ) from exc
 
     # Walk the actual tree without recursing into linked directories.
-    # samefile follows links on the file entries themselves.
+    # The identity check follows links on the file entries themselves.
     for directory, _, filenames in os.walk(tree, onerror=on_error):
         for filename in filenames:
             path = Path(directory) / filename

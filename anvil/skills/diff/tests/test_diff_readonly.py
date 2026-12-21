@@ -374,38 +374,59 @@ def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
     _assert_refused(result, names=thread_dir / conflict, root=tmp_path, before=before)
 
 
-@pytest.mark.parametrize("blocked_path", ["thread", "thread/acme.2.review"])
+@pytest.mark.parametrize(
+    ("blocked_path", "operation"),
+    [
+        ("thread", "list directory"),
+        ("thread/acme.2.review", "list directory"),
+        ("thread/acme.2.review/_review.json", "inspect"),
+    ],
+)
+@pytest.mark.parametrize("existing_report", [False, True])
 def test_versions_mode_refuses_out_when_input_discovery_is_incomplete(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked_path: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blocked_path: str,
+    operation: str,
+    existing_report: bool,
 ) -> None:
     thread_dir = _versions_thread(tmp_path)
-    scorecard = thread_dir / "acme.2.review" / "_review.json"
-    blocked_dir = tmp_path / blocked_path
+    blocked = tmp_path / blocked_path
+    report = tmp_path / "report.html"
+    if existing_report:
+        report.write_text("Previous report\n", encoding="utf-8")
     before = _snapshot(tmp_path)
     iterdir = Path.iterdir
     scandir = os.scandir
+    stat = os.stat
 
     def guarded_iterdir(path):
-        if path == blocked_dir:
+        if path == blocked:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return iterdir(path)
 
     def guarded_scandir(path):
-        if Path(path) == blocked_dir:
+        if Path(path) == blocked:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return scandir(path)
 
+    def guarded_stat(path, *args, **kwargs):
+        if path in (blocked, str(blocked)):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return stat(path, *args, **kwargs)
+
     args = ["versions", str(thread_dir), "acme", "--from", "1", "--to", "2", "--no-serve"]
     with monkeypatch.context() as mock_fs:
-        mock_fs.setattr(Path, "iterdir", guarded_iterdir)
-        mock_fs.setattr(os, "scandir", guarded_scandir)
-        # A known file is still readable when its directory cannot be listed.
-        assert scorecard.read_bytes()
-        export = _run([*args, "--out", str(tmp_path / "report.html")])
+        if operation == "inspect":
+            mock_fs.setattr(os, "stat", guarded_stat)
+        else:
+            mock_fs.setattr(Path, "iterdir", guarded_iterdir)
+            mock_fs.setattr(os, "scandir", guarded_scandir)
+        export = _run([*args, "--out", str(report)])
         view = _run(args)
 
-    _assert_refused(export, names=blocked_dir, root=tmp_path, before=before)
-    assert "cannot list directory" in export[2]
+    _assert_refused(export, names=blocked, root=tmp_path, before=before)
+    assert f"cannot {operation} {blocked}" in export[2]
     assert view[0] == 0, view[2]
     assert view[1].startswith("<!DOCTYPE html>")
 
