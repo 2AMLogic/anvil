@@ -196,6 +196,24 @@ def _channels(root: Path) -> dict[str, str]:
     return {p.name: os.readlink(p) for p in sorted(tool_dir.iterdir()) if p.is_symlink()}
 
 
+def _root_state(root: Path) -> dict[str, object]:
+    """What a host run could change at ``root``, whether or not it exists yet.
+
+    The link root is shared with the other linked 2AM Logic tools, so on a
+    provisioned machine it is already there and populated. Only
+    ``<root>/anvil`` is the installer's to write, so only that is snapshotted.
+    An absent directory and an empty one snapshot alike; the two flags tell
+    them apart, so a root or tool directory created empty still shows.
+    """
+
+    tool_dir = root / "anvil"
+    return {
+        "root": root.exists(),
+        "tool_dir": tool_dir.exists(),
+        "tree": _snapshot(tool_dir),
+    }
+
+
 def _ensure_second_tree(root: Path) -> Path:
     second = _tree(root, SECOND_VERSION)
     if not second.exists():
@@ -401,11 +419,17 @@ def test_link_defaults_to_the_stable_channel_and_the_documented_root(
 
 
 def test_host_and_link_share_the_default_root(tmp_path: Path) -> None:
-    result = _host(Path(DEFAULT_ROOT), "--dry-run")
+    # The default root is the real one, so it is absent on a machine with no
+    # linked install and populated on one that has them (#1633). The dry run
+    # has to leave it as it found it in either case.
+    root = Path(DEFAULT_ROOT)
+    before = _root_state(root)
+
+    result = _host(root, "--dry-run")
 
     assert_ok(result)
-    assert f"version tree:     {_tree(Path(DEFAULT_ROOT))}" in result.stdout
-    assert not Path(DEFAULT_ROOT).exists()
+    assert f"version tree:     {_tree(root)}" in result.stdout
+    assert _root_state(root) == before
 
 
 def test_help_documents_the_linked_mode() -> None:
