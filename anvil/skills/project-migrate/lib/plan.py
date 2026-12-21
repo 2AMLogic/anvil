@@ -105,10 +105,13 @@ def _validate_migrate_artifact_type(value: str, project_dir: Path) -> str:
 # defaulting to 'investment-memo'. ``deck.md`` is ambiguous between
 # anvil:deck and anvil:slides (both use it) — the planner defaults to
 # 'deck' and the inference note tells the operator to edit the BRIEF
-# entry to 'slides' for talk decks.
+# entry to 'slides' for talk decks. ``report.md`` (issue #1669) maps to
+# 'report' — the same type ``--adopt-vn`` infers for a vN report-dir
+# family (#432).
 _RETAINED_BODY_ARTIFACT_TYPES: Dict[str, str] = {
     "deck.md": "deck",
     "proposal.tex": "proposal",
+    "report.md": "report",
 }
 
 
@@ -609,8 +612,9 @@ def _plan_post_283_doc(
         # checks the existing entry to avoid clobbering operator-set fields.
         plan.brief_merge = BriefMergeOp(slug=thread.slug)
 
-    # Nested-but-unmigrated deck/slides/proposal threads carry retained
-    # bodies too — apply the same artifact-type inference (#386).
+    # Nested-but-unmigrated deck/slides/proposal/report threads carry
+    # retained bodies too — apply the same artifact-type inference
+    # (#386).
     _apply_retained_body_inference(plan, thread)
 
     return plan
@@ -636,8 +640,9 @@ def _plan_pre_283_doc(
     2. Rename each ``<stem>.N/`` → ``<slug>/<slug>.N/`` (critic
        siblings move alongside).
     3. Rename skill-fixed body files inside (``memo.md`` → ``<slug>.md``).
-       Retained body filenames (``deck.md``, ``proposal.tex``) are NOT
-       renamed — the slug-echo migration is scoped out for those skills.
+       Retained body filenames (``deck.md``, ``proposal.tex``,
+       ``report.md``) are NOT renamed — the slug-echo migration is
+       scoped out for those skills.
     4. Cross-thread refs use old stems → rewrite.
     5. Per-thread ``.anvil.json`` (inside the thread root) or the
        project-root ``.anvil.json`` (if it claims this thread) → merge
@@ -802,10 +807,10 @@ def _apply_retained_body_inference(
     """Infer the BRIEF artifact_type from a retained body filename (#386).
 
     When the thread's inventory observed a retained body
-    (``deck.md`` / ``proposal.tex``), set the inferred skill-identity
-    artifact_type on the plan's :class:`BriefMergeOp` and surface an
-    operator-facing note. ``deck.md`` infers ``deck`` with an explicit
-    slides-ambiguity caveat (``anvil:slides`` threads also use
+    (``deck.md`` / ``proposal.tex`` / ``report.md``), set the inferred
+    skill-identity artifact_type on the plan's :class:`BriefMergeOp` and
+    surface an operator-facing note. ``deck.md`` infers ``deck`` with an
+    explicit slides-ambiguity caveat (``anvil:slides`` threads also use
     ``deck.md`` — body shape alone cannot distinguish them). No retained
     body → no-op (memo-shaped threads keep the 'investment-memo'
     default with no note, as before).
@@ -823,8 +828,8 @@ def _apply_retained_body_inference(
     )
     note = (
         f"{thread.slug}: body filename {', '.join(retained)} retained "
-        f"(slug-echo rename is scoped out for deck/slides/proposal per "
-        f"issue #382)"
+        f"(slug-echo rename is scoped out for deck/slides/proposal/"
+        f"report per issues #382 and #1669)"
     )
     if len(inferred_types) == 1:
         inferred = inferred_types[0]
