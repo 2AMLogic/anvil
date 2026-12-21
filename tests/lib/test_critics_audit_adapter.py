@@ -357,6 +357,34 @@ def test_historical_excerpt_does_not_block_a_clean_verdict(tmp_path, excerpt):
 
 
 @pytest.mark.parametrize(
+    "notes",
+    [
+        "The previous round reported\n`audit_clean: false` before the correction.\n",
+        "Prior results:\n\n- ```text\n  audit_clean: false\n  ```\n",
+    ],
+    ids=["wrapped-prose", "list-fence"],
+)
+@pytest.mark.parametrize("heading", ["", "## Notes\n\n"], ids=["same-section", "notes"])
+def test_historical_result_in_prose_or_list_fence_is_ignored(tmp_path, notes, heading):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.corpus-audit",
+        verdict=f"# Corpus-audit verdict\n\n**audit_clean: true.**\n\n{heading}{notes}",
+    )
+
+    assert _load_quietly(critic_dir).critical_flags == []
+
+
+def test_later_sections_do_not_override_the_current_verdict(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.corpus-audit",
+        verdict="# Corpus-audit\n\n## Verdict\n\n**audit_clean: true.**\n\n"
+        "## Notes\n\n**audit_clean: false.**\n",
+    )
+
+    assert _load_quietly(critic_dir).critical_flags == []
+
+
+@pytest.mark.parametrize(
     "before",
     [
         "```text\naudit_clean: true\n```\n\n",

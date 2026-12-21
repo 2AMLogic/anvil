@@ -805,21 +805,21 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
 # The ``audit_clean`` verdict line the audit commands write to verdict.md.
 # The commands' prose spells it three ways — ``**audit_clean: true.**``,
 # ``**audit_clean: TRUE**`` and `` `audit_clean: true` `` — so the label,
-# the value and any wrapping emphasis or backticks are tolerated. Only a
-# declaration that *opens* its line counts (list and heading markers aside):
-# a mid-sentence mention, such as a note on what an earlier audit recorded,
-# is not this audit's verdict. Neither is an excerpt of one, so quoted
-# lines, indented code (four or more columns) and fenced blocks are skipped.
+# the value and any wrapping emphasis or backticks are tolerated. The field
+# must occupy the whole line, apart from Markdown list or heading markup.
+_MARKDOWN_LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+"
 _AUDIT_CLEAN_LINE = re.compile(
-    r"^[ ]{0,3}(?:(?:[-+*]|#{1,6})[ \t]+)*"
-    r"[*_`]*audit_clean[*_`]*[ \t]*:[ \t*_`]*(true|false)(?![a-z0-9])",
+    rf"^[ ]{{0,3}}(?:{_MARKDOWN_LIST_MARKER}|#{{1,6}}[ \t]+)*"
+    r"[*_`]*audit_clean[*_`]*[ \t]*:[ \t*_`]*(true|false)"
+    r"[*_`]*(?:\.[*_`]*)?(?:[ \t]+#+)?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+_VERDICT_SECTION_BOUNDARY = re.compile(r"(?=^[ ]{0,3}#{1,6}(?:[ \t]|$))", re.MULTILINE)
 
-# A closed fenced code block. A fence that never closes is left in place, so
-# a stray one cannot hide the verdict written after it.
+# A closed fenced code block, including a fence that starts a list item.
+# An unclosed fence can be a stray marker before the actual verdict.
 _FENCED_BLOCK = re.compile(
-    r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)\n"
+    rf"^[ \t]*(?:{_MARKDOWN_LIST_MARKER})*(?:(`{{3,}})[^`\n]*|(~{{3,}})[^\n]*)\n"
     r"(?:.*\n)*?"
     r"[ \t]*(?:\1`*|\2~*)[ \t]*$",
     re.MULTILINE,
@@ -838,10 +838,10 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     machine-readable record and wins (the first block that has it); the
     ``verdict.md`` line is read only when no block does — the memoir
     ``corpus-audit`` sibling records it there alone. A non-bool value in
-    a block is not a record and falls through the same way. Quoted and
-    code-block excerpts in ``verdict.md`` are ignored; if several of the
-    remaining lines declare the field, any ``false`` wins, so an earlier
-    ``true`` cannot clear a block.
+    a block falls through the same way. In ``verdict.md``, the first section
+    with a standalone declaration supplies the verdict. Quoted and code
+    excerpts are skipped. If that section declares the field more than
+    once, any ``false`` wins.
     """
     for block in _iter_summary_json_blocks(summary_md):
         if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):
@@ -849,11 +849,12 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     verdict_path = critic_dir / "verdict.md"
     if not verdict_path.exists():
         return None
-    current = _FENCED_BLOCK.sub("", verdict_path.read_text())
-    values = _AUDIT_CLEAN_LINE.findall(current)
-    if not values:
-        return None
-    return all(value.lower() == "true" for value in values)
+    verdict_md = _FENCED_BLOCK.sub("\n", verdict_path.read_text())
+    for section in _VERDICT_SECTION_BOUNDARY.split(verdict_md):
+        values = _AUDIT_CLEAN_LINE.findall(section)
+        if values:
+            return all(value.lower() == "true" for value in values)
+    return None
 
 
 def _adapt_unscored_audit(
