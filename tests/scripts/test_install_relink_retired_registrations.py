@@ -29,6 +29,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pty
+import select
 import shutil
 import subprocess
 from pathlib import Path
@@ -75,6 +77,7 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
 
     return subprocess.run(
         ["bash", str(INSTALLER), "-y", *args],
+        check=False,
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
@@ -91,6 +94,7 @@ def _link(
 def _uninstall(consumer: Path, *extra: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(UNINSTALLER), str(consumer), "--yes", *extra],
+        check=False,
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
@@ -281,6 +285,74 @@ def test_relink_removes_both_retired_registrations_and_uninstalls_cleanly(
     assert _host_state(two_channel_root) == host_before
 
 
+@pytest.mark.parametrize("parent", REGISTRATION_DIRS)
+def test_failed_registration_scan_preserves_the_linked_consumer(
+    two_channel_root: Path, wide_consumer: Path, parent: str
+) -> None:
+    before = _snapshot(wide_consumer)
+    directory = wide_consumer / parent
+    mode = directory.stat().st_mode
+    try:
+        directory.chmod(0o300)
+        if os.access(directory, os.R_OK):
+            pytest.skip("this user can list a directory with no read permission")
+        result = _link(two_channel_root, wide_consumer, NARROW)
+    finally:
+        directory.chmod(mode)
+
+    assert result.returncode != 0, result.stdout
+    assert parent in result.stderr
+    assert _snapshot(wide_consumer) == before
+
+
+def test_partial_destination_listing_leaves_the_linked_consumer_untouched(
+    two_channel_root: Path, wide_consumer: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate a directory read that reports an error after returning a valid entry.
+    before = _snapshot(wide_consumer)
+    real_find = shutil.which("find")
+    assert real_find is not None
+    monkeypatch.setenv("REAL_FIND", real_find)
+    shims = two_channel_root / "anvil" / NARROW / "claude-skills"
+    monkeypatch.setenv("PARTIAL_SCAN_DIR", str(shims))
+    find = tmp_path / "find"
+    find.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "$PARTIAL_SCAN_DIR" ]; then\n'
+        '    "$REAL_FIND" "$@"\n'
+        "    exit 1\n"
+        "fi\n"
+        'exec "$REAL_FIND" "$@"\n'
+    )
+    find.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    result = _link(two_channel_root, wide_consumer, NARROW)
+
+    assert result.returncode != 0, result.stdout
+    assert str(shims) in result.stderr
+    assert _snapshot(wide_consumer) == before
+
+
+def test_relink_from_slash_root_uses_the_recorded_link_spelling(
+    two_channel_root: Path, wide_consumer: Path
+) -> None:
+    # Recreate what --root=/ writes without needing a system-wide host install.
+    manifest = wide_consumer / ".anvil/install-metadata.json"
+    metadata = _metadata(wide_consumer)
+    metadata["link_root"] = "/"
+    manifest.write_text(json.dumps(metadata))
+    for parent, sub in REGISTRATION_DIRS.items():
+        link = wide_consumer / parent / f"anvil-{RETIRED_SKILL}"
+        link.unlink()
+        link.symlink_to(f"//anvil/{WIDE}/{sub}/{link.name}")
+
+    assert_ok(_link(two_channel_root, wide_consumer, NARROW))
+    assert _links(wide_consumer) == _expected_links(
+        two_channel_root, NARROW, CHANNEL_SKILLS[NARROW]
+    )
+
+
 def test_relink_across_link_roots_reads_the_prior_manifests_root(
     two_channel_root: Path, wide_consumer: Path, tmp_path: Path
 ) -> None:
@@ -360,6 +432,10 @@ def test_relink_leaves_consumer_owned_registrations_alone(
         path.relative_to(wide_consumer).as_posix()
         for path in (own_link, borrowed, crossed, own_dir, unrelated)
     }
+    for parent, sub in REGISTRATION_DIRS.items():
+        suffixed = wide_consumer / parent / "anvil-newline"
+        suffixed.symlink_to(f"{channel_dir}/{sub}/{suffixed.name}\n")
+        kept.add(suffixed.relative_to(wide_consumer).as_posix())
     before = {
         rel: desc
         for rel, desc in _snapshot(wide_consumer).items()
@@ -382,6 +458,52 @@ def test_relink_leaves_consumer_owned_registrations_alone(
     for rel in _registrations(two_channel_root, WIDE, RETIRED_SKILL):
         assert not os.path.lexists(wide_consumer / rel), rel
     assert _host_state(two_channel_root) == host_before
+
+
+def test_relink_preserves_registrations_retargeted_during_confirmation(
+    two_channel_root: Path, wide_consumer: Path
+) -> None:
+    links = _registrations(two_channel_root, WIDE, RETIRED_SKILL)
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(
+            [
+                "bash",
+                str(INSTALLER),
+                f"--link={NARROW}",
+                f"--root={two_channel_root}",
+                str(wide_consumer),
+            ],
+            stdin=slave,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        ) as process:
+            try:
+                assert process.stdout is not None
+                output = b""
+                while b"Proceed? [y/N]" not in output:
+                    assert select.select([process.stdout], [], [], 30)[0], output
+                    chunk = os.read(process.stdout.fileno(), 4096)
+                    assert chunk, output
+                    output += chunk
+
+                for rel, target in links.items():
+                    path = wide_consumer / rel
+                    path.unlink()
+                    path.symlink_to(target + "\n")
+                os.write(master, b"y\n")
+                tail, _ = process.communicate(timeout=30)
+                assert process.returncode == 0, output + tail
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+    assert _metadata(wide_consumer)["channel"] == NARROW
+    for rel, target in links.items():
+        assert os.readlink(wide_consumer / rel) == target + "\n"
 
 
 def test_leftovers_of_an_earlier_cross_channel_relink_go_after_a_round_trip(

@@ -2138,6 +2138,10 @@ host_warn_root() {
   fi
 }
 
+# host_resolve_root records the normalized root in linked manifests. Preserve
+# the writer's spelling even for "/", where the link text starts with "//".
+host_tool_dir() { printf '%s/anvil' "$1"; }
+
 host_resolve_root() {
   HOST_ROOT="${HOST_ROOT:-$HOST_DEFAULT_ROOT}"
   HOST_ROOT="${HOST_ROOT/#\~/$HOME}"
@@ -2148,7 +2152,7 @@ host_resolve_root() {
   while [[ "$HOST_ROOT" != "/" && "$HOST_ROOT" == */ ]]; do
     HOST_ROOT="${HOST_ROOT%/}"
   done
-  HOST_TOOL_DIR="$HOST_ROOT/anvil"
+  HOST_TOOL_DIR="$(host_tool_dir "$HOST_ROOT")"
   HOST_VERSIONS_DIR="$HOST_TOOL_DIR/versions"
   HOST_VERSION_DIR="$HOST_VERSIONS_DIR/$ANVIL_VERSION"
 }
@@ -2697,12 +2701,13 @@ fi
 # LINK_ACTIONS holds one `action<TAB>relative path<TAB>link target` per link
 # of the layout; the REMOVE arrays and LINK_COPY_ONLY_FILES hold the copy-mode
 # registration directories / files the linked directories replace, and
-# LINK_RETIRED_LINKS the registration links of a previous linked install that
-# the destination channel no longer ships (issue #1618).
+# LINK_RETIRED_LINKS and LINK_RETIRED_TARGETS hold matching pairs of paths
+# and prior targets for registrations the destination dropped (issue #1618).
 LINK_ACTIONS=()
 LINK_REMOVE_DIRS=()
 LINK_REMOVE_FILES=()
 LINK_RETIRED_LINKS=()
+LINK_RETIRED_TARGETS=()
 LINK_COPY_ONLY_FILES=()
 LINK_PROBLEMS=()
 LINK_SHIM_DIRS=()
@@ -2734,13 +2739,11 @@ link_in_list() {
   return 1
 }
 
-# Refuse (exit 1, error on stderr) when $1 -- a consumer-owned path --link
-# writes itself -- or an ancestor of it below $TARGET is a symlink: the
-# --link counterpart of copy mode's Stage 4.5, for the paths that are files.
+# Refuse a symlink at a consumer-owned path or any parent below $TARGET.
 link_require_no_symlink() {
   local rel="$1" found
   if found="$(find_symlink_below "$TARGET" "$TARGET/$rel")"; then
-    error "symlinked destination refused: $found -> $(readlink "$found" 2>/dev/null || echo '?') (--link writes $rel as a consumer-owned file and never writes through a symlink; issue #1560)"
+    error "symlinked destination refused: $found -> $(readlink "$found" 2>/dev/null || echo '?') (--link requires $rel to be a consumer-owned path and never writes through a symlink; issue #1560)"
   fi
 }
 
@@ -2813,13 +2816,21 @@ link_verify_channel() {
   ok "channel '$LINK_CHANNEL' -> v$LINK_CHANNEL_VERSION (layout_version $LINK_CHANNEL_LAYOUT)"
 }
 
+# Both the destination layout and retirement depend on a complete directory
+# listing. Only a successful find and sort append the empty end record.
+link_list_shims() {
+  find "$1" -mindepth 1 -maxdepth 1 -type "$2" -name 'anvil-*' -print0 | LC_ALL=C sort -z && printf '\0'
+}
+
 # The link set is derived from the channel, never from this checkout, so a
 # consumer links exactly what the channel ships.
 link_derive_layout() {
   local dir skill
-  while IFS= read -r -d '' dir; do
+  while :; do
+    IFS= read -r -d '' dir || error "cannot scan $LINK_CHANNEL_DIR/claude-skills for channel registrations"
+    [[ -n "$dir" ]] || break
     LINK_SHIM_DIRS+=("${dir##*/}")
-  done < <(find "$LINK_CHANNEL_DIR/claude-skills" -mindepth 1 -maxdepth 1 -type d -name 'anvil-*' -print0 | LC_ALL=C sort -z)
+  done < <(link_list_shims "$LINK_CHANNEL_DIR/claude-skills" d)
   [[ ${#LINK_SHIM_DIRS[@]} -gt 0 ]] \
     || error "channel '$LINK_CHANNEL' ships no claude-skills/anvil-<skill>/ directory; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   for dir in "${LINK_SHIM_DIRS[@]}"; do
@@ -2902,6 +2913,15 @@ link_check_lib_overrides() {
   done
 }
 
+# Keep readlink's terminating newline inside the substitution, so trailing
+# newlines in the link text remain distinguishable from the output delimiter.
+link_points_to() {
+  local output
+  [[ -L "$1" ]] || return 1
+  output="$(readlink "$1" && printf '.')" || error "cannot read link target at $1"
+  [[ "$output" == "$2"$'\n.' ]]
+}
+
 # Fill LINK_RETIRED_LINKS with the per-skill registration links of the linked
 # install being re-linked that the destination channel no longer ships (issue
 # #1618). The link set is derived from the destination channel, so without
@@ -2919,22 +2939,30 @@ link_check_lib_overrides() {
 # another name -- is not provably Anvil's and is left exactly as it is. A
 # registration the destination still ships is a LINK_ACTIONS entry instead.
 link_collect_retired_links() {
-  local pair parent sub entry shim
+  local pair parent sub entry shim expected
   LINK_RETIRED_LINKS=()
+  LINK_RETIRED_TARGETS=()
   [[ -n "$LINK_PRIOR_CHANNEL_DIR" ]] || return 0
   for pair in ".claude/skills:claude-skills" ".agents/skills:codex-skills"; do
     parent="${pair%%:*}"
     sub="${pair##*:}"
-    [[ -d "$TARGET/$parent" ]] || continue
-    # Never look, and so never later remove, through a symlinked parent; the
-    # layout loop has already recorded it as a problem.
+    # The layout loop has already recorded any symlinked parent as a problem.
     if find_symlink_below "$TARGET" "$TARGET/$parent" >/dev/null; then continue; fi
-    while IFS= read -r -d '' entry; do
+    if [[ -d "$TARGET/${parent%/*}" && ! -x "$TARGET/${parent%/*}" ]]; then
+      error "cannot scan $parent for retired registrations"
+    fi
+    [[ -d "$TARGET/$parent" ]] || continue
+    [[ -x "$TARGET/$parent" ]] || error "cannot scan $parent for retired registrations"
+    while :; do
+      IFS= read -r -d '' entry || error "cannot scan $parent for retired registrations"
+      [[ -n "$entry" ]] || break
       shim="${entry##*/}"
       link_in_list "$shim" ${LINK_SHIM_DIRS[@]+"${LINK_SHIM_DIRS[@]}"} && continue
-      [[ "$(readlink "$entry")" == "$LINK_PRIOR_CHANNEL_DIR/$sub/$shim" ]] || continue
+      expected="$LINK_PRIOR_CHANNEL_DIR/$sub/$shim"
+      link_points_to "$entry" "$expected" || continue
       LINK_RETIRED_LINKS+=("$parent/$shim")
-    done < <(find "$TARGET/$parent" -mindepth 1 -maxdepth 1 -type l -name 'anvil-*' -print0 | LC_ALL=C sort -z)
+      LINK_RETIRED_TARGETS+=("$expected")
+    done < <(link_list_shims "$TARGET/$parent" l)
   done
 }
 
@@ -2951,13 +2979,13 @@ link_preflight_consumer() {
   LINK_PRIOR_LINKED=false
   link_manifest_is_linked "$LINK_MANIFEST" && LINK_PRIOR_LINKED=true
   # Where the install being re-linked points, read before anything rewrites
-  # the manifest. `${root%/}` as the --copy switch and the uninstaller read it.
+  # the manifest. The prior root was normalized by the link writer.
   LINK_PRIOR_CHANNEL_DIR=""
   if [[ "$LINK_PRIOR_LINKED" == true ]]; then
     prior_root="$(read_linked_manifest_field "$LINK_MANIFEST" "link_root")"
     prior_channel="$(read_linked_manifest_field "$LINK_MANIFEST" "channel")"
     if [[ -n "$prior_root" && -n "$prior_channel" ]]; then
-      LINK_PRIOR_CHANNEL_DIR="${prior_root%/}/anvil/$prior_channel"
+      LINK_PRIOR_CHANNEL_DIR="$(host_tool_dir "$prior_root")/$prior_channel"
     fi
   fi
   LINK_PRIOR_SKILLS=()
@@ -2989,7 +3017,7 @@ link_preflight_consumer() {
       continue
     fi
     if [[ -L "$path" ]]; then
-      if [[ "$(readlink "$path")" == "$target" ]]; then action="keep"; else action="re-link"; fi
+      if link_points_to "$path" "$target"; then action="keep"; else action="re-link"; fi
     elif [[ -d "$path" ]]; then
       action="replace"
     elif [[ -e "$path" ]]; then
@@ -3303,7 +3331,7 @@ link_step_manifest() {
 # --dry-run plan (C4). Printed from the same LINK_ACTIONS / REMOVE arrays the
 # apply reads, so the two cannot drift.
 link_print_plan() {
-  local action rel target line
+  local action rel target line i
   echo "  [dry-run] linked install: channel '$LINK_CHANNEL' -> $LINK_CHANNEL_DIR (Anvil v$LINK_CHANNEL_VERSION, layout_version $LINK_CHANNEL_LAYOUT)"
   echo "  [dry-run] links (${#LINK_ACTIONS[@]}):"
   for line in "${LINK_ACTIONS[@]}"; do
@@ -3324,8 +3352,9 @@ link_print_plan() {
   for rel in ${LINK_REMOVE_FILES[@]+"${LINK_REMOVE_FILES[@]}"}; do
     echo "  [dry-run] remove $rel (flat copy-mode registration; the linked directory replaces it)"
   done
-  for rel in ${LINK_RETIRED_LINKS[@]+"${LINK_RETIRED_LINKS[@]}"}; do
-    echo "  [dry-run] remove $rel -> $(readlink "$TARGET/$rel" 2>/dev/null || echo '?') (retired registration: channel '$LINK_CHANNEL' does not ship it)"
+  for i in "${!LINK_RETIRED_LINKS[@]}"; do
+    rel="${LINK_RETIRED_LINKS[i]}"
+    echo "  [dry-run] remove $rel -> ${LINK_RETIRED_TARGETS[i]} (retired registration: channel '$LINK_CHANNEL' does not ship it)"
   done
   echo "  [dry-run] consumer-owned files:"
   link_step_pyproject plan
@@ -3336,7 +3365,10 @@ link_print_plan() {
 }
 
 link_apply() {
-  local action rel target path line
+  local action rel target path line i
+  # A parent may have changed while the confirmation prompt was open.
+  link_require_no_symlink ".claude/skills"
+  link_require_no_symlink ".agents/skills"
   for rel in ${LINK_COPY_ONLY_FILES[@]+"${LINK_COPY_ONLY_FILES[@]}"}; do
     rm -f "$TARGET/$rel"
     note "removed $rel (copy-mode artifact)"
@@ -3350,11 +3382,11 @@ link_apply() {
     rm -f "$TARGET/$rel"
     note "removed $rel (flat copy-mode registration; the linked directory replaces it)"
   done
-  for rel in ${LINK_RETIRED_LINKS[@]+"${LINK_RETIRED_LINKS[@]}"}; do
+  for i in "${!LINK_RETIRED_LINKS[@]}"; do
+    rel="${LINK_RETIRED_LINKS[i]}"
     path="$TARGET/$rel"
-    # rm -f on the link itself and only while it still is one, so nothing is
-    # ever removed through it and nothing under either link root is touched.
-    if [[ -L "$path" ]]; then
+    link_require_no_symlink "${rel%/*}"
+    if link_points_to "$path" "${LINK_RETIRED_TARGETS[i]}"; then
       rm -f "$path"
       note "removed $rel (retired registration: channel '$LINK_CHANNEL' does not ship it)"
     fi
