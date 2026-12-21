@@ -18,6 +18,8 @@ Coverage:
 - **record_body_path** — bare filename when inside ``version_dir``,
   portfolio-relative when outside ``version_dir`` but inside the
   portfolio root, absolute as the final fallback.
+- **record_source_paths** (issue #1634) — the entry and included files keep their
+  directories relative to ``version_dir``, with unique labels for external files.
 """
 
 from __future__ import annotations
@@ -26,7 +28,11 @@ from pathlib import Path
 
 import pytest
 
-from anvil.lib.body_resolution import record_body_path, resolve_body_path
+from anvil.lib.body_resolution import (
+    record_body_path,
+    record_source_paths,
+    resolve_body_path,
+)
 
 
 def _make_version_dir(tmp_path: Path, slug: str = "acme-seed") -> Path:
@@ -173,3 +179,70 @@ class TestRecordBodyPath:
         elsewhere.write_text("x\n", encoding="utf-8")
         result = record_body_path(version_dir, elsewhere)
         assert result == str(elsewhere.resolve())
+
+
+class TestRecordSourcePaths:
+    def test_body_keeps_its_name_and_children_keep_directories(
+        self, tmp_path: Path
+    ) -> None:
+        version_dir = _make_version_dir(tmp_path)
+        body = version_dir / "main.tex"
+        child = version_dir / "sections" / "intro.tex"
+        child.parent.mkdir()
+        for path in (body, child):
+            path.write_text("x\n", encoding="utf-8")
+        labels = record_source_paths(version_dir, [body, child])
+        assert list(labels.items()) == [
+            (body, "main.tex"),
+            (child, "sections/intro.tex"),
+        ]
+        # The body-path form drops the directory, which cannot tell two
+        # same-named section files apart.
+        assert record_body_path(version_dir, child) == "intro.tex"
+
+    def test_body_in_a_subdirectory_keeps_its_directory(
+        self, tmp_path: Path
+    ) -> None:
+        version_dir = _make_version_dir(tmp_path)
+        body = version_dir / "tex" / "paper.tex"
+        child = version_dir / "tex" / "intro.tex"
+        body.parent.mkdir()
+        for path in (body, child):
+            path.write_text("x\n", encoding="utf-8")
+        labels = record_source_paths(version_dir, [body, child])
+        assert labels[body] == "tex/paper.tex"
+        assert labels[child] == "tex/intro.tex"
+
+    def test_child_outside_version_dir_records_portfolio_relative(
+        self, tmp_path: Path
+    ) -> None:
+        version_dir = _make_version_dir(tmp_path, slug="tractatus")
+        scratch = tmp_path / "tractatus" / "scratch"
+        body = scratch / "paper.tex"
+        child = scratch / "sections" / "intro.tex"
+        child.parent.mkdir(parents=True)
+        for path in (body, child):
+            path.write_text("x\n", encoding="utf-8")
+        assert record_source_paths(version_dir, [body, child]) == {
+            body: "tractatus/scratch/paper.tex",
+            child: "tractatus/scratch/sections/intro.tex",
+        }
+
+    def test_version_and_portfolio_relative_paths_can_collide(self, tmp_path: Path) -> None:
+        version_dir = _make_version_dir(tmp_path)
+        inside = version_dir / "shared" / "main.tex"
+        outside = tmp_path / "shared" / "main.tex"
+        assert record_source_paths(version_dir, [inside, outside]) == {
+            inside: "shared/main.tex", outside: "../../shared/main.tex",
+        }
+
+    def test_child_outside_portfolio_root_records_absolute(
+        self, tmp_path: Path
+    ) -> None:
+        version_dir = _make_version_dir(tmp_path)
+        body = version_dir / "main.tex"
+        body.write_text("x\n", encoding="utf-8")
+        elsewhere = tmp_path.parent / "elsewhere-child.tex"
+        elsewhere.write_text("x\n", encoding="utf-8")
+        labels = record_source_paths(version_dir, [body, elsewhere])
+        assert labels[elsewhere] == str(elsewhere.resolve())
