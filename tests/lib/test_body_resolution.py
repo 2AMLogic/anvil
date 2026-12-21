@@ -4,6 +4,10 @@ Coverage:
 
 - **resolve_body_path slug-echo discovery** — ``<slug>.md`` wins over any
   ``fallback_names`` entry when both exist.
+- **resolve_body_path slug-echo TeX discovery** (issue #1667) — a version
+  dir holding only ``<slug>.tex`` (the spec / memoir shape) resolves to
+  it, ``<slug>.md`` still wins when both exist, and ``<slug>.tex`` wins
+  over any ``fallback_names`` entry.
 - **resolve_body_path fallback chain** — first-match-wins across a
   multi-name ``fallback_names`` tuple (the ``evidence_check.py``
   ``FIXED_BODY_NAMES`` shape), and the default single-name
@@ -13,8 +17,9 @@ Coverage:
   ``version_dir``, an absolute override is used as-is, and a missing
   override raises naming the override (not the discovery chain).
 - **resolve_body_path missing body** — raises ``FileNotFoundError`` listing
-  the full discovery chain (slug-echo name + every fallback name), with
-  the optional ``caller_name`` prefix applied verbatim.
+  the full discovery chain (both slug-echo names + every fallback name,
+  in lookup order), with the optional ``caller_name`` prefix applied
+  verbatim.
 - **record_body_path** — bare filename when inside ``version_dir``,
   portfolio-relative when outside ``version_dir`` but inside the
   portfolio root, absolute as the final fallback.
@@ -42,6 +47,34 @@ class TestResolveBodyPathDiscovery:
         (version_dir / "main.tex").write_text("fallback body\n", encoding="utf-8")
         result = resolve_body_path(version_dir)
         assert result == version_dir / "acme-seed.md"
+
+    def test_slug_tex_resolves(self, tmp_path: Path) -> None:
+        # Issue #1667: spec and memoir name their body <slug>.tex.
+        version_dir = _make_version_dir(tmp_path)
+        (version_dir / "acme-seed.tex").write_text("spec body\n", encoding="utf-8")
+        result = resolve_body_path(version_dir)
+        assert result == version_dir / "acme-seed.tex"
+
+    def test_slug_md_wins_over_slug_tex(self, tmp_path: Path) -> None:
+        version_dir = _make_version_dir(tmp_path)
+        (version_dir / "acme-seed.md").write_text("md body\n", encoding="utf-8")
+        (version_dir / "acme-seed.tex").write_text("tex body\n", encoding="utf-8")
+        result = resolve_body_path(version_dir)
+        assert result == version_dir / "acme-seed.md"
+
+    @pytest.mark.parametrize(
+        "fallback_names",
+        [("main.tex",), ("main.tex", "report.md", "spec.tex")],
+    )
+    def test_slug_tex_wins_over_fallback_names(
+        self, tmp_path: Path, fallback_names: tuple[str, ...]
+    ) -> None:
+        version_dir = _make_version_dir(tmp_path)
+        (version_dir / "acme-seed.tex").write_text("spec body\n", encoding="utf-8")
+        for name in fallback_names:
+            (version_dir / name).write_text("fallback body\n", encoding="utf-8")
+        result = resolve_body_path(version_dir, fallback_names=fallback_names)
+        assert result == version_dir / "acme-seed.tex"
 
     def test_default_fallback_is_main_tex(self, tmp_path: Path) -> None:
         version_dir = _make_version_dir(tmp_path)
@@ -118,6 +151,7 @@ class TestResolveBodyPathMissing:
             resolve_body_path(version_dir)
         message = str(excinfo.value)
         assert "acme-seed.md" in message
+        assert "acme-seed.tex" in message
         assert "main.tex" in message
 
     def test_message_lists_full_custom_chain(self, tmp_path: Path) -> None:
@@ -127,8 +161,22 @@ class TestResolveBodyPathMissing:
             resolve_body_path(version_dir, fallback_names=fallback_names)
         message = str(excinfo.value)
         assert "acme-seed.md" in message
+        assert "acme-seed.tex" in message
         for name in fallback_names:
             assert name in message
+
+    def test_message_names_lookup_order(self, tmp_path: Path) -> None:
+        # Issue #1667: <slug>.tex sits between the .md slug echo and the
+        # caller's fixed-name chain, in the message as in the lookup.
+        version_dir = _make_version_dir(tmp_path)
+        with pytest.raises(FileNotFoundError) as excinfo:
+            resolve_body_path(version_dir)
+        message = str(excinfo.value)
+        positions = [
+            message.index(f"'{name}'")
+            for name in ("acme-seed.md", "acme-seed.tex", "main.tex")
+        ]
+        assert positions == sorted(positions)
 
     def test_message_carries_caller_prefix(self, tmp_path: Path) -> None:
         version_dir = _make_version_dir(tmp_path)
