@@ -215,7 +215,16 @@ version**, so a channel move leaves every one of them byte-identical:
   `.anvil/uv.lock`, and the flat `.claude/agents/anvil-*.md` files), leaving no mix of
   copied and linked payload.
 - **linked → linked:** `--link` is idempotent and re-links to the requested channel and
-  root without erroring on its own existing links.
+  root without erroring on its own existing links. A re-link also **retires** the
+  per-skill registrations the destination channel does not ship (#1618): a depth-one
+  `.claude/skills/anvil-<skill>` or `.agents/skills/anvil-<skill>` symlink is removed when
+  its target is exactly the one the *previous* manifest's `link_root` and `channel` give
+  that registration. Only the link's own text is read and it goes with `rm -f` on the
+  link, so a dangling one (a pruned channel, or a channel that moved to a version without
+  the skill) is retired the same way and neither link root is touched. Any other entry in
+  those directories — your own symlink, a real directory, a link into the channel under
+  another name — is left as it is, and a previous manifest that names no `link_root` /
+  `channel` retires nothing.
 - **linked → copy:** copy mode (with or without `--force`) refuses a linked consumer — the
   issue #1560 rule; `--force` is about consumer-edited *files*, not the layout — and names
   `--copy`. `--copy` removes the linked payload symlinks, the linked manifest and the linked

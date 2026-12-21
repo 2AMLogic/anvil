@@ -2671,7 +2671,9 @@ fi
 #       force is whatever the channel points at. No C6 sidecar is written.
 #   L7  Running --link again re-links idempotently; copy mode over a linked
 #       consumer is refused unless --copy is passed (Stage 4.5 and the --copy
-#       switch above).
+#       switch above). A re-link also retires the per-skill registration
+#       links the destination channel no longer ships (issue #1618; see
+#       link_collect_retired_links).
 #   L8  .anvil/pyproject.toml, .anvil/.gitignore, .anvil/install-metadata.json,
 #       .anvil/themes/, .anvil/voice/, the root .gitignore additions and the
 #       Anvil marker blocks stay in the consumer. None states the Anvil
@@ -2694,10 +2696,13 @@ fi
 # Filled by link_preflight_consumer and read by link_print_plan / link_apply:
 # LINK_ACTIONS holds one `action<TAB>relative path<TAB>link target` per link
 # of the layout; the REMOVE arrays and LINK_COPY_ONLY_FILES hold the copy-mode
-# registration directories / files the linked directories replace.
+# registration directories / files the linked directories replace, and
+# LINK_RETIRED_LINKS the registration links of a previous linked install that
+# the destination channel no longer ships (issue #1618).
 LINK_ACTIONS=()
 LINK_REMOVE_DIRS=()
 LINK_REMOVE_FILES=()
+LINK_RETIRED_LINKS=()
 LINK_COPY_ONLY_FILES=()
 LINK_PROBLEMS=()
 LINK_SHIM_DIRS=()
@@ -2706,6 +2711,10 @@ LINK_PRIOR_SKILLS=()
 LINK_REMOVED_SKILLS=()
 LINK_MANIFEST="$TARGET/.anvil/install-metadata.json"
 LINK_PRIOR_LINKED=false
+# <link_root>/anvil/<channel> as the PRIOR linked manifest records it: where
+# the links of the install being re-linked point. Empty when the consumer was
+# not linked, or its manifest names no link_root / channel.
+LINK_PRIOR_CHANNEL_DIR=""
 LINK_CHANNEL_DIR=""
 LINK_CHANNEL_VERSION=""
 LINK_CHANNEL_LAYOUT=""
@@ -2893,16 +2902,64 @@ link_check_lib_overrides() {
   done
 }
 
+# Fill LINK_RETIRED_LINKS with the per-skill registration links of the linked
+# install being re-linked that the destination channel no longer ships (issue
+# #1618). The link set is derived from the destination channel, so without
+# this a registration for a skill the new channel dropped would be planned
+# for nothing and stay behind -- still resolving through the PREVIOUS channel
+# while .anvil/skills had moved on, and refused by the uninstaller as a link
+# that is not into the recorded channel.
+#
+# A link is Anvil's to remove only when it is one --link itself wrote: a
+# depth-one `anvil-*` symlink whose text is exactly the target the prior
+# manifest's link root and channel give that registration, under the same
+# name. Only the link's own text is read, so a dangling one (a pruned or
+# moved channel) is recognised the same way. Anything else at those paths --
+# a consumer's own symlink, a real directory, a link into the channel under
+# another name -- is not provably Anvil's and is left exactly as it is. A
+# registration the destination still ships is a LINK_ACTIONS entry instead.
+link_collect_retired_links() {
+  local pair parent sub entry shim
+  LINK_RETIRED_LINKS=()
+  [[ -n "$LINK_PRIOR_CHANNEL_DIR" ]] || return 0
+  for pair in ".claude/skills:claude-skills" ".agents/skills:codex-skills"; do
+    parent="${pair%%:*}"
+    sub="${pair##*:}"
+    [[ -d "$TARGET/$parent" ]] || continue
+    # Never look, and so never later remove, through a symlinked parent; the
+    # layout loop has already recorded it as a problem.
+    if find_symlink_below "$TARGET" "$TARGET/$parent" >/dev/null; then continue; fi
+    while IFS= read -r -d '' entry; do
+      shim="${entry##*/}"
+      link_in_list "$shim" ${LINK_SHIM_DIRS[@]+"${LINK_SHIM_DIRS[@]}"} && continue
+      [[ "$(readlink "$entry")" == "$LINK_PRIOR_CHANNEL_DIR/$sub/$shim" ]] || continue
+      LINK_RETIRED_LINKS+=("$parent/$shim")
+    done < <(find "$TARGET/$parent" -mindepth 1 -maxdepth 1 -type l -name 'anvil-*' -print0 | LC_ALL=C sort -z)
+  done
+}
+
 # Everything that must be true before the first write, or --link refuses and
 # names every offender. Fills LINK_ACTIONS / LINK_REMOVE_DIRS /
-# LINK_REMOVE_FILES / LINK_COPY_ONLY_FILES for the plan and the apply.
+# LINK_REMOVE_FILES / LINK_RETIRED_LINKS / LINK_COPY_ONLY_FILES for the plan
+# and the apply.
 link_preflight_consumer() {
   local action rel sub target path found line f base owner skill shim
+  local prior_root prior_channel
   local replaces_copy=false
   local -a refs=()
   LINK_PROBLEMS=()
   LINK_PRIOR_LINKED=false
   link_manifest_is_linked "$LINK_MANIFEST" && LINK_PRIOR_LINKED=true
+  # Where the install being re-linked points, read before anything rewrites
+  # the manifest. `${root%/}` as the --copy switch and the uninstaller read it.
+  LINK_PRIOR_CHANNEL_DIR=""
+  if [[ "$LINK_PRIOR_LINKED" == true ]]; then
+    prior_root="$(read_linked_manifest_field "$LINK_MANIFEST" "link_root")"
+    prior_channel="$(read_linked_manifest_field "$LINK_MANIFEST" "channel")"
+    if [[ -n "$prior_root" && -n "$prior_channel" ]]; then
+      LINK_PRIOR_CHANNEL_DIR="${prior_root%/}/anvil/$prior_channel"
+    fi
+  fi
   LINK_PRIOR_SKILLS=()
   if [[ -f "$LINK_MANIFEST" && "$LINK_PRIOR_LINKED" != true ]]; then
     while IFS= read -r skill; do
@@ -3007,6 +3064,9 @@ link_preflight_consumer() {
       fi
     done
   done
+  # Re-linking: the registrations the previous channel shipped and this one
+  # does not (issue #1618).
+  link_collect_retired_links
   LINK_REMOVE_FILES=()
   if [[ -d "$TARGET/.claude/agents" && ! -L "$TARGET/.claude/agents" ]]; then
     while IFS= read -r -d '' f; do
@@ -3264,6 +3324,9 @@ link_print_plan() {
   for rel in ${LINK_REMOVE_FILES[@]+"${LINK_REMOVE_FILES[@]}"}; do
     echo "  [dry-run] remove $rel (flat copy-mode registration; the linked directory replaces it)"
   done
+  for rel in ${LINK_RETIRED_LINKS[@]+"${LINK_RETIRED_LINKS[@]}"}; do
+    echo "  [dry-run] remove $rel -> $(readlink "$TARGET/$rel" 2>/dev/null || echo '?') (retired registration: channel '$LINK_CHANNEL' does not ship it)"
+  done
   echo "  [dry-run] consumer-owned files:"
   link_step_pyproject plan
   link_step_gitignore plan
@@ -3286,6 +3349,15 @@ link_apply() {
   for rel in ${LINK_REMOVE_FILES[@]+"${LINK_REMOVE_FILES[@]}"}; do
     rm -f "$TARGET/$rel"
     note "removed $rel (flat copy-mode registration; the linked directory replaces it)"
+  done
+  for rel in ${LINK_RETIRED_LINKS[@]+"${LINK_RETIRED_LINKS[@]}"}; do
+    path="$TARGET/$rel"
+    # rm -f on the link itself and only while it still is one, so nothing is
+    # ever removed through it and nothing under either link root is touched.
+    if [[ -L "$path" ]]; then
+      rm -f "$path"
+      note "removed $rel (retired registration: channel '$LINK_CHANNEL' does not ship it)"
+    fi
   done
   for line in "${LINK_ACTIONS[@]}"; do
     IFS=$'\t' read -r action rel target <<< "$line"
