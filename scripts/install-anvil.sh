@@ -2870,7 +2870,10 @@ link_check_skill_bodies() {
       fi
     elif link_in_list "$name" ${LINK_REMOVED_SKILLS[@]+"${LINK_REMOVED_SKILLS[@]}"}; then
       recorded="$(read_recorded_hash "$LINK_MANIFEST" "$name")"
-      if [[ -n "$recorded" && "$recorded" != "$(dir_hash_body_only "$entry")" ]]; then
+      [[ -n "$recorded" ]] || continue
+      if [[ -L "$entry" || ! -d "$entry" ]]; then
+        link_problem ".anvil/skills/$name (not a skill directory Anvil installed)"
+      elif [[ "$recorded" != "$(dir_hash_body_only "$entry")" ]]; then
         link_problem ".anvil/skills/$name (consumer-modified since install: the recorded as-installed body hash no longer matches, and channel '$LINK_CHANNEL' no longer ships this skill, so linking would delete your edits)"
       fi
     else

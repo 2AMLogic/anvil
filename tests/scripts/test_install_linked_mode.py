@@ -739,6 +739,24 @@ def test_link_refuses_an_edited_body_of_a_skill_the_channel_retired(
     _assert_retired_skill_pruned(copy_consumer, retired_root)
 
 
+def test_link_refuses_a_symlink_to_an_untouched_retired_skill(
+    retired_root: Path, copy_consumer: Path
+) -> None:
+    assert RETIRED_SKILL in _metadata(copy_consumer)["skill_hashes"]
+    rel = f".anvil/skills/{RETIRED_SKILL}"
+    body = copy_consumer / rel
+    saved = body.rename(copy_consumer / "saved-skill")
+    body.symlink_to(saved, target_is_directory=True)
+    before = _snapshot(copy_consumer)
+
+    for extra in (["--dry-run"], []):
+        result = _link(retired_root, copy_consumer, *extra)
+
+        assert result.returncode != 0, (extra, result.stdout)
+        assert f"{rel} (not a skill directory Anvil installed)" in result.stderr
+        assert _snapshot(copy_consumer) == before, extra
+
+
 def test_link_prunes_an_untouched_body_of_a_skill_the_channel_retired(
     retired_root: Path, copy_consumer: Path
 ) -> None:
