@@ -45,7 +45,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from anvil.lib.convergence import decide_termination
 from anvil.lib.critics import aggregate, discover_critics, load_review
@@ -61,7 +61,7 @@ from anvil.lib.review_schema import (
 )
 from anvil.lib.rhetoric_lint import RhetoricLintResult, lint_rhetoric
 
-from .ingest import IngestedItem
+from .ingest import IngestedItem, normalize_newlines
 from .no_fabrication import NoFabricationResult, diff_no_fabrication
 
 # ---------------------------------------------------------------------------
@@ -401,18 +401,45 @@ class EmitResult:
     origin: Optional[str] = field(default=None)
 
 
+_NO_NEWLINE_MARKER = "\\ No newline at end of file"
+
+
+def _source_newline(text: str) -> str:
+    """Return the line terminator ``text`` is written in (CRLF if any, else LF)."""
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+def _mark_missing_final_newline(lines: Iterable[str]) -> str:
+    """Join unified-diff lines, marking any hunk line that lacks its newline.
+
+    ``difflib.unified_diff`` emits a last line with no newline as-is, so
+    a ``-``/``+`` line would run into the next one and ``patch`` rejects
+    the result as malformed. The standard unified-diff marker after such
+    a line restores the format ``patch`` and ``git apply`` both accept.
+    """
+    out: List[str] = []
+    for line in lines:
+        out.append(line)
+        if not line.endswith("\n"):
+            out.append("\n" + _NO_NEWLINE_MARKER + "\n")
+    return "".join(out)
+
+
 def unified_diff_text(original_prose: str, revised_prose: str, *, item: IngestedItem) -> str:
     """Build a unified diff of ``original_prose`` -> ``revised_prose``.
 
     For a markdown/plain-text file input, ``original_prose`` is expected
     to be ``item.original_text`` (the raw file content — extracted prose
     IS the file body for those kinds), so the diff is literally
-    patch-applicable to the source file. For an HTML file input,
-    ``original_prose`` is the *extracted* text (``item.prose``), NOT the
-    raw HTML — this v1 does not reconstruct HTML, so the diff is between
-    extracted-text-then and cleaned-text-now; the header says so
-    explicitly, and the operator re-applies the wording change into the
-    HTML source by hand (never auto-applied — see module docstring).
+    patch-applicable to the source file: ``revised_prose`` is rendered in
+    the source's own line endings, and a side whose last line has no
+    final newline gets the ``\\ No newline at end of file`` marker. For
+    an HTML file input, ``original_prose`` is the *extracted* text
+    (``item.prose``), NOT the raw HTML — this v1 does not reconstruct
+    HTML, so the diff is between extracted-text-then and cleaned-text-now;
+    the header says so explicitly, and the operator re-applies the wording
+    change into the HTML source by hand (never auto-applied — see module
+    docstring).
     """
     if item.origin_kind == "html-file":
         fromfile = f"a/{item.label} (extracted text — apply manually to the HTML source)"
@@ -420,13 +447,16 @@ def unified_diff_text(original_prose: str, revised_prose: str, *, item: Ingested
     else:
         fromfile = f"a/{item.label}"
         tofile = f"b/{item.label}"
+        revised_prose = normalize_newlines(revised_prose).replace(
+            "\n", _source_newline(original_prose)
+        )
     diff = difflib.unified_diff(
         original_prose.splitlines(keepends=True),
         revised_prose.splitlines(keepends=True),
         fromfile=fromfile,
         tofile=tofile,
     )
-    return "".join(diff)
+    return _mark_missing_final_newline(diff)
 
 
 def emit(
@@ -460,7 +490,8 @@ def emit(
         baseline = item.original_text if item.origin_kind != "html-file" else item.prose
         diff_text = unified_diff_text(baseline, final_prose, item=item)
         diff_path = emit_dir / "changes.diff"
-        diff_path.write_text(diff_text, encoding="utf-8")
+        with diff_path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(diff_text)
 
     return EmitResult(
         thread_dir=thread_dir,

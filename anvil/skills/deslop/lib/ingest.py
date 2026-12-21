@@ -140,9 +140,14 @@ class IngestedItem:
 
     origin: Optional[str]  # absolute path string, or None for pasted text
     origin_kind: str  # "markdown-file" | "html-file" | "text-file" | "pasted-text"
-    original_text: str  # raw original content (file text, or the pasted string)
-    prose: str  # extracted plain text used for lint/critique/iteration
+    original_text: str  # raw file text in the source's own line endings, or the pasted string
+    prose: str  # LF-normalized plain text used for lint/critique/iteration
     label: str  # short human label for reporting / diff headers
+
+
+def normalize_newlines(text: str) -> str:
+    """Translate CRLF and lone CR to LF (what universal-newline reading did)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def ingest_path(path: Union[str, Path]) -> IngestedItem:
@@ -155,6 +160,11 @@ def ingest_path(path: Union[str, Path]) -> IngestedItem:
     files run through :func:`extract_html_text`. Raises
     :class:`UnsupportedInputError` for a JSX/TSX/JS/TS/Vue/Svelte source
     file (out of scope for v1 — see module docstring).
+
+    The file is read without newline translation, so ``original_text``
+    keeps the source's own line endings (a CRLF file stays CRLF) and the
+    emitted ``changes.diff`` is built against the bytes on disk;
+    ``prose`` is the same text with every line ending normalized to LF.
     """
     p = Path(path)
     if not p.is_file():
@@ -170,7 +180,8 @@ def ingest_path(path: Union[str, Path]) -> IngestedItem:
             "and re-run."
         )
 
-    raw = p.read_text(encoding="utf-8")
+    with p.open(encoding="utf-8", newline="") as handle:
+        raw = handle.read()
 
     if suffix in HTML_SUFFIXES:
         return IngestedItem(
@@ -186,7 +197,7 @@ def ingest_path(path: Union[str, Path]) -> IngestedItem:
         origin=str(p.resolve()),
         origin_kind=origin_kind,
         original_text=raw,
-        prose=raw,
+        prose=normalize_newlines(raw),
         label=p.name,
     )
 
@@ -229,6 +240,7 @@ __all__ = [
     "UnsupportedInputError",
     "IngestedItem",
     "extract_html_text",
+    "normalize_newlines",
     "ingest_path",
     "ingest_pasted",
     "ingest_inputs",

@@ -38,6 +38,16 @@ def test_ingest_plain_text_file(tmp_path: Path) -> None:
     assert item.prose == item.original_text
 
 
+def test_ingest_keeps_source_line_endings_in_original_text(tmp_path: Path) -> None:
+    md_path = tmp_path / "copy.md"
+    md_path.write_bytes("First.\r\nSecond.\r\n".encode("utf-8"))
+
+    item = ingest.ingest_path(md_path)
+
+    assert item.original_text == "First.\r\nSecond.\r\n"
+    assert item.prose == "First.\nSecond.\n"
+
+
 def test_ingest_html_file_extracts_visible_text_only(tmp_path: Path) -> None:
     html_path = tmp_path / "index.html"
     html_path.write_text(SLOPPY_HTML, encoding="utf-8")
