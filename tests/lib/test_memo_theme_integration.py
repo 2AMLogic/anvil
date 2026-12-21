@@ -26,12 +26,14 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 from typing import Optional
 
 import pytest
 
+import anvil
 from anvil.lib import render as _render
 from anvil.lib.render_gate import (
     COMPILE_OK,
@@ -366,6 +368,53 @@ def test_render_without_theme_uses_framework_default(monkeypatch, tmp_path):
     # dir is the anvil/lib/memo directory.
     assert "/memo/styles.css" in css_arg
     assert ".anvil/themes/" not in css_arg
+
+
+def test_render_leaves_sys_path_untouched(monkeypatch, tmp_path):
+    """A themed render reaches the resolver by package path, never by putting
+    the memo skill's ``lib/`` on ``sys.path`` (issue #1679).
+
+    The memo skill's own tests insert that directory at collection time, so
+    under CI's combined collection a bare before/after comparison is blind
+    to the insert; the directory is dropped from ``sys.path`` first so this
+    test holds in any collection order. The ``--css`` check pins that the
+    resolver was still reached — a render that fell back to the framework
+    default would satisfy the ``sys.path`` check trivially."""
+    memo_lib = (
+        Path(anvil.__file__).resolve().parent / "skills" / "memo" / "lib"
+    ).resolve()
+    monkeypatch.setattr(
+        sys, "path", [p for p in sys.path if Path(p or ".").resolve() != memo_lib]
+    )
+    before = list(sys.path)
+
+    consumer = _seed_consumer(tmp_path)
+    project = consumer / "demo"
+    _write_brief(project, theme="acme-semi")
+    _write_theme_yml(consumer, "acme-semi", "accent_color: '#526AE5'\n")
+    theme_css = _write_theme_asset(
+        consumer,
+        "acme-semi",
+        "styles.css",
+        "/* acme-semi brand styles */\n",
+    )
+    vd = project / "memo" / "memo.1"
+    vd.mkdir(parents=True)
+    (vd / "memo.md").write_text("# Body\n", encoding="utf-8")
+
+    monkeypatch.setattr(_render, "check_pandoc_available", lambda: True)
+    monkeypatch.setattr(_render, "check_weasyprint_available", lambda: True)
+    monkeypatch.setattr(_render, "check_wkhtmltopdf_available", lambda: False)
+    captured: list = []
+    monkeypatch.setattr(subprocess, "run", _record_pandoc(captured, returncode=0))
+
+    status, exit_code, engine, stderr = _render_memo_source(vd, vd / "memo.pdf")
+
+    assert status == COMPILE_OK
+    assert len(captured) == 1
+    cmd = captured[0]
+    assert cmd[cmd.index("--css") + 1] == str(theme_css)
+    assert sys.path == before
 
 
 def test_render_with_theme_render_engine_pin_uses_xelatex(monkeypatch, tmp_path):
