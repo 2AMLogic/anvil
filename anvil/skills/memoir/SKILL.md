@@ -361,7 +361,7 @@ of them.
 | `memoir` | per-chapter-thread status orchestrator (read-only) | one `<thread>.*` dir tree (NOT the whole project — see §Relationship to `anvil:project-book`) | (none; reports state + recommends next command) |
 | `memoir-draft <thread>` | drafter | project `BRIEF.md` (+ `corpus:`, `voice:` docs), `<thread>/refs/`, shared `research/`; for revisions, also the prior version + all critic siblings | `<thread>.{N}/<thread>.tex` (+ `provenance.md` when corpus tier active) + `_progress.json` |
 | `memoir-review <thread>` | reviewer (rubric /44 + provenance back-check + voice scoring) | latest `<thread>.{N}/`, resolved corpus/voice docs, `rubric.md` | `<thread>.{N}.review/` |
-| `memoir-audit <thread>` | auditor (factual/narrative consistency, ALWAYS; exhaustive corpus-provenance sweep, conditional) | latest `<thread>.{N}/`, resolved corpus, `rubric.md` | `<thread>.{N}.audit/` (always) + `<thread>.{N}.corpus-audit/` (when corpus tier active) |
+| `memoir-audit <thread>` | auditor (factual/narrative consistency and conditional corpus-provenance sweep) | latest `<thread>.{N}/`, resolved corpus, `rubric.md` | Completes missing siblings: `<thread>.{N}.audit/` (always required) and `<thread>.{N}.corpus-audit/` (required when ≥1 corpus directory resolves) |
 | `memoir-revise <thread>` | reviser (consumes review + audit + corpus-audit when present) | latest `<thread>.{N}/` + all critic siblings | `<thread>.{N+1}/` with `changelog.md`, or reports `AUDITED` |
 | `memoir-figures <thread>` | figurer (diagrams + photo placement + optional PDF) | latest `<thread>.{N}/<thread>.tex`, `project-photos`' `manifest.json` | `<thread>.{N}/exhibits/` + optional `<thread>.pdf` |
 
