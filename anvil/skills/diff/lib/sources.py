@@ -25,6 +25,7 @@ import re
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from anvil.lib.body_resolution import FIXED_BODY_NAMES
 from anvil.lib.latest_resolution import resolve_latest
 
 __all__ = [
@@ -62,11 +63,17 @@ def resolve_body_file(
     conventions documented in ``anvil/lib/snippets/version_layout.md``
     and CLAUDE.md), where ``slug`` defaults to the thread slug derived
     from the version dir's own name (``acme-seed.3`` -> ``acme-seed``)
-    when not given explicitly. Falls back to the single largest ``.md``/
-    ``.tex`` file directly inside the version dir when neither canonical
-    name exists (a skill using a non-standard body filename). Returns
-    ``None`` when nothing plausible is found -- the caller surfaces a
-    clean "could not find a body file" error rather than guessing wrong.
+    when not given explicitly. Then tries each per-skill fixed body
+    name in ``anvil.lib.body_resolution.FIXED_BODY_NAMES`` order
+    (``main.tex``, ``report.md``, ``deck.md``, ... -- the same chain
+    ``anvil.lib.evidence_check`` resolves), so a deck revision's larger
+    ``speaker-notes.md`` or a slides revision's larger ``changelog.md``
+    never outranks the slide source beside it. Falls back to the
+    single largest ``.md``/``.tex`` file directly inside the version
+    dir when none of those exist (a skill using a non-standard body
+    filename). Returns ``None`` when nothing plausible is found -- the
+    caller surfaces a clean "could not find a body file" error rather
+    than guessing wrong.
     """
 
     version_dir = Path(version_dir)
@@ -75,6 +82,11 @@ def resolve_body_file(
 
     for suffix in (".md", ".tex"):
         candidate = version_dir / f"{slug}{suffix}"
+        if candidate.is_file():
+            return candidate
+
+    for name in FIXED_BODY_NAMES:
+        candidate = version_dir / name
         if candidate.is_file():
             return candidate
 

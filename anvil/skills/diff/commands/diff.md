@@ -66,9 +66,10 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   `--to` defaults to the highest resolvable version; `--from` defaults
   to the version immediately before it.
   `resolve_body_file` then locates each version dir's body file
-  (`<slug>.md`, then `<slug>.tex`, then a size-based fallback). A
-  single-version thread with no explicit `--from` raises a clean error
-  naming the flag to pass, rather than crashing.
+  (`<slug>.md`, then `<slug>.tex`, then the per-skill fixed body names
+  such as `deck.md` and `report.md`, then a size-based fallback for
+  custom filenames). A single-version thread with no explicit `--from`
+  raises a clean error naming the flag to pass, rather than crashing.
 - **`deslop`** — `lib/sources.py::resolve_deslop_pair(thread_dir,
   origin)` requires `emit/cleaned.txt` to exist under `thread_dir`
   (written by `anvil/skills/deslop/lib/orchestrate.py::emit`) and

@@ -190,6 +190,71 @@ class TestCliVersionsMode(unittest.TestCase):
             self.assertIn("Tightened", out)
             self.assertIn("revised", out)
 
+    def test_versions_mode_diffs_deck_source_not_larger_speaker_notes(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            notes = "ZZSPEAKERNOTE token that dwarfs the slide source.\n" * 40
+            for n, heading in ((1, "North"), (2, "South")):
+                version_dir = thread_dir / f"pitch.{n}"
+                version_dir.mkdir()
+                (version_dir / "deck.md").write_text(
+                    f"---\nmarp: true\n---\n\n# {heading}\n", encoding="utf-8"
+                )
+                (version_dir / "speaker-notes.md").write_text(notes, encoding="utf-8")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "versions",
+                        str(thread_dir),
+                        "pitch",
+                        "--no-serve",
+                        "--lint",
+                        "none",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("North", out)
+            self.assertIn("South", out)
+            self.assertNotIn("ZZSPEAKERNOTE", out)
+
+    def test_versions_mode_diffs_deck_source_not_larger_changelog(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            changelog = "ZZCHANGELOG token that dwarfs the slide source.\n" * 40
+            for n, heading in ((1, "North"), (2, "South")):
+                version_dir = thread_dir / f"talk.{n}"
+                version_dir.mkdir()
+                (version_dir / "deck.md").write_text(
+                    f"---\nmarp: true\n---\n\n# {heading}\n", encoding="utf-8"
+                )
+                (version_dir / "changelog.md").write_text(changelog, encoding="utf-8")
+                notes_dir = version_dir / "notes"
+                notes_dir.mkdir()
+                (notes_dir / "slide-1.md").write_text(
+                    "Long notes.\n" * 40, encoding="utf-8"
+                )
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "versions",
+                        str(thread_dir),
+                        "talk",
+                        "--no-serve",
+                        "--lint",
+                        "none",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("North", out)
+            self.assertIn("South", out)
+            self.assertNotIn("ZZCHANGELOG", out)
+
     def test_versions_mode_missing_thread_exits_nonzero(self) -> None:
         with TemporaryDirectory() as td:
             buf_out, buf_err = io.StringIO(), io.StringIO()
