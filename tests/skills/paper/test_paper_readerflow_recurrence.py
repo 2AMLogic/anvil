@@ -1,8 +1,9 @@
-"""Unit tests for the reader-flow recurrence measure (issue #1419)."""
+"""Unit tests for the reader-flow recurrence measure (issue #1419) and its
+multi-read union (issue #1441)."""
 
 from __future__ import annotations
 
-from anvil.skills.paper.lib.readerflow_recurrence import recurrence
+from anvil.skills.paper.lib.readerflow_recurrence import recurrence, union_findings
 
 
 def f(span, severity="minor", dim="7"):
@@ -66,3 +67,84 @@ def test_accepts_finding_models():
     mk = lambda s: Finding(severity="minor", dimension="7", evidence_span=s,
                            rationale="r", suggested_fix="x")
     assert recurrence([mk("abc def")], [mk("abc def")])["share"] == 1.0
+
+
+def spans(union):
+    return [x["evidence_span"] for x in union]
+
+
+def test_union_disjoint_reads_appends_in_order():
+    reads = [[f("alpha one"), f("alpha two")], [f("beta one"), f("beta two")]]
+    assert spans(union_findings(reads)) == ["alpha one", "alpha two", "beta one", "beta two"]
+
+
+def test_union_fully_overlapping_reads_keep_the_first_read():
+    reads = [[f("alpha one"), f("alpha two")], [f("Alpha  One."), f("alpha two")]]
+    union = union_findings(reads)
+    assert spans(union) == ["alpha one", "alpha two"]
+    assert union[0] is reads[0][0]
+
+
+def test_union_consumes_a_member_once_per_read():
+    reads = [[f("same span here")], [f("same span here"), f("same span here")]]
+    assert len(union_findings(reads)) == 2
+
+
+def test_union_consumption_resets_for_the_next_read():
+    reads = [[f("same span here")], [f("same span here")], [f("same span here")]]
+    assert len(union_findings(reads)) == 1
+
+
+def test_union_matches_members_added_by_an_earlier_read():
+    reads = [[f("alpha one")], [f("beta one")], [f("beta one"), f("gamma one")]]
+    assert spans(union_findings(reads)) == ["alpha one", "beta one", "gamma one"]
+
+
+def test_union_matches_only_against_the_union_at_the_start_of_the_read():
+    reads = [[f("alpha one")], [f("beta one"), f("beta one")]]
+    assert len(union_findings(reads)) == 3
+
+
+def test_union_matches_the_first_unused_member():
+    reads = [[f("alpha beta gamma"), f("alpha beta delta")],
+             [f("alpha beta"), f("alpha beta gamma")]]
+    assert spans(union_findings(reads)) == [
+        "alpha beta gamma", "alpha beta delta", "alpha beta gamma"]
+
+
+def test_union_excludes_nits_on_both_sides():
+    reads = [[f("alpha one", "nit"), f("alpha two", "major")],
+             [f("alpha two", "nit"), f("beta one", "nit"), f("beta two", "minor")]]
+    union = union_findings(reads)
+    assert [(x["evidence_span"], x["severity"]) for x in union] == [
+        ("alpha two", "major"), ("beta two", "minor")]
+
+
+def test_union_empty_inputs():
+    assert union_findings([]) == []
+    assert union_findings([[]]) == []
+    assert union_findings([[], []]) == []
+    assert union_findings([[f("a", "nit")], []]) == []
+
+
+def test_union_is_deterministic_for_a_read_order():
+    a, b, c = [f("alpha one")], [f("beta one"), f("alpha one")], [f("gamma one")]
+    assert union_findings([list(a), list(b), list(c)]) == union_findings([a, b, c])
+    assert spans(union_findings([a, b, c])) == ["alpha one", "beta one", "gamma one"]
+    assert spans(union_findings([c, b, a])) == ["gamma one", "beta one", "alpha one"]
+
+
+def test_union_feeds_recurrence():
+    u1 = union_findings([[f("alpha one"), f("alpha two")], [f("alpha two"), f("alpha three")]])
+    u2 = union_findings([[f("alpha one"), f("alpha four")]])
+    assert recurrence(u1, u2) == {"prior_total": 3, "recurring": 1, "share": 0.333}
+    assert recurrence(union_findings([[]]), u2) is None
+
+
+def test_union_accepts_finding_models():
+    from anvil.lib.review_schema import Finding
+
+    mk = lambda s: Finding(severity="minor", dimension="7", evidence_span=s,
+                           rationale="r", suggested_fix="x")
+    union = union_findings([[mk("abc def")], [mk("abc def"), mk("ghi jkl")]])
+    assert len(union) == 2

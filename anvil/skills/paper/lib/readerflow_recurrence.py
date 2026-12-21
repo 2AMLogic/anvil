@@ -23,6 +23,11 @@ by ``paper-review`` and never feeds the total, dim 7 or the class-1 cap.
 
 The lens is briefed with no prior review, so this runs in the scoring pass
 after the lens returns, never inside the subagent.
+
+Multi-read union (issue #1441): one read per version left R inside the
+same-version re-read noise, so ``union_findings(reads)`` merges several reads
+of one version into a single finding list, and ``recurrence()`` then compares
+unions instead of single reads.
 """
 
 from __future__ import annotations
@@ -82,3 +87,34 @@ def recurrence(
         "recurring": recurring,
         "share": round(recurring / len(prior), 3),
     }
+
+
+def union_findings(reads: Sequence[Sequence[Any]]) -> list:
+    """Return the multi-read union of ``reads`` (issue #1441).
+
+    The union starts as the first read's ``major``/``minor`` findings in
+    their original order. Each later read is matched greedily, finding by
+    finding, against the first unused member of the union as it stood at
+    the start of that read (``_matches``, one-to-one). A member is consumed
+    at most once per read, consumption resets for the next read, and the
+    read's unmatched findings are appended in their original order. ``nit``
+    findings are excluded on both sides.
+
+    The first read leads, so the result depends on the read order and is
+    deterministic for a given order. Feed two unions to ``recurrence()``.
+    """
+    union: list = []
+    for read in reads:
+        unused = list(union)
+        fresh = []
+        for finding in read:
+            if _get(finding, "severity") not in COUNTED_SEVERITIES:
+                continue
+            for i, member in enumerate(unused):
+                if _matches(member, finding):
+                    del unused[i]
+                    break
+            else:
+                fresh.append(finding)
+        union.extend(fresh)
+    return union
