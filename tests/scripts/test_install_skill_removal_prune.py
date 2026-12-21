@@ -18,7 +18,7 @@ The fix adds a **Stage 7.6** reconciliation prune that computes the removal set 
 a provenance-checked set difference against the PRIOR manifest, read before
 Stage 9 overwrites it::
 
-    REMOVED_SKILLS = previous_installed_skills - SELECTED_SKILLS
+    REMOVED_SKILLS = (installed_skills | skipped_overrides_with_hash) - SELECTED_SKILLS
 
 and removes all installer-owned path families for each removed name (four at
 the time of #716; a fifth -- the Codex CLI registration shim -- was added by
@@ -50,10 +50,14 @@ per the #58 packaging convention.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from anvil.lib.testing import assert_ok as _assert_ok
+from anvil.lib.testing import tree_hash
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = REPO_ROOT / "scripts" / "install-anvil.sh"
@@ -64,14 +68,14 @@ INSTALLER = REPO_ROOT / "scripts" / "install-anvil.sh"
 # ---------------------------------------------------------------------------
 
 
-def _run(*args: str) -> subprocess.CompletedProcess[str]:
+def _run(*args: str, installer: Path = INSTALLER) -> subprocess.CompletedProcess[str]:
     """Invoke the installer with ``args`` and capture text stdout+stderr.
 
     ``--no-sync`` keeps the tests independent of uv availability and fast.
     """
 
     return subprocess.run(
-        ["bash", str(INSTALLER), "-y", "--no-sync", *args],
+        ["bash", str(installer), "-y", "--no-sync", *args],
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
@@ -161,6 +165,83 @@ def _assert_all_families_gone(target: Path, name: str) -> None:
         f"agent shims for removed skill '{name}' survived the prune: "
         f"{sorted(p.name for p in _agent_shims(target, name))}"
     )
+
+
+@pytest.mark.parametrize("removal", ["deselected", "retired"])
+@pytest.mark.parametrize("previously_skipped", [False, True], ids=["installed", "skipped"])
+def test_edited_body_blocks_prune_until_restored(
+    tmp_path: Path, removal: str, previously_skipped: bool
+) -> None:
+    target = tmp_path / "consumer"
+    target.mkdir()
+    _assert_ok(_run("--skills=memo,help", str(target)))
+
+    installer = INSTALLER
+    selection = ["--skills=help"]
+    if removal == "retired":
+        # Reinstall from a release that no longer ships memo, with no filter.
+        checkout = tmp_path / "upstream"
+        shutil.copytree(REPO_ROOT / "anvil", checkout / "anvil", symlinks=True)
+        shutil.rmtree(checkout / "anvil/skills/memo")
+        for agent in (checkout / "anvil/agents").glob("anvil-memo-*.md"):
+            agent.unlink()
+        for name in ("CLAUDE.md", "VERSION"):
+            shutil.copy(REPO_ROOT / name, checkout / name)
+        (checkout / "scripts").mkdir()
+        installer = checkout / "scripts/install-anvil.sh"
+        shutil.copy(INSTALLER, installer)
+        shutil.copy(REPO_ROOT / "scripts/resync-installed.sh", installer.parent)
+        selection = []
+
+    body = target / ".anvil/skills/memo/SKILL.md"
+    original = body.read_bytes()
+    body.write_bytes(original + b"\nHouse editorial rule.\n")
+    if previously_skipped:
+        manifest_path = _manifest_path(target)
+        baseline = json.loads(manifest_path.read_text())["skill_hashes"]["memo"]
+        _assert_ok(_run("--skills=memo,help", str(target)))
+        prior = json.loads(manifest_path.read_text())
+        assert "memo" not in prior["installed_skills"]
+        assert "memo" in prior["skipped_overrides"]
+        assert prior["skill_hashes"]["memo"] == baseline
+
+    # Stage 5 would refresh this file even before Stage 7.5 removes agents.
+    (target / ".anvil/anvil/__init__.py").write_text("# pending refresh\n")
+    edited = tree_hash(target)
+    for flags in (["--dry-run"], [], ["--force"]):
+        result = _run(*flags, *selection, str(target), installer=installer)
+        assert result.returncode != 0
+        assert ".anvil/skills/memo" in result.stderr
+        assert tree_hash(target) == edited
+
+    body.write_bytes(original)
+    restored = tree_hash(target)
+    preview = _run("--dry-run", *selection, str(target), installer=installer)
+    _assert_ok(preview)
+    assert "would prune 1" in preview.stdout
+    assert tree_hash(target) == restored
+
+    _assert_ok(_run(*selection, str(target), installer=installer))
+    _assert_all_families_gone(target, "memo")
+    manifest = json.loads(_manifest_path(target).read_text())
+    assert "memo" not in manifest["installed_skills"]
+    assert "memo" not in manifest["skipped_overrides"]
+    assert "memo" not in manifest["skill_hashes"]
+    assert "help" in manifest["installed_skills"]
+
+
+def test_skipped_body_without_install_hash_survives_narrowing(tmp_path: Path) -> None:
+    body = tmp_path / ".anvil/skills/memo/SKILL.md"
+    body.parent.mkdir(parents=True)
+    body.write_text("Consumer-owned memo instructions.\n")
+
+    _assert_ok(_run("--skills=memo,help", str(tmp_path)))
+    prior = json.loads(_manifest_path(tmp_path).read_text())
+    assert "memo" in prior["skipped_overrides"]
+    assert "memo" not in prior["skill_hashes"]
+
+    _assert_ok(_run("--skills=help", str(tmp_path)))
+    assert body.read_text() == "Consumer-owned memo instructions.\n"
 
 
 # ---------------------------------------------------------------------------
