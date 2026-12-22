@@ -114,3 +114,36 @@ def test_bare_substate_via_canonical_path() -> None:
             project_detect.Shape.PRE_283_CLASSIC
         )
         assert inv.is_bare
+
+
+def test_report_md_is_a_retained_body_via_canonical_path() -> None:
+    """Issue #1669: ``report.md`` is the anvil:report skill's fixed body
+    filename (the #382 retained-name carve-out, like ``deck.md``), so a
+    nested, BRIEF-bearing report thread is fully migrated — never
+    pre-#295 evidence."""
+    assert "report.md" not in project_detect._SKILL_FIXED_BODY_FILENAMES
+    assert "report.md" in project_detect._RETAINED_BODY_FILENAMES
+
+    with TemporaryDirectory() as td:
+        project = Path(td) / "acme-q2"
+        project.mkdir(parents=True)
+        (project / "BRIEF.md").write_text(
+            "---\n"
+            "project: acme-q2\n"
+            "documents:\n"
+            "  - slug: reports\n"
+            "    artifact_type: report\n"
+            "---\n",
+            encoding="utf-8",
+        )
+        for n in (1, 2):
+            vd = project / "reports" / f"reports.{n}"
+            vd.mkdir(parents=True)
+            (vd / "report.md").write_text(
+                f"# Quarterly report v{n}\n", encoding="utf-8"
+            )
+        inv = project_detect.inventory_project(project)
+        assert inv.threads[0].retained_body_filenames == ["report.md"]
+        assert project_detect._classify(inv) is (
+            project_detect.Shape.FULLY_MIGRATED
+        )
