@@ -5,7 +5,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T16:48:37Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T18:04:35Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,13 +24,13 @@ _None._
 
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(held)*
-- **#1708**: Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR *(held)*
+- **#1708**: Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#1656**: Remove the hand-rolled YAML fallback from the two project detectors: pyyaml cannot be missing, and it runs only on invalid YAML
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -44,21 +44,24 @@ Issues currently being built (`loom:building`).
 
 - **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
 - **#1619**: Remove the pdf2image fallback from render_pdf_to_pngs: it runs only when pdftoppm is missing, and pdf2image needs pdftoppm
+- **#1631**: Remove two unread ip-uspto asset templates: each says a command consumes it, and neither command ever has
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
+- **#1673**: Remove the html extra from pyproject.toml: no code imports weasyprint, and neither generated install declares the extra
+- **#1681**: Remove the shared XeLaTeX render path (latex_render.py, anvil-doc.cls): no command calls it, and the BRIEF schema has no pdf_output key
 - **#1722**: ip-search reads the intake bullet inventory only under a heading containing "Key"
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#1734**: fix: raise RenderError for a missing pdftoppm instead of trying pdf2image
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#1734**: fix: raise RenderError for a missing pdftoppm instead of trying pdf2image — closes #1619
 
 ## Proposed
 
@@ -70,11 +73,7 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#1631**: Remove two unread ip-uspto asset templates: each says a command consumes it, and neither command ever has *(hermit)* *(held)*
-- **#1656**: Remove the hand-rolled YAML fallback from the two project detectors: pyyaml cannot be missing, and it runs only on invalid YAML *(hermit)* *(held)*
 - **#1659**: Remove apply_overrides from the slides editorial-overrides helper: nothing calls it, and the vision review schema rejects its output *(hermit)* *(held)*
-- **#1673**: Remove the html extra from pyproject.toml: no code imports weasyprint, and neither generated install declares the extra *(hermit)* *(held)*
-- **#1681**: Remove the shared XeLaTeX render path (latex_render.py, anvil-doc.cls): no command calls it, and the BRIEF schema has no pdf_output key *(hermit)* *(held)*
 
 ## Epics
 
@@ -87,13 +86,13 @@ _None._
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 8 |
 | Held, no other bucket | 2 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 0 |
+| PRs awaiting review | 0 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 3 |
-| Architect / Hermit proposals | 5 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
 
