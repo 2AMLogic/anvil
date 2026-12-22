@@ -31,9 +31,9 @@ Shared flags (all three modes):
 ```
 
 `--out` must name a location that is not an input of the run: a path
-that is one of the inputs, or inside a selected version dir or one of
-its critic siblings, is refused with exit `1` and nothing is written
-(see "Failure modes").
+that is one of the inputs, or inside a version dir of the compared
+thread or one of its critic siblings (selected or not), is refused with
+exit `1` and nothing is written (see "Failure modes").
 
 ## Runnable entry point
 
@@ -182,8 +182,10 @@ than dropped (#1651). Then:
   `<path>` with them and refuses it when it is one of
   them (`files`: both compared files; `deslop`: the origin,
   `emit/cleaned.txt` and `emit/rationale.md`) or lies at or under a
-  selected version dir or any of its `<version>.<tag>/` siblings
-  (`versions`), including linked subdirectories even when named by their
+  version dir of the compared thread or any of its `<version>.<tag>/`
+  siblings (`versions`) — selected or not, since every version dir is
+  immutable once written (`lib/sources.py::thread_version_inputs`) —
+  including linked subdirectories even when named by their
   storage paths. For TeX comparisons, the check also protects included
   files outside the version directories, including unreadable chapters.
   The check runs in every serve mode.
@@ -195,7 +197,10 @@ than dropped (#1651). Then:
   `diff cli: refusing to write --out acme.2/view.html: it is inside
   acme.2 (selected version directory), an input of this diff.`; exit 1.
   Nothing is written, rendered or served. Pass a destination outside
-  the inputs — next to the version dirs in the thread dir is fine.
+  the inputs — next to the version dirs in the thread dir is fine. In
+  `versions` mode the same refusal covers a version dir the comparison
+  did not select (`it is inside acme.3 (unselected version directory)`),
+  with or without `--no-review-overlay`.
 
 - **A file identity check or protected directory listing fails.**
   `--out` exits 1 and names the path whose inspection failed. Omit
@@ -227,7 +232,9 @@ file) is ever written to, in any mode — verified by
 `tests/test_diff_readonly.py`'s SHA-256 zero-mutation contract. That
 includes the operator-chosen `--out`: a destination that is an input, by
 any spelling (relative path, symlink, hard link), is refused rather than
-overwritten (#1628). The server itself (`lib/server.py`) never re-opens
+overwritten (#1628), and so is one inside any version dir of the
+compared thread, selected or not (#1694). The server itself
+(`lib/server.py`) never re-opens
 a filesystem path at request-handling time; it serves the same in-memory
 HTML string built once at startup. Binds `127.0.0.1` only
 (`lib/server.py::ALLOWED_HOST`) — no network exposure, no auth needed,

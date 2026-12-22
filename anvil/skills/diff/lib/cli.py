@@ -23,8 +23,9 @@ Inputs are read-only in all three modes. Non-interactive runs report an
 output path, using a private temporary HTML file when ``--out`` is omitted.
 Explicit ``--no-serve`` without ``--out`` streams HTML to stdout. An
 ``--out`` that names an input of the selected mode -- or a path inside a
-selected version dir or one of its critic siblings -- is refused with
-exit 1 before anything is written (issue #1628).
+version dir of the compared thread or one of its critic siblings,
+selected or not -- is refused with exit 1 before anything is written
+(issues #1628, #1694).
 
 ``versions`` on a TeX thread compares each version's whole ``\\input``/
 ``\\include`` tree, file by file, not just the two masters (issue #1663):
@@ -139,9 +140,10 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
             "Also write the rendered HTML to this path. This is the ONLY "
             "path anvil:diff ever writes to -- an operator-chosen new "
             "output location, never an input path: a path that is one "
-            "of this run's inputs (a compared file, a selected version "
-            "dir or its critic siblings, the deslop rationale) is "
-            "refused with exit 1 and nothing is written."
+            "of this run's inputs (a compared file, the deslop rationale) "
+            "or inside a version dir of the compared thread or one of "
+            "its critic siblings, selected or not, is refused with exit "
+            "1 and nothing is written."
         ),
     )
 
@@ -291,6 +293,7 @@ def main(argv: Optional[list] = None) -> int:
                 ]
                 protected += sources.version_dir_inputs(from_path, resolved_dir=left_version)
                 protected += sources.version_dir_inputs(to_path, resolved_dir=right_version)
+                protected += sources.thread_version_inputs(thread_dir, args.slug)
 
         elif args.mode == "deslop":
             thread_dir = Path(args.thread_dir)
