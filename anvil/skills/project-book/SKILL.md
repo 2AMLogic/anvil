@@ -276,8 +276,9 @@ per the #367 / #372 precedent):
   behind an audit, real `.latest` dir).
 - `test_project_book_stage.py` — chapter copy, placeholder generation, marker
   guard, gitignore suggestion.
-- `test_project_book_compile.py` — xelatex-missing hard error, two-pass compile,
-  PDF relocation, gate failure passthrough.
+- `test_project_book_compile.py` — xelatex-missing hard error, master-only
+  placeholder scan (#1613), two-pass compile, PDF relocation, gate failure
+  passthrough.
 - `test_project_book_report.py` — table rows, warnings section, excluded slugs,
   report written at project root, other-version results rendered in
   parentheses with their version + legend (#1629).
