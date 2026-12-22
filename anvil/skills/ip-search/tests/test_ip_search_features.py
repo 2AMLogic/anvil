@@ -421,6 +421,138 @@ def test_measurement_labels_leave_their_neighbour_a_feature(
     ]
 
 
+_SHIELD_RING = (
+    "Shield ring: diverts leakage.", "Shield ring", "diverts leakage."
+)
+_CLEARANCE_NOTE = (
+    "Clearance is measured at room temperature.",
+    "",
+    "Clearance is measured at room temperature.",
+)
+
+# Units written with a capital: a symbol joined to a modifier, a symbol
+# with a qualifier, an abbreviation in capitals, a unit's own name.
+_CAPITAL_UNITS = (
+    ("MHz-wide", "GHz-wide"),
+    ("RPM", "PSI"),
+    ("Hz-wide", "MPa-rated"),
+    ("Vdc", "Vrms"),
+    ("Vpp", "Arms"),
+    ("Wh", "MWh"),
+    ("Ah", "VA"),
+    ("Nm", "MeV"),
+    ("Mbit", "GiB"),
+    ("Wb", "Gy"),
+    ("L", "Mrad"),
+    ("BTU", "PSIG"),
+    ("CFM", "SCCM"),
+    ("PPM", "MSPS"),
+    ("RPM-rated", "MPH"),
+    ("Volt", "Kilohertz"),
+    ("Watts", "Milliamps"),
+    ("Megohm", "Gauss"),
+)
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(("first_unit", "last_unit"), _CAPITAL_UNITS)
+def test_capitalised_units_leave_a_labelled_neighbour_a_feature(
+    heading, first_unit, last_unit
+):
+    """A capitalised unit is still a measurement, whatever its spelling."""
+
+    first = f"3.3 {first_unit} passband"
+    last = f"3.5 {last_unit} tuning range"
+    neighbour, neighbour_label, neighbour_text = _SHIELD_RING
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- {first}. Rejects nearby carriers.\n"
+            f"- {neighbour}\n"
+            f"- {last}. Covers the target band.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.1", first, "Rejects nearby carriers."),
+        ("3.2", neighbour_label, neighbour_text),
+        ("3.3", last, "Covers the target band."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(
+    ("first_unit", "last_unit"),
+    [("RPM", "PSI"), ("BTU", "PSIG"), ("CFM", "SCCM"), ("PPM", "MSPS")],
+)
+@pytest.mark.parametrize(
+    ("neighbour", "neighbour_label", "neighbour_text"),
+    [_SHIELD_RING, _CLEARANCE_NOTE],
+)
+def test_units_abbreviated_in_capitals_leave_their_neighbour_a_feature(
+    heading, first_unit, last_unit, neighbour, neighbour_label, neighbour_text
+):
+    """"3.3 RPM" is a speed, not feature 3.3 of an "RPM" inventory."""
+
+    first = f"3.3 {first_unit} limit"
+    last = f"3.5 {last_unit} threshold"
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- {first}. Caps the spindle speed.\n"
+            f"- {neighbour}\n"
+            f"- {last}. Vents the tank.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.1", first, "Caps the spindle speed."),
+        ("3.2", neighbour_label, neighbour_text),
+        ("3.3", last, "Vents the tank."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(
+    ("first_label", "last_label"),
+    [
+        # One letter before a hyphen names a shape, not a unit.
+        ("T-slot retainer", "H-bridge driver"),
+        ("V-groove mount", "S-curve ramp"),
+        # Acronyms, including ones that share letters with a unit.
+        ("PLL clock", "LDO regulator"),
+        ("RF front end", "DC offset trim"),
+        ("HP filter", "LSB trim network"),
+        ("GC-MS interface", "RMS detector"),
+        # Words that open like a unit's name or symbol.
+        ("Voltage reference", "Wattmeter shunt"),
+        ("Hall sensor", "Kelvin sense connection"),
+    ],
+)
+def test_labels_that_resemble_units_keep_their_explicit_ids(
+    heading, first_label, last_label
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.4 {first_label}. Decouples the sensor.\n"
+            f"{_LABELLED_NOTES[0]}\n"
+            f"- 3.7 {last_label}. Protects the bridge.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.4", first_label, f"Decouples the sensor.\n{_LABELLED_NOTES[0]}"),
+        ("3.7", last_label, "Protects the bridge."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.4", "3.7", "union"
+    ]
+
+
 # An explicit feature whose label is not a plain "Label. Body" sentence:
 # the entry's text, then the label and the body the parser reads from it.
 _LABEL_FORMS = (

@@ -30,9 +30,10 @@ capitalised word ("3.4 Isolation slot"), a unit is lower case or a
 symbol ("3.5 ms", "3.3 V"). Two such labels establish the numbering, and
 neighbouring numbered entries then help distinguish an ID such as "3.4
 pH compensation" from a measurement or a decimal at the beginning of a
-wrapped line. Where neither reading is established, every bullet stays a
-feature with its text whole. The heading's spelling never decides
-between the two.
+wrapped line. A unit written with a capital ("3.3 MHz-wide", "3.3 RPM",
+"3.3 Vdc") is not such a label and establishes nothing. Where neither
+reading is established, every bullet stays a feature with its text
+whole. The heading's spelling never decides between the two.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -168,6 +169,28 @@ _UNIT_RE = re.compile(
     r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V(?:AC|DC)?|A|W|F|H|N|J|K|C|S|T|"
     r"\u03a9|B|bps|m))"
     r"|Torr|Ohms?)(?![\w-])"
+)
+# Every way a unit is written with a capital, for the one question where
+# missing a unit loses a query: whether two decimals number the list at
+# all. Beyond the symbols above it takes a qualified symbol ("Vdc",
+# "Vrms"), the remaining SI symbols and their products ("Wh", "Nm",
+# "MeV"), binary and bit sizes ("GiB", "Mbit"), units abbreviated in
+# capitals ("RPM", "PSI"), a unit's own name ("Volt", "Kilohertz"), and
+# any of these joined to a modifier ("MHz-wide"). A token that is also an
+# ordinary label word or acronym ("Second", "Kelvin", "Amp", "HP", "LSB")
+# is left out: it reads as a label, as it does anywhere else.
+_CAPITAL_UNIT_RE = re.compile(
+    r"(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V(?:AC|DC|RMS|rms|dc|ac|pk|pp)?|"
+    r"[AW](?:rms|dc|ac|pk)?|F|H|N|J|K|C|S|T|\u03a9|B|bps|m|"
+    r"Wh|Ah|VA|Wb|Bq|Gy|Sv|eV|Da|Nm|rad|bit|b|iB)"
+    r"|L|Torr|Gauss|Celsius|Fahrenheit"
+    r"|(?:Kilo?|Mega?|Giga|Tera|Milli|Micro|Nano|Pico)"
+    r"(?:volt|watt|hertz|ohm|farad|amp(?:ere)?|pascal|joule|newton|"
+    r"tesla|henry|coulomb|met(?:er|re)|second|gram|lit(?:er|re)|torr)s?"
+    r"|(?:Volt|Watt|Ohm|Farad|Ampere|Pascal|Decibel)s?|Hertz"
+    r"|RPM|PSI[AG]?|KSI|BTU|MPH|KPH|FP[SM]|GP[MH]|S?CFM|SCCM|PP[MB]|"
+    r"[KMG]SPS)"
+    r"(?P<modifier>(?:-[a-z]+)+)?(?![\w-])"
 )
 _MAX_LABEL_LEN = 90
 
@@ -343,6 +366,21 @@ def _label_led(text: str) -> bool:
     return text[:1].isupper() and not _UNIT_RE.match(text)
 
 
+def _capital_unit_led(text: str) -> bool:
+    """Whether a capitalised opening is a unit in any of its spellings.
+
+    Asked only of the bullets that would establish a numbering. There a
+    unit taken for a label turns every unnumbered bullet into a note and
+    drops its query, so the test is wider than the symbol list. One
+    letter before a hyphen names a shape ("T-slot", "H-bridge"), not a
+    unit with a modifier.
+    """
+    unit = _CAPITAL_UNIT_RE.match(text.lstrip("*"))
+    return bool(unit) and (
+        not unit["modifier"] or unit.start("modifier") > 1
+    )
+
+
 def _explicit_intake_number(
     entry: re.Match, *, mixed: bool, numbered_inventory: bool = False
 ) -> bool:
@@ -438,8 +476,12 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                 if _explicit_intake_number(entry, mixed=True):
                     marked_bullet = True
                     continue
-                if _label_led(entry["rest"]) and _explicit_intake_number(
-                    entry, mixed=False, numbered_inventory=True
+                if (
+                    _label_led(entry["rest"])
+                    and not _capital_unit_led(entry["rest"])
+                    and _explicit_intake_number(
+                        entry, mixed=False, numbered_inventory=True
+                    )
                 ):
                     label_led_ids.add(entry["ident"])
                 if _numbered_sentence_label(entry["rest"]):
@@ -477,9 +519,10 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
 
     # Two distinct label-led IDs corroborate each other, so the list's
     # other bullets are notes on them, labelled or not. A decimal followed
-    # by a unit establishes nothing: that bullet keeps its measurement and
-    # its neighbours stay features. A list numbered throughout needs only
-    # distinct IDs and one label outside the unit symbols.
+    # by a unit, in any spelling, establishes nothing: that bullet keeps
+    # its measurement and its neighbours stay features. A list numbered
+    # throughout needs only distinct IDs and one label outside the unit
+    # symbols.
     consistently_numbered = (
         len(plain_numbered_ids) > 1
         and len(plain_numbered_ids) == len(bullet_starts)
