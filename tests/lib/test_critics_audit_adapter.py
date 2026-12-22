@@ -334,6 +334,50 @@ def test_cli_literal_json_example_preserves_failed_corpus_audit(tmp_path, capsys
     assert [flag.type for flag in audit.critical_flags] == ["audit_not_clean"]
 
 
+@pytest.mark.parametrize(
+    ("declaration", "expected_verdict"),
+    [
+        pytest.param(
+            "1.  Corpus audit\n\n    **audit_clean: false.**",
+            Verdict.BLOCK, id="list-paragraph",
+        ),
+        pytest.param(
+            "1.  ## Previous audit\n\n    **audit_clean: true.**\n\n**audit_clean: false.**",
+            Verdict.BLOCK, id="after-list-history",
+        ),
+        pytest.param(
+            "**audit_clean: true.**\n\n> The previous audit reported\n**audit_clean: false.**",
+            Verdict.ADVANCE, id="lazy-blockquote",
+        ),
+        pytest.param(
+            "**audit_clean: true.**\n\n<!-- Previous audit\n**audit_clean: false.**\n-->",
+            Verdict.ADVANCE, id="html-comment",
+        ),
+        pytest.param(
+            "**audit_clean: true.**\n\nPrevious audit <!--\n**audit_clean: false.**\n-->",
+            Verdict.ADVANCE, id="inline-html-comment",
+        ),
+    ],
+)
+def test_cli_corpus_verdict_uses_markdown_context(tmp_path, capsys, declaration, expected_verdict):
+    chapter = shutil.copytree(MEMOIR_EXAMPLE_DIR, tmp_path / "chapter", symlinks=True)
+    audit_dir = chapter / "00-introduction.1.corpus-audit"
+    verdict = audit_dir / "verdict.md"
+    original = verdict.read_text()
+    assert "**audit_clean: true.**" in original
+    verdict.write_text(original.replace("**audit_clean: true.**", declaration))
+
+    assert main([str(chapter / "00-introduction.1")]) == 0
+    captured = capsys.readouterr()
+    assert "skipping unparsable critic dir" not in captured.err
+    assert f"verdict (aggregate()): {expected_verdict.name}" in captured.out
+    assert "41 / 41" in captured.out
+    flags = _load_quietly(audit_dir).critical_flags
+    assert [flag.type for flag in flags] == (
+        ["audit_not_clean"] if expected_verdict == Verdict.BLOCK else []
+    )
+
+
 def test_cli_list_nested_provisional_scorecard(tmp_path, capsys):
     example = EXAMPLES_ROOT / "ip-uspto-provisional" / "examples" / "acme-widget-prov"
     version_dir = tmp_path / "acme-widget-prov.1"

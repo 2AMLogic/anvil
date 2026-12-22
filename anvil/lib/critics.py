@@ -100,7 +100,11 @@ import sys
 import warnings
 from itertools import chain
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from markdown_it.rules_block import StateBlock
+    from markdown_it.tree import SyntaxTreeNode
 
 from anvil.lib.review_schema import (
     AggregatedReview,
@@ -852,43 +856,17 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     )
 
 
-# The ``audit_clean`` verdict line the audit commands write to verdict.md.
-# The commands' prose spells it three ways — ``**audit_clean: true.**``,
-# ``**audit_clean: TRUE**`` and `` `audit_clean: true` `` — so the label,
-# the value and any wrapping emphasis or backticks are tolerated. The field
-# must occupy the whole line, apart from Markdown list or heading markup.
-_MARKDOWN_LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+"
+# Match a whole rendered field line after Markdown resolves its container
+# and inline formatting, including the audit commands' bold and code spellings.
 _AUDIT_CLEAN_LINE = re.compile(
-    rf"^[ ]{{0,3}}(?:{_MARKDOWN_LIST_MARKER}|#{{1,6}}[ \t]+)*"
-    r"[*_`]*audit_clean[*_`]*[ \t]*:[ \t*_`]*(true|false)"
-    r"[*_`]*(?:\.[*_`]*)?(?:[ \t]+#+)?[ \t]*$",
+    r"^[ \t]*audit_clean[ \t]*:[ \t]*(true|false)\.?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
-_SECTION_HEADING = re.compile(r"[ ]{0,3}(#{1,6})(?:[ \t]+([^\n]*))?")
-_SETEXT_UNDERLINE = re.compile(r"[ ]{0,3}(=+|-+)[ \t]*")
-# The paragraph above a Setext underline supplies the title. Exclude lines
-# that begin a quote, list, rule or fence, as well as indented code.
-_SETEXT_TITLE_LINE = re.compile(
-    rf"[ ]{{0,3}}(?!(?:>|{_MARKDOWN_LIST_MARKER}|(?:[-*_][ \t]*){{3,}}$|`{{3,}}|~{{3,}}))"
-    r"\S[^\n]*"
-)
-_VERDICT_HEADING = re.compile(
-    r"[*_`]*(?:(current)[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*",
-    re.IGNORECASE,
-)
-_AUDIT_NOTES_HEADING = re.compile(r"[*_`]*notes?\b", re.IGNORECASE)
+_VERDICT_HEADING = re.compile(r"(?:(current)[ \t]+)?verdict[ \t]*:?", re.IGNORECASE)
+_AUDIT_NOTES_HEADING = re.compile(r"notes?\b", re.IGNORECASE)
 _AUDIT_HISTORY_HEADING = re.compile(
-    r"[*_`]*(?:history|historical|previous|prior|earlier|(?:audit|verdict)[ \t]+history)\b",
+    r"(?:history|historical|previous|prior|earlier|(?:audit|verdict)[ \t]+history)\b",
     re.IGNORECASE,
-)
-
-# A closed fenced code block, including a fence that starts a list item.
-# An unclosed fence can be a stray marker before the actual verdict.
-_FENCED_BLOCK = re.compile(
-    rf"^[ \t]*(?:{_MARKDOWN_LIST_MARKER})*(?:(`{{3,}})[^`\n]*|(~{{3,}})[^\n]*)\n"
-    r"(?:.*\n)*?"
-    r"[ \t]*(?:\1`*|\2~*)[ \t]*$",
-    re.MULTILINE,
 )
 
 # CriticalFlag type the adapter raises for ``audit_clean: false``. The
@@ -897,64 +875,95 @@ _FENCED_BLOCK = re.compile(
 AUDIT_NOT_CLEAN_FLAG_TYPE = "audit_not_clean"
 
 
-def _audit_section_headings(verdict_md: str) -> Iterator[tuple[int, int, str]]:
-    """Yield the offset, level and title of each ATX or Setext heading."""
-    offset = 0
-    paragraph_start = 0
-    paragraph: list[str] = []
-    for line in verdict_md.splitlines(keepends=True):
-        text = line.rstrip("\n")
-        atx = _SECTION_HEADING.fullmatch(text)
-        underline = _SETEXT_UNDERLINE.fullmatch(text)
-        if atx:
-            yield offset, len(atx.group(1)), atx.group(2) or ""
-            paragraph.clear()
-        elif underline:
-            if paragraph:
-                level = 1 if underline.group(1).startswith("=") else 2
-                yield paragraph_start, level, " ".join(paragraph)
-            paragraph.clear()
-        elif _SETEXT_TITLE_LINE.fullmatch(text):
-            if not paragraph:
-                paragraph_start = offset
-            paragraph.append(text.strip())
+def _verdict_fence(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Skip a fenced example. A stray opener in a legacy verdict hides only itself."""
+    from markdown_it.rules_block import fence
+
+    if not fence(state, start, end, silent):
+        return False
+    if not silent:
+        token = state.tokens[-1]
+        # CommonMark includes the opener and any closer in the source map,
+        # but only the intervening lines in content (input is newline-terminated).
+        if state.line - start == 1 + token.content.count("\n"):
+            state.line = start + 1
+            token.map = [start, state.line]
+            token.content = ""
+    return True
+
+
+def _verdict_text(inline: SyntaxTreeNode) -> str:
+    """Read the paragraph or heading's field text, including explicit inline code."""
+    parts = []
+    for child in inline.children:
+        if child.type in {"text", "code_inline"}:
+            parts.append(child.content)
+        elif child.type in {"em", "strong"}:
+            parts.append(_verdict_text(child))
+        elif child.type in {"softbreak", "hardbreak"}:
+            parts.append("\n")
+        elif child.type == "html_inline" and child.content.startswith("<!--"):
+            continue
         else:
-            paragraph.clear()
-        offset += len(line)
+            # Links, images and other markup aren't field declarations.
+            parts.append(f"<{child.tag}>")
+    return "".join(parts)
 
 
 def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
     """Yield nonhistorical sections with their inherited verdict priority."""
-    historical, auxiliary, ordinary, verdict, current_verdict = range(5)
-    # Each entry gives the heading level and the priority its children inherit.
-    parents: list[tuple[int, int]] = []
-    start = 0
-    priority = ordinary
-    for index, (heading_start, level, title) in enumerate(
-        _audit_section_headings(verdict_md)
-    ):
-        section = verdict_md[start:heading_start]
-        if priority != historical:
-            yield priority, section
-        start = heading_start
-        is_title = index == 0 and level == 1 and not section.strip()
-        while parents and parents[-1][0] >= level:
-            parents.pop()
-        priority = parents[-1][1] if parents else ordinary
-        verdict_heading = _VERDICT_HEADING.fullmatch(title)
-        if _AUDIT_HISTORY_HEADING.match(title):
-            priority = historical
-        elif priority not in (historical, auxiliary):
-            if verdict_heading and verdict_heading.group(1):
-                priority = current_verdict
-            elif verdict_heading and not is_title:
-                priority = max(priority, verdict)
-            elif not is_title and _AUDIT_NOTES_HEADING.match(title):
-                priority = auxiliary
+    from markdown_it import MarkdownIt
+    from markdown_it.tree import SyntaxTreeNode
 
-        parents.append((level, priority))
-    if priority != historical:
-        yield priority, verdict_md[start:]
+    parser = MarkdownIt("commonmark")
+    parser.block.ruler.at(
+        "fence", _verdict_fence, {"alt": ["paragraph", "reference", "blockquote", "list"]}
+    )
+    document = SyntaxTreeNode(parser.parse(verdict_md + "\n"))
+    historical, auxiliary, ordinary, verdict, current_verdict = range(5)
+    preamble: list[str] = []
+    sections = [(ordinary, preamble)]
+
+    def collect(container: SyntaxTreeNode, priority: int, lines: list[str]) -> None:
+        # List items inherit their enclosing section. A heading inside one
+        # item applies only within it, even when another item follows.
+        parents = [(0, priority)]
+        for block in container.children:
+            if block.type in {"ordered_list", "bullet_list"}:
+                for item in block.children:
+                    collect(item, priority, lines)
+            elif block.type == "paragraph":
+                lines.append(_verdict_text(block.children[0]))
+            elif block.type == "heading":
+                level = int(block.tag[1:])
+                content = _verdict_text(block.children[0])
+                title = " ".join(content.split())
+                is_title = (
+                    container is document and level == 1
+                    and len(sections) == 1 and not any(lines)
+                )
+                while parents[-1][0] >= level:
+                    parents.pop()
+                priority = parents[-1][1]
+                verdict_heading = _VERDICT_HEADING.fullmatch(title)
+                if _AUDIT_HISTORY_HEADING.match(title):
+                    priority = historical
+                elif priority not in (historical, auxiliary):
+                    if verdict_heading and verdict_heading.group(1):
+                        priority = current_verdict
+                    elif verdict_heading and not is_title:
+                        priority = max(priority, verdict)
+                    elif not is_title and _AUDIT_NOTES_HEADING.match(title):
+                        priority = auxiliary
+
+                parents.append((level, priority))
+                lines = [content]  # A field can itself be a heading.
+                sections.append((priority, lines))
+
+    collect(document, ordinary, preamble)
+    for priority, lines in sections:
+        if priority != historical:
+            yield priority, "\n".join(lines)
 
 
 def _read_audit_clean(critic_dir: Path, summary_blocks: Iterable[dict]) -> Optional[bool]:
@@ -980,10 +989,9 @@ def _read_audit_clean(critic_dir: Path, summary_blocks: Iterable[dict]) -> Optio
     verdict_path = critic_dir / "verdict.md"
     if not verdict_path.exists():
         return None
-    verdict_md = _FENCED_BLOCK.sub("\n", verdict_path.read_text())
     best_value = None
     best_priority = -1
-    for priority, section in _ranked_audit_sections(verdict_md):
+    for priority, section in _ranked_audit_sections(verdict_path.read_text()):
         values = _AUDIT_CLEAN_LINE.findall(section)
         if values and priority > best_priority:
             best_value = all(value.lower() == "true" for value in values)
