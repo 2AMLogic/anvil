@@ -1,9 +1,6 @@
 """Input-mode resolution for `anvil:diff` (issue #925).
 
-Resolves the three documented input modes to a concrete pair of files to
-diff, WITHOUT reading their content (that stays the CLI's job — this
-module is filesystem-shape-only, mirroring ``anvil.lib.critics
-.discover_critics``'s "discovery does not parse the payload" split):
+Resolves the inputs to the three documented diff modes.
 
 1. **Version dirs** — ``resolve_version_pair`` resolves ``{thread}.{N}``
    vs ``{thread}.{N+1}`` through ``anvil.lib.latest_resolution
@@ -14,7 +11,16 @@ module is filesystem-shape-only, mirroring ``anvil.lib.critics
    the ``emit/cleaned.txt`` a deslop thread wrote, surfacing
    ``emit/rationale.md`` when present.
 3. **Two arbitrary files** — the escape hatch; the CLI just diffs two
-   paths directly and never touches this module.
+   paths directly and checks the export destination here.
+
+It also owns the **output guard** (issue #1628). The CLI's one write is
+the operator-chosen ``--out`` HTML export, and an ``--out`` that named an
+input used to be written anyway -- the compared draft became
+``<!DOCTYPE html>`` and the run exited 0. Knowing which paths are inputs
+is this module's job, so the guard lives here: ``version_dir_inputs`` /
+``deslop_inputs`` name the protected paths for a mode and
+``check_output_path`` refuses a destination that is one of them, or lies
+inside one, before anything is written.
 
 For a TeX thread the "file" of mode 1 is a tree: ``resolve_tex_tree``
 walks the entry file's ``\\input``/``\\include`` children through
@@ -31,9 +37,10 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from anvil.lib.body_resolution import FIXED_BODY_NAMES
 from anvil.lib.latest_resolution import resolve_latest
@@ -41,6 +48,9 @@ from anvil.lib.tex_includes import TexInclude, resolve_tex_inputs
 
 __all__ = [
     "VersionPairError",
+    "OutputConflictError",
+    "OutputInspectionError",
+    "ProtectedInput",
     "TexSource",
     "TexTree",
     "FilePair",
@@ -49,6 +59,9 @@ __all__ = [
     "resolve_version_pair",
     "resolve_version_dir",
     "resolve_deslop_pair",
+    "version_dir_inputs",
+    "deslop_inputs",
+    "check_output_path",
     "resolve_tex_tree",
     "pair_tex_trees",
 ]
@@ -61,6 +74,39 @@ class VersionPairError(ValueError):
     missing, or what flag to pass) -- this is a "clean error", not a
     crash; the CLI turns it into a one-line stderr message + exit 1.
     """
+
+
+class OutputConflictError(ValueError):
+    """Raised when an ``--out`` destination is, or lies inside, an input.
+
+    Carries a message naming both the destination and the input it
+    collides with. Like :class:`VersionPairError` it is a "clean error":
+    the CLI prints it on stderr and exits 1 with nothing written.
+    """
+
+
+class OutputInspectionError(ValueError):
+    """Raised when the export guard cannot inspect a protected path."""
+
+
+@dataclass(frozen=True)
+class ProtectedInput:
+    """One path an ``--out`` export must not land on (issue #1628).
+
+    ``role`` is the operator-facing description printed beside the path
+    in the refusal message ("left input file", "selected version
+    directory", ...).
+    ``tree=False`` protects exactly ``path``; ``tree=True`` protects
+    ``path`` and everything at or under it, so a *new* file inside an
+    immutable version dir or critic sibling is refused too.
+    ``case_probe`` is an existing sibling used to check filename case
+    lookup when the protected file has yet to be created.
+    """
+
+    path: Path
+    role: str
+    tree: bool = False
+    case_probe: Optional[Path] = None
 
 
 _VERSION_DIR_RE = re.compile(r"^(?P<slug>.+)\.(?P<n>\d+)$")
@@ -248,6 +294,14 @@ def resolve_version_dir(version_dir: Path) -> Path:
     return version_dir
 
 
+def _deslop_cleaned(thread_dir: Path) -> Path:
+    return Path(thread_dir) / "emit" / "cleaned.txt"
+
+
+def _deslop_rationale(thread_dir: Path) -> Path:
+    return Path(thread_dir) / "emit" / "rationale.md"
+
+
 def resolve_deslop_pair(
     thread_dir: Path, origin: Path
 ) -> Tuple[Path, Path, Optional[Path]]:
@@ -268,7 +322,7 @@ def resolve_deslop_pair(
     thread_dir = Path(thread_dir)
     origin = Path(origin)
 
-    cleaned = thread_dir / "emit" / "cleaned.txt"
+    cleaned = _deslop_cleaned(thread_dir)
     if not cleaned.is_file():
         raise VersionPairError(
             f"{cleaned} does not exist -- run the deslop `emit` step first"
@@ -276,8 +330,267 @@ def resolve_deslop_pair(
     if not origin.is_file():
         raise VersionPairError(f"origin file not found: {origin}")
 
-    rationale = thread_dir / "emit" / "rationale.md"
+    rationale = _deslop_rationale(thread_dir)
     return origin, cleaned, (rationale if rationale.is_file() else None)
+
+
+# ---------------------------------------------------------------------------
+# Output guard (issue #1628)
+# ---------------------------------------------------------------------------
+
+
+def _sibling_dirs(version_dir: Path) -> List[Path]:
+    """Every existing ``<version_dir>.<tag>/`` directory next to it.
+
+    Same shape rule as ``anvil.lib.critics.discover_critics`` (one tag
+    segment, so ``acme.2.1`` and ``acme.20`` are not siblings of
+    ``acme.2``) but WITHOUT its "holds a recognizable review" filter:
+    ``anvil/lib/snippets/version_layout.md`` makes every
+    ``<thread>.{N}.<tag>/`` sibling immutable once written -- critic,
+    pre-draft and terminal alike -- so a payload-less or malformed one is
+    protected as well. An inspection error leaves the export unsafe.
+    """
+
+    found: List[Path] = []
+    parent = version_dir.parent
+    try:
+        children = sorted(parent.iterdir())
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot list directory {parent}: {exc.strerror or exc}"
+        ) from exc
+
+    version_name = version_dir.name
+    version_entry = _stat_if_present(version_dir, follow_symlinks=False)
+    entry_names = {child.name for child in children}
+    for child in children:
+        stem, _, tag = child.name.rpartition(".")
+        if stem in ("", ".", "..") or not tag:
+            continue
+        if stem != version_name:
+            # Ask the filesystem whether the two spellings look up the same
+            # entry. Distinct entries can be links to the same version.
+            if version_entry is None or {stem, version_name} <= entry_names:
+                continue
+            stem_entry = _stat_if_present(parent / stem, follow_symlinks=False)
+            if stem_entry is None or not os.path.samestat(version_entry, stem_entry):
+                continue
+        try:
+            if stat.S_ISDIR(child.stat().st_mode):
+                found.append(child)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise OutputInspectionError(
+                f"cannot inspect {child}: {exc.strerror or exc}"
+            ) from exc
+    return found
+
+
+def version_dir_inputs(
+    version_dir: Path, *, resolved_dir: Optional[Path] = None
+) -> List[ProtectedInput]:
+    """The protected trees for one selected version dir.
+
+    The version dir itself and each of its ``<version_dir>.<tag>/``
+    siblings. When ``version_dir`` is a ``.latest`` pin (a symlink --
+    ``resolve_version_pair`` returns the pin, not its target) the
+    directory it resolves to and *that* directory's siblings are listed
+    too: ``acme.latest`` -> ``acme.2`` makes ``acme.2.review`` an input
+    even when no ``acme.latest.review`` link exists. Pass the directory
+    already resolved for the body and review as ``resolved_dir`` so those
+    inputs stay protected even if the pin advances during the run.
+
+    Siblings are protected whether or not this run reads them (i.e. also
+    under ``--no-review-overlay``): the flag chooses what is rendered, not
+    which directories the framework treats as immutable.
+    """
+
+    version_dir = Path(version_dir)
+    inputs: List[ProtectedInput] = []
+    candidates = [version_dir]
+    resolved = (
+        Path(resolved_dir) if resolved_dir is not None
+        else Path(os.path.realpath(version_dir))
+    )
+    if resolved.absolute() != version_dir.absolute():
+        candidates.append(resolved)
+    for candidate in candidates:
+        inputs.append(
+            ProtectedInput(candidate, "selected version directory", tree=True)
+        )
+        for sibling in _sibling_dirs(candidate):
+            inputs.append(
+                ProtectedInput(
+                    sibling, f"sibling directory of {candidate.name}", tree=True
+                )
+            )
+    return inputs
+
+
+def deslop_inputs(thread_dir: Path, origin: Path) -> List[ProtectedInput]:
+    """The protected files for a deslop run: origin, cleaned, rationale.
+
+    ``emit/rationale.md`` is listed whether or not it exists. It is the
+    slot this viewer reads rationale from, so HTML exported there would be
+    parsed as rationale bullets by the next run (and overwritten by the
+    next deslop ``emit``). The rest of the scratch thread is not an input:
+    an export beside ``emit/`` stays available. The two ``emit/`` paths
+    come from the same helpers ``resolve_deslop_pair`` reads through, so
+    what is protected cannot drift from what is read.
+    """
+
+    cleaned = _deslop_cleaned(thread_dir)
+    return [
+        ProtectedInput(Path(origin), "deslop origin file"),
+        ProtectedInput(cleaned, "deslop cleaned file"),
+        ProtectedInput(
+            _deslop_rationale(thread_dir), "deslop rationale file", case_probe=cleaned
+        ),
+    ]
+
+
+def _stat_if_present(
+    path: Path,
+    *,
+    follow_symlinks: bool = True,
+    absent_errors: tuple[type[OSError], ...] = (FileNotFoundError,),
+) -> Optional[os.stat_result]:
+    try:
+        return path.stat(follow_symlinks=follow_symlinks)
+    except absent_errors:
+        return None
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot inspect {path}: {exc.strerror or exc}"
+        ) from exc
+
+
+def _same_path(a: Path, b: Path, *, case_probe: Optional[Path] = None) -> bool:
+    """Compare file identities, falling back to names for missing paths."""
+
+    # Inspect both paths so a missing export cannot mask an unreadable input.
+    a_stat = _stat_if_present(a)
+    # An unresolved include below a regular file cannot identify an input.
+    b_stat = _stat_if_present(b, absent_errors=(FileNotFoundError, NotADirectoryError))
+    if a_stat is not None and b_stat is not None:
+        return os.path.samestat(a_stat, b_stat)
+
+    a_real = os.path.realpath(a)
+    b_real = os.path.realpath(b)
+    if a_real == b_real:
+        return True
+    if case_probe is None or a_stat is not None or b_stat is not None:
+        return False
+
+    a_parent, a_name = os.path.split(a_real)
+    b_parent, b_name = os.path.split(b_real)
+    return (
+        a_name.casefold() == b_name.casefold()
+        and _same_path(Path(a_parent), Path(b_parent))
+        and _same_path(Path(b_parent), case_probe.parent)
+        and _directory_folds_case(case_probe)
+    )
+
+
+def _directory_folds_case(probe: Path) -> bool:
+    """Check how an existing filename is looked up in its own directory."""
+
+    alternate = probe.with_name(probe.name.swapcase())
+    if not _same_path(probe, alternate):
+        return False
+
+    # Two entries on a case-sensitive filesystem can share an inode.
+    try:
+        names = {entry.name for entry in probe.parent.iterdir()}
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot list directory {probe.parent}: {exc.strerror or exc}"
+        ) from exc
+    return not {probe.name, alternate.name}.issubset(names)
+
+
+def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
+    """Refuse an ``--out`` destination that would write to an input.
+
+    Raises :class:`OutputConflictError` when ``out`` names a protected
+    path or points into a protected tree, including linked directories.
+    Resolve symlinks before applying any following ``..``. Compare the
+    resolved destination and its parents to directories reachable from
+    the protected tree, and compare files by identity to catch aliases
+    such as a hard link in another directory.
+
+    A destination outside every protected path returns ``None``; nothing
+    is created, opened or written here either way.
+    """
+
+    out = Path(out)
+    resolved = Path(os.path.realpath(out))
+    ancestors = resolved.parents
+    destination_ids = None
+    for item in protected:
+        path, role = item.path, item.role
+        if _same_path(resolved, path, case_probe=item.case_probe):
+            relation = "it is"
+        elif not item.tree:
+            continue
+        elif any(_same_path(ancestor, path) for ancestor in ancestors):
+            relation = "it is inside"
+        else:
+            if destination_ids is None:
+                destination_ids = set()
+                for candidate in (resolved, *ancestors):
+                    info = _stat_if_present(candidate)
+                    if info is not None:
+                        destination_ids.add((info.st_dev, info.st_ino))
+            match = _matching_tree_path(resolved, path, destination_ids)
+            if match is None:
+                continue
+            alias, kind = match
+            relation = "it is"
+            if kind == "directory" and not _same_path(resolved, alias):
+                relation = "it is inside"
+            path, role = alias, f"{kind} inside {path}"
+        raise OutputConflictError(
+            f"refusing to write --out {out}: {relation} {path} "
+            f"({role}), an input of this diff. anvil:diff never "
+            "writes to an input path -- pass a different --out location."
+        )
+
+
+def _matching_tree_path(
+    out: Path, tree: Path, destination_ids: set[Tuple[int, int]]
+) -> Optional[Tuple[Path, str]]:
+    """Find a protected file or directory that the export would write to or under."""
+
+    def on_error(exc: OSError) -> None:
+        raise OutputInspectionError(
+            f"cannot list directory {exc.filename or tree}: {exc.strerror or exc}"
+        ) from exc
+
+    # Follow linked subdirectories so their files are protected under all
+    # names. Prune directories already visited to break symlink cycles.
+    visited = set()
+    for directory, subdirectories, filenames in os.walk(
+        tree, topdown=True, onerror=on_error, followlinks=True
+    ):
+        directory_path = Path(directory)
+        directory_stat = _stat_if_present(directory_path)
+        if directory_stat is None:
+            subdirectories.clear()
+            continue
+        identity = (directory_stat.st_dev, directory_stat.st_ino)
+        if identity in visited:
+            subdirectories.clear()
+            continue
+        visited.add(identity)
+        for filename in filenames:
+            path = directory_path / filename
+            if _same_path(out, path):
+                return path, "file"
+        if identity in destination_ids:
+            return directory_path, "directory"
+    return None
 
 
 # ---------------------------------------------------------------------------
