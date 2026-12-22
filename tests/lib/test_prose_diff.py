@@ -9,8 +9,10 @@ Covers the word-level diff engine and the self-contained HTML renderer:
 - insertions and deletions render on the correct side only;
 - non-ASCII / emoji tokens tokenize and diff without raising;
 - the rendered HTML is self-contained (no CDN `<link>`/`<script src="http">`);
-- the overlay note rendering (anchored + unanchored) and stdlib-only
-  import discipline.
+- the overlay note rendering (anchored + unanchored), every note shown
+  exactly once -- inline only when its line has a row in that pane, else
+  in that side's document-level section with its location (issue #1651);
+- stdlib-only import discipline.
 
 Test filename is distinct per the #58 packaging convention.
 """
@@ -188,6 +190,72 @@ def test_render_html_overlay_anchored_and_unanchored() -> None:
     assert "passive voice" in page
     assert "dim 9 score" in page
     assert "Document-level notes" in page
+
+
+def _rail_and_panes(page: str) -> "tuple[str, str]":
+    """Split a rendered page into (document-level sections, the two panes)."""
+
+    rail, sep, panes = page.partition('<main class="panes">')
+    assert sep, "page has no panes"
+    return rail, panes
+
+
+def test_render_html_note_past_the_last_row_is_document_level() -> None:
+    # Issue #1651: a note whose line has no row in its pane used to be
+    # rendered nowhere -- the inline pass found no row to attach it to and
+    # the document-level section listed only ``line=None`` notes.
+    result = diff_prose("one\ntwo\n", "one\ntwo changed\n")
+    right_overlay = [
+        OverlayNote(
+            line=2,
+            severity="minor",
+            message="on a real row",
+            source="review:review",
+            location="body.md:L2",
+        ),
+        OverlayNote(
+            line=40,
+            severity="major",
+            message="past the end",
+            source="review:review",
+            location="body.md:L40-L42",
+        ),
+    ]
+
+    page = render_html(result, right_overlay=right_overlay)
+    rail, panes = _rail_and_panes(page)
+
+    assert page.count("on a real row") == 1
+    assert "on a real row" in panes
+    assert page.count("past the end") == 1
+    assert "past the end" in rail
+    assert "Document-level notes (after)" in rail
+    assert "Document-level notes (before)" not in rail
+    # The demoted note keeps its location so the passage can still be found.
+    assert "body.md:L40-L42" in rail
+
+
+def test_render_html_document_level_note_without_location_names_its_line() -> None:
+    # Line 2 is blank, so the left pane has rows 1 and 3 only.
+    result = diff_prose("a\n\nb\n", "a\n\nb\n")
+    assert [ln.line for ln in result.left.lines] == [1, 3]
+    left_overlay = [
+        OverlayNote(
+            line=2,
+            severity="warning",
+            message="note on a rowless line",
+            source="rhetoric_lint",
+        )
+    ]
+
+    page = render_html(result, left_overlay=left_overlay)
+    rail, panes = _rail_and_panes(page)
+
+    assert page.count("note on a rowless line") == 1
+    assert "note on a rowless line" in rail
+    assert "Document-level notes (before)" in rail
+    assert "line 2" in rail
+    assert "note on a rowless line" not in panes
 
 
 def test_render_html_no_overlay_degrades_gracefully() -> None:
@@ -405,6 +473,29 @@ def test_render_files_html_anchors_a_note_inside_its_own_file() -> None:
         right_pane,
         re.DOTALL,
     )
+
+
+def test_render_files_html_shows_every_unanchored_note_once() -> None:
+    past_end = OverlayNote(line=9, severity="warning", message="past end", source="test")
+    absent = OverlayNote(line=1, severity="info", message="no pane", source="test")
+
+    page = render_files_html(
+        [
+            _file("a\n", "a\n", "main.tex"),
+            FileDiff(
+                diff_prose("gone\n", "new\n"),
+                "added.tex",
+                left_present=False,
+                left_overlay=[absent],
+                right_overlay=[past_end],
+            ),
+        ]
+    )
+
+    assert page.count("past end") == 1
+    assert page.count("no pane") == 1
+    rail = page.split("<main")[0]
+    assert "past end" in rail and "no pane" in rail
 
 
 def test_render_files_html_is_self_contained_and_escapes_paths() -> None:

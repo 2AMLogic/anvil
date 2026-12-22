@@ -18,6 +18,10 @@ Covers the acceptance criteria + test plan from the issue:
   concatenated body from all three children.
 - Regression: a single-file thread (no ``\input``/``\include``) resolves
   to just ``main.tex`` — the body degrades to the master alone.
+
+``flatten_tex_inputs`` (issue #1634) is covered at the end: each
+``\input``/``\include`` is expanded where it stands, so the flattened text
+is in reading order and every line maps back to its file and line.
 """
 
 from __future__ import annotations
@@ -26,7 +30,12 @@ from pathlib import Path
 
 import pytest
 
-from anvil.lib.tex_includes import ResolvedTex, resolve_tex_inputs
+from anvil.lib.tex_includes import (
+    ResolvedTex,
+    SourceLine,
+    flatten_tex_inputs,
+    resolve_tex_inputs,
+)
 
 
 def _write(p: Path, text: str) -> Path:
@@ -324,3 +333,199 @@ def test_decode_errors_policy_applies_to_walk_and_body(tmp_path):
     assert result.files == [master, child]
     assert result.body == "caf\ufffd\n\\input{child}\n\nol\ufffd\n"
     assert not result.has_missing
+
+
+# ---------------------------------------------------------------------------
+# Reading-order flattening with a per-line source map (issue #1634)
+# ---------------------------------------------------------------------------
+
+
+def _origins(flat):
+    """``(file name, source line, text)`` for every flattened line."""
+    out = []
+    offset = 0
+    for line in flat.text.splitlines(keepends=True):
+        origin = flat.origin_at(offset)
+        out.append((origin.path.name, origin.lineno, line.rstrip("\n")))
+        offset += len(line)
+    return out
+
+
+def test_flatten_single_file_is_identity(tmp_path):
+    r"""No ``\input`` to expand: the text is the master's, line for line."""
+    text = "\\section{A}\n\nBody one.\nBody two.\n"
+    master = _write(tmp_path / "main.tex", text)
+    flat = flatten_tex_inputs(master)
+    assert flat.text == text
+    assert [f.name for f in flat.files] == ["main.tex"]
+    assert [(o.path.name, o.lineno) for o in flat.origins] == [
+        ("main.tex", n) for n in range(1, 5)
+    ]
+
+
+def test_flatten_places_child_at_the_include_site(tmp_path):
+    r"""Master text after an ``\input`` follows the child, as a reader meets it."""
+    _write(tmp_path / "sections" / "intro.tex", "Intro one.\nIntro two.\n")
+    master = _write(
+        tmp_path / "main.tex", "Before.\n\\input{sections/intro}\nAfter.\n"
+    )
+    flat = flatten_tex_inputs(master)
+    assert _origins(flat) == [
+        ("main.tex", 1, "Before."),
+        ("intro.tex", 1, "Intro one."),
+        ("intro.tex", 2, "Intro two."),
+        ("main.tex", 3, "After."),
+    ]
+    # ``ResolvedTex.body`` is whole files end to end, so the master's
+    # closing text precedes the child there.
+    body = resolve_tex_inputs(master).body
+    assert body.index("After.") < body.index("Intro one.")
+
+
+def test_flatten_nested_include_keeps_reading_order(tmp_path):
+    r"""A child's own ``\input`` is expanded inside the child."""
+    _write(tmp_path / "sections" / "details.tex", "Details.\n")
+    _write(
+        tmp_path / "sections" / "method.tex",
+        "Method head.\n\\input{sections/details}\nMethod tail.\n",
+    )
+    master = _write(tmp_path / "main.tex", "\\input{sections/method}\nEnd.\n")
+    flat = flatten_tex_inputs(master)
+    assert _origins(flat) == [
+        ("method.tex", 1, "Method head."),
+        ("details.tex", 1, "Details."),
+        ("method.tex", 3, "Method tail."),
+        ("main.tex", 2, "End."),
+    ]
+    assert [f.name for f in flat.files] == ["main.tex", "method.tex", "details.tex"]
+
+
+def test_inline_include_preserves_text_and_each_fragments_origin(tmp_path):
+    r"""Text sharing a line with an ``\input`` stays on that source line."""
+    _write(tmp_path / "mid.tex", "Middle.\n")
+    master = _write(tmp_path / "main.tex", "Lead \\input{mid} trail.\n")
+    flat = flatten_tex_inputs(master)
+    assert flat.text == "Lead Middle. trail.\n"
+    for word, filename in [("Lead", "main.tex"), ("Middle", "mid.tex"), ("trail", "main.tex")]:
+        assert flat.origin_at(flat.text.index(word)) == SourceLine(tmp_path / filename, 1)
+
+
+@pytest.mark.parametrize("ending", ["", "\n"])
+def test_inline_child_comment_ends_before_master_resumes(tmp_path, ending):
+    _write(tmp_path / "mid.tex", "Middle. % comment" + ending)
+    master = _write(tmp_path / "main.tex", r"Lead \input{mid} trail.")
+    flat = flatten_tex_inputs(master)
+    assert flat.text == "Lead Middle. % comment\n trail."
+    assert flat.origin_at(flat.text.index("trail.")) == SourceLine(master, 1)
+
+
+def test_inline_child_paragraph_break_survives(tmp_path):
+    _write(tmp_path / "mid.tex", "Middle.\n\n")
+    master = _write(tmp_path / "main.tex", r"Lead \input{mid} trail.")
+    assert flatten_tex_inputs(master).text == "Lead Middle.\n\n trail."
+
+
+def test_flatten_keeps_a_childs_own_blank_lines(tmp_path):
+    """A child's paragraph breaks survive; its final newline adds none."""
+    _write(tmp_path / "child.tex", "Para one.\n\nPara two.\n\n")
+    master = _write(tmp_path / "main.tex", "\\input{child}\nAfter.\n")
+    assert flatten_tex_inputs(master).text == "Para one.\n\nPara two.\n\nAfter.\n"
+
+
+def test_flatten_leaves_commented_include_in_place(tmp_path):
+    r"""A commented-out ``\input`` is not expanded."""
+    _write(tmp_path / "sections" / "dead.tex", "Dead section.\n")
+    text = "Live.\n% \\input{sections/dead}\n"
+    master = _write(tmp_path / "main.tex", text)
+    flat = flatten_tex_inputs(master)
+    assert flat.text == text
+    assert [f.name for f in flat.files] == ["main.tex"]
+    assert not flat.missing
+
+
+def test_flatten_leaves_dangling_include_in_place(tmp_path):
+    r"""A missing target is reported and its command text is kept."""
+    text = "Live.\n\\input{sections/gone}\nMore.\n"
+    master = _write(tmp_path / "main.tex", text)
+    flat = flatten_tex_inputs(master)
+    assert flat.text == text
+    assert flat.missing == [("sections/gone", str(master.resolve()))]
+
+
+def test_flatten_cycle_and_repeat_expand_once(tmp_path):
+    """A file reached twice, or through a cycle, is expanded once."""
+    _write(tmp_path / "a.tex", "A body.\n\\input{b}\n")
+    _write(tmp_path / "b.tex", "B body.\n\\input{a}\n")
+    master = _write(tmp_path / "main.tex", "\\input{a}\n\\input{a}\n")
+    flat = flatten_tex_inputs(master)  # must terminate
+    assert [f.name for f in flat.files] == ["main.tex", "a.tex", "b.tex"]
+    assert flat.text.count("A body.") == 1
+    assert flat.text.count("B body.") == 1
+
+
+def test_flatten_agrees_with_resolver_on_files_and_missing(tmp_path):
+    """Both walks apply the same include rules to the same tree."""
+    _write(tmp_path / "sections" / "intro.tex", "Intro.\n")
+    _write(tmp_path / "sections" / "details.tex", "Details.\n")
+    _write(
+        tmp_path / "sections" / "method.tex",
+        "Method.\n\\input{sections/details}\n",
+    )
+    _write(tmp_path / "bare.tex", "Bare.\n")
+    master = _write(
+        tmp_path / "main.tex",
+        "\\input{sections/intro}\n"
+        "\\include{sections/method.tex}\n"
+        "% \\input{sections/commented-out}\n"
+        "\\input bare\n"
+        "\\input{sections/gone}\n",
+    )
+    resolved = resolve_tex_inputs(master)
+    flat = flatten_tex_inputs(master)
+    assert [f.name for f in flat.files] == [
+        "main.tex",
+        "intro.tex",
+        "method.tex",
+        "details.tex",
+        "bare.tex",
+    ]
+    assert flat.files == resolved.files
+    assert flat.missing == resolved.missing
+
+
+def test_flatten_agrees_with_resolver_on_overlapping_commands(tmp_path):
+    r"""A brace-less ``\input`` whose target runs into the next command."""
+    _write(tmp_path / "a\\input.tex", "A body.\n")
+    _write(tmp_path / "b.tex", "B body.\n")
+    master = _write(tmp_path / "main.tex", "\\input a\\input{b}\nEnd.\n")
+    resolved = resolve_tex_inputs(master)
+    flat = flatten_tex_inputs(master)
+    assert [f.name for f in flat.files] == ["main.tex", "a\\input.tex", "b.tex"]
+    assert flat.files == resolved.files
+    assert _origins(flat) == [
+        ("a\\input.tex", 1, "A body."),
+        ("b.tex", 1, "B body."),
+        ("main.tex", 2, "End."),
+    ]
+
+
+def test_flatten_origin_at_and_selected_lines(tmp_path):
+    """Lines are selected by their number in the file they came from."""
+    child = _write(tmp_path / "child.tex", "c1\nc2\n")
+    master = _write(tmp_path / "main.tex", "m1\n\\input{child}\nm3\n")
+    flat = flatten_tex_inputs(master)
+    assert flat.text == "m1\nc1\nc2\nm3\n"
+    assert flat.origin_at(flat.text.index("c2")) == SourceLine(child.resolve(), 2)
+    assert flat.origin_at(flat.text.index("m3")) == SourceLine(master.resolve(), 3)
+    assert flat.selected_lines(lambda text: {1}) == {
+        SourceLine(master.resolve(), 1), SourceLine(child.resolve(), 1)
+    }
+    # The selector sees one file's own text per call.
+    seen = []
+    flat.selected_lines(lambda text: seen.append(text) or ())
+    assert sorted(seen) == ["c1\nc2\n", "m1\n\\input{child}\nm3\n"]
+
+
+def test_flatten_missing_master_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        flatten_tex_inputs(tmp_path / "does-not-exist.tex")

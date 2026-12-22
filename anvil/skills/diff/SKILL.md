@@ -105,11 +105,11 @@ that changed (issue #1663). So when both version dirs resolve to a
 - A single-file paper (no includes) gets the ordinary one-file page and
   verdict.
 
-Review notes are placed as on a single-file page — against the masters'
-block, where their line numbers are read (placing a note by the file its
-evidence span names is #1651's concern) — and the rhetoric lint runs
-over every compared file, so a finding sits in the block it was found
-in.
+Review notes are placed as on a single-file page, against the masters:
+a span naming a master's line is shown beside it, and a span naming an
+included file is a document-level note that keeps it as its location.
+The rhetoric lint runs over every compared file, so a finding sits in
+the block it was found in.
 
 ## Sidecar overlay
 
@@ -120,11 +120,14 @@ it means" becomes one screen:
 - **`.review/` sidecar** (`versions` mode only, unless `--no-review-overlay`):
   every critic sibling of each version dir (`anvil.lib.critics
   .discover_critics` / `load_review`) is translated into per-dimension
-  score notes and per-finding notes. A note anchors to a line when the
-  critic's `evidence_span` carries one (the documented
-  `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`);
-  otherwise it renders as a document-level note in an "unanchored"
-  rail at the top of the page.
+  score notes and per-finding notes. A note sits inline on a line only
+  when the critic's `evidence_span` (the documented
+  `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`)
+  names the body file that pane displays and that pane has a row for
+  the start line. Every other note renders once as a document-level
+  note on its own side at the top of the page. It keeps the original
+  evidence span, including references to included files, lines past
+  the body's end, slides, and PDF pages (#1651).
 - **`rhetoric_lint`** (`--lint {left,right,both,none}`, default
   `right`): runs the deterministic `anvil.lib.rhetoric_lint` pass over
   the selected side(s) and renders each finding inline on the line it
@@ -223,8 +226,9 @@ pattern). Files (per the #58 distinct-filename convention):
   `.latest` symlink case), deslop-pair resolution, TeX tree resolution and
   two-version pairing.
 - `anvil/skills/diff/tests/test_diff_overlay.py` — review-sidecar
-  translation (scores + findings, evidence_span line-anchoring, missing/
-  malformed-sidecar graceful degradation), rhetoric-lint translation.
+  translation (scores + findings, evidence_span line-anchoring only for
+  a span that names the displayed body, missing/malformed-sidecar
+  graceful degradation), rhetoric-lint translation.
 - `anvil/skills/diff/tests/test_diff_server.py` — loopback bind + real
   ephemeral-port fetch (200 + body match), `serve_until_interrupt`'s
   print-then-close contract.
