@@ -282,6 +282,39 @@ class TestFlatReportThreadApply(unittest.TestCase):
                 previous_body,
             )
 
+    def test_apply_rewrites_nested_report_reference_to_flat_thread(self) -> None:
+        with TemporaryDirectory() as td:
+            project = build_flat_report_thread(Path(td), thread="report")
+            (project / "BRIEF.md").write_text(
+                "---\n"
+                "project: acme-q2\n"
+                "audience: []\n"
+                "hard_rules: []\n"
+                "documents:\n"
+                "  - slug: acme-q2\n"
+                "    artifact_type: report\n"
+                "  - slug: summary\n"
+                "    artifact_type: report\n"
+                "---\n\n# Project BRIEF\n",
+                encoding="utf-8",
+            )
+            nested_body = project / "summary" / "summary.1" / "report.md"
+            nested_body.parent.mkdir(parents=True)
+            nested_body.write_text(
+                "See report.1 for the figures.\n", encoding="utf-8"
+            )
+
+            result = orchestrate.run(project, apply=True)
+            self.assertTrue(result.success, result.report)
+            self.assertTrue(
+                (project / "acme-q2" / "acme-q2.1" / "report.md").is_file()
+            )
+            self.assertEqual(
+                nested_body.read_text(encoding="utf-8"),
+                "See acme-q2.1 for the figures.\n",
+            )
+            self.assertFalse(nested_body.with_name("summary.md").exists())
+
     def test_apply_writes_report_artifact_type_into_brief(self) -> None:
         with TemporaryDirectory() as td:
             project = build_flat_report_thread(Path(td))

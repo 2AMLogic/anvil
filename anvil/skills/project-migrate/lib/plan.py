@@ -546,13 +546,12 @@ def _plan_post_283_doc(
                     f"{target.relative_to(inv.project_dir)}"
                 )
 
-    # Cross-thread refs in the renamed bodies (and existing <slug>.md bodies).
+    # Scan slug-named bodies and retained report bodies in place. A flat
+    # sibling can change stems even when this thread keeps its filenames.
+    in_place_body_names = [target_body]
+    if target_body != "report.md":
+        in_place_body_names.append("report.md")
     for version_dir in thread.version_dirs:
-        candidates: List[Path] = []
-        # Already-correct body filename — scan in place.
-        existing = version_dir / target_body
-        if existing.is_file():
-            candidates.append(existing)
         # Bodies we're about to rename in — read from source, but the rewrite
         # is recorded against the target path (the apply step renames first).
         for body_filename in _SKILL_FIXED_BODY_FILENAMES:
@@ -573,7 +572,8 @@ def _plan_post_283_doc(
                         )
                     )
                 continue
-        for body in candidates:
+        for body_filename in in_place_body_names:
+            body = version_dir / body_filename
             refs = _find_cross_thread_refs(body, stems_to_rewrite)
             for old, new, count in refs:
                 plan.content_rewrites.append(
