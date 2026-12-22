@@ -24,7 +24,7 @@ def decodes_to(spelling: str, value: str) -> bool:
         return False
 
 
-def established_root(path: Path, recorded: str) -> str:
+def established_root(path: Path, recorded: str, channel: str) -> str:
     """Check the recorded root against the links the installer wrote.
 
     Rewriting an older manifest can turn a literal backslash into an ordinary
@@ -46,21 +46,30 @@ def established_root(path: Path, recorded: str) -> str:
                 )
                 if match:
                     roots.add(match[1])
-    # Every rewrite of a verbatim root still decodes from the original, so
-    # other disagreements are left to the exact-target checks.
-    originals = [r for r in roots if r != recorded and decodes_to(r, recorded)]
-    if originals:
-        if recorded not in roots and len(originals) == 1:
-            return originals[0]
-    elif observed or all(
-        # With no payload links, no registration may point anywhere else.
-        os.readlink(link).startswith(f"{recorded}/anvil/")
-        for skills in (".claude/skills", ".agents/skills")
-        for link in (path.parent.parent / skills).glob("anvil-*")
-        if link.is_symlink()
-    ):
-        return recorded
-    raise ValueError("cannot establish link_root from the manifest and the fixed payload links")
+    candidates = {r for r in roots if r == recorded or decodes_to(r, recorded)}
+    if len(candidates) > 1:
+        raise ValueError("fixed payload links disagree about link_root")
+    root = next(iter(candidates), recorded)
+
+    # A partial cross-root switch can leave every fixed link pointing at
+    # the destination. A registration can reveal a competing spelling of
+    # the prior root, but cannot by itself establish ownership for removal.
+    for parent, sub in ((".claude", "claude-skills"), (".agents", "codex-skills")):
+        directory = path.parent.parent / parent / "skills"
+        if directory.parent.is_symlink() or directory.is_symlink() or not directory.is_dir():
+            continue
+        for link in directory.iterdir():
+            if not link.name.startswith("anvil-") or not link.is_symlink():
+                continue
+            target = os.readlink(link)
+            if not observed and not target.startswith(f"{recorded}/anvil/"):
+                raise ValueError("cannot establish link_root without fixed payload links")
+            suffix = f"/anvil/{channel}/{sub}/{link.name}"
+            if channel and target.endswith(suffix):
+                other = target[: -len(suffix)]
+                if other != root and (other == recorded or decodes_to(other, recorded)):
+                    raise ValueError(f"cannot establish link_root: conflicting registration {link}")
+    return root
 
 
 def read_manifest(path: Path) -> dict:
@@ -79,7 +88,7 @@ def read_manifest(path: Path) -> dict:
         raise TypeError("expected a JSON object")
     root = data.get("link_root")
     if data.get("mode") == "linked" and isinstance(root, str) and root:
-        data["link_root"] = established_root(path, root)
+        data["link_root"] = established_root(path, root, data.get("channel", ""))
     return data
 
 

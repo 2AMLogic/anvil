@@ -622,6 +622,46 @@ def test_relink_across_link_roots_reads_the_prior_manifests_root(
     assert _host_state(two_channel_root) == host_before
 
 
+@pytest.mark.parametrize("destination", ["different-root", "decoded-root"])
+def test_interrupted_cross_root_relink_with_ambiguous_legacy_manifest(
+    two_channel_root: Path, tmp_path: Path, destination: str
+) -> None:
+    prior = tmp_path / r"Tools\u0061"
+    shutil.copytree(two_channel_root, prior, symlinks=True)
+    consumer = _legacy_consumer(prior, tmp_path / "consumer")
+    recorded = _metadata(consumer)
+    assert recorded["link_root"] == str(tmp_path / "Toolsa")
+    root = Path(recorded["link_root"]) if destination == "decoded-root" else two_channel_root
+    if destination == "decoded-root":
+        shutil.copytree(two_channel_root, root, symlinks=True)
+
+    # An older installer stopped after moving the fixed links and before
+    # replacing the registrations or writing the destination manifest.
+    for rel, sub in FIXED_LINKS.items():
+        link = consumer / rel
+        link.unlink()
+        link.symlink_to(root / "anvil" / NARROW / sub)
+    before = _snapshot(consumer)
+
+    for flags in [("--dry-run",), ()]:
+        result = _link(root, consumer, NARROW, *flags)
+        assert result.returncode != 0, result.stdout
+        assert "link_root" in result.stderr
+        assert _snapshot(consumer) == before
+
+    # With the original root explicitly recorded, the same partial switch
+    # is recoverable, even though every fixed link now points elsewhere.
+    recorded["link_root"] = str(prior)
+    (consumer / ".anvil/install-metadata.json").write_text(json.dumps(recorded))
+    dry = _link(root, consumer, NARROW, "--dry-run")
+    assert_ok(dry)
+    for rel, target in _registrations(prior, WIDE, RETIRED_SKILL).items():
+        assert _removal_line(rel, target) in dry.stdout
+    assert_ok(_link(root, consumer, NARROW))
+    assert _links(consumer) == _expected_links(root, NARROW, CHANNEL_SKILLS[NARROW])
+    assert_ok(_uninstall(consumer))
+
+
 # ---------------------------------------------------------------------------
 # Ownership controls
 # ---------------------------------------------------------------------------
@@ -712,7 +752,9 @@ def test_relink_leaves_consumer_owned_registrations_alone(
     assert _host_state(two_channel_root) == host_before
 
 
-@pytest.mark.parametrize("change", ["retarget-registrations", "move-destination"])
+@pytest.mark.parametrize(
+    "change", ["retarget-registrations", "move-destination", "relink-consumer"]
+)
 def test_relink_rechecks_plan_after_confirmation(
     two_channel_root: Path, tmp_path: Path, change: str
 ) -> None:
@@ -757,6 +799,20 @@ def test_relink_rechecks_plan_after_confirmation(
                             NARROW,
                         )
                     )
+                elif change == "relink-consumer":
+                    assert_ok(
+                        _run(
+                            "--host",
+                            f"--root={root}",
+                            "--activate",
+                            WIDE_VERSION,
+                            "--channel",
+                            "other-wide",
+                        )
+                    )
+                    assert_ok(_link(root, consumer, "other-wide"))
+                    assert _metadata(consumer)["channel"] == "other-wide"
+                    before = _snapshot(consumer)
                 else:
                     for rel, target in links.items():
                         path = consumer / rel
@@ -780,6 +836,15 @@ def test_relink_rechecks_plan_after_confirmation(
         assert_ok(_link(root, consumer, NARROW))
         assert _links(consumer) == _expected_links(root, NARROW, CHANNEL_SKILLS[WIDE])
         assert_ok(_uninstall(consumer, "--dry-run"))
+    elif change == "relink-consumer":
+        assert returncode != 0, output
+        assert b"rerun --link" in output
+        assert _snapshot(consumer) == before
+        assert _links(consumer) == _expected_links(root, "other-wide", CHANNEL_SKILLS[WIDE])
+        assert_ok(_uninstall(consumer, "--dry-run"))
+        assert_ok(_link(root, consumer, NARROW))
+        assert _links(consumer) == _expected_links(root, NARROW, CHANNEL_SKILLS[NARROW])
+        assert_ok(_uninstall(consumer))
     else:
         assert returncode == 0, output
         assert _metadata(consumer)["channel"] == NARROW

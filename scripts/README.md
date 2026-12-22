@@ -247,8 +247,10 @@ version**, so a channel move leaves every one of them byte-identical:
   destination dropped, a consumer symlink or real directory stays in place. Registrations
   the destination still ships are re-linked to that channel. A previous manifest that
   names no `link_root` or `channel` retires nothing. If the destination channel moves
-  during preflight or while the confirmation prompt is open, the installer asks you
-  to rerun `--link` with a fresh plan before any consumer files are changed.
+  or another install changes the consumer manifest during preflight or confirmation,
+  the installer asks you to rerun `--link` with a fresh plan. If an interrupted switch
+  leaves the spelling of a legacy `link_root` ambiguous, check the original root and
+  record it as a properly escaped JSON string in the manifest before retrying.
 - **linked → copy:** copy mode (with or without `--force`) refuses a linked consumer — the
   issue #1560 rule; `--force` is about consumer-edited *files*, not the layout — and names
   `--copy`. `--copy` removes the linked payload symlinks, the linked manifest and the linked

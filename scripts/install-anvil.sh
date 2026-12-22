@@ -2631,6 +2631,7 @@ LINK_SKILL_NAMES=()
 LINK_PRIOR_SKILLS=()
 LINK_REMOVED_SKILLS=()
 LINK_MANIFEST="$TARGET/.anvil/install-metadata.json"
+LINK_PRIOR_MANIFEST=""
 LINK_PRIOR_LINKED=false
 # <link_root>/anvil/<channel> as the PRIOR linked manifest records it: where
 # the links of the install being re-linked point. Empty when the consumer was
@@ -2716,11 +2717,26 @@ link_channel_tree_id() {
   python3 -c 'import os, sys; tree = os.stat(sys.argv[1]); print(f"{tree.st_dev}:{tree.st_ino}")' "$1"
 }
 
-link_require_same_channel_tree() {
+# Capture the manifest before reading any fields used to build the plan.
+link_manifest_snapshot() {
+  link_require_no_symlink ".anvil/install-metadata.json"
+  if [[ -f "$LINK_MANIFEST" ]]; then
+    python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' < "$LINK_MANIFEST"
+  elif [[ -e "$LINK_MANIFEST" ]]; then
+    error "expected a regular file at $LINK_MANIFEST"
+  else
+    echo absent
+  fi
+}
+
+link_require_current_plan() {
   local current
   if ! current="$(link_channel_tree_id "$LINK_CHANNEL_DIR" 2>/dev/null)" ||
     [[ "$current" != "$LINK_CHANNEL_TREE_ID" ]]; then
     error "channel '$LINK_CHANNEL' changed since preflight started; rerun --link for a fresh plan. No consumer files were written"
+  fi
+  if ! current="$(link_manifest_snapshot)" || [[ "$current" != "$LINK_PRIOR_MANIFEST" ]]; then
+    error "consumer install manifest changed since preflight started; rerun --link for a fresh plan. No consumer files were written"
   fi
 }
 
@@ -2933,6 +2949,7 @@ link_preflight_consumer() {
   local replaces_copy=false
   local -a refs=()
   LINK_PROBLEMS=()
+  LINK_PRIOR_MANIFEST="$(link_manifest_snapshot)"
   LINK_PRIOR_LINKED=false
   link_manifest_is_linked "$LINK_MANIFEST" && LINK_PRIOR_LINKED=true
   # Where the install being re-linked points, read before anything rewrites
@@ -3334,7 +3351,7 @@ link_apply() {
   # A parent may have changed while the confirmation prompt was open.
   link_require_no_symlink ".claude/skills"
   link_require_no_symlink ".agents/skills"
-  link_require_same_channel_tree
+  link_require_current_plan
   for rel in ${LINK_COPY_ONLY_FILES[@]+"${LINK_COPY_ONLY_FILES[@]}"}; do
     rm -f "$TARGET/$rel"
     note "removed $rel (copy-mode artifact)"
@@ -3412,7 +3429,7 @@ link_main() {
   info "consumer preflight: link targets, consumer-modified files, files Anvil did not ship"
   link_preflight_consumer
   if [[ "$DRY_RUN" == true ]]; then
-    link_require_same_channel_tree
+    link_require_current_plan
     link_print_plan
     warn "DRY-RUN: no files were written"
     return 0
