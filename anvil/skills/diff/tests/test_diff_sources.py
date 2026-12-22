@@ -16,6 +16,8 @@ from typing import List, Tuple
 import pytest
 from _diff_skill_lib import sources
 
+from anvil.lib.body_resolution import FIXED_BODY_NAMES
+
 _UNRELATED_SIBLINGS = 100
 
 
@@ -366,6 +368,61 @@ def test_resolve_body_file_falls_back_to_largest_candidate(tmp_path: Path) -> No
     (version_dir / "bigger.md").write_text("x" * 500 + "\n", encoding="utf-8")
     found = sources.resolve_body_file(version_dir, slug="thing")
     assert found == version_dir / "bigger.md"
+
+
+def test_resolve_body_file_fixed_deck_name_beats_larger_speaker_notes(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "pitch.1"
+    version_dir.mkdir()
+    (version_dir / "deck.md").write_text("---\n# North\n---\n", encoding="utf-8")
+    (version_dir / "speaker-notes.md").write_text("Notes.\n" * 100, encoding="utf-8")
+    found = sources.resolve_body_file(version_dir, slug="pitch")
+    assert found == version_dir / "deck.md"
+
+
+def test_resolve_body_file_fixed_deck_name_beats_larger_changelog_and_notes(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "talk.2"
+    version_dir.mkdir()
+    (version_dir / "deck.md").write_text("---\n# South\n---\n", encoding="utf-8")
+    (version_dir / "changelog.md").write_text("Changed.\n" * 100, encoding="utf-8")
+    notes_dir = version_dir / "notes"
+    notes_dir.mkdir()
+    (notes_dir / "slide-1.md").write_text("Long notes.\n" * 100, encoding="utf-8")
+    found = sources.resolve_body_file(version_dir, slug="talk")
+    assert found == version_dir / "deck.md"
+
+
+@pytest.mark.parametrize("body_name", FIXED_BODY_NAMES)
+def test_resolve_body_file_fixed_name_beats_larger_sibling(
+    tmp_path: Path, body_name: str
+) -> None:
+    version_dir = tmp_path / "acme.1"
+    version_dir.mkdir()
+    (version_dir / body_name).write_text("body\n", encoding="utf-8")
+    (version_dir / "other.md").write_text("x" * 500 + "\n", encoding="utf-8")
+    found = sources.resolve_body_file(version_dir)
+    assert found == version_dir / body_name
+
+
+def test_resolve_body_file_slug_markdown_beats_fixed_name(tmp_path: Path) -> None:
+    version_dir = tmp_path / "acme.1"
+    version_dir.mkdir()
+    (version_dir / "acme.md").write_text("body\n", encoding="utf-8")
+    (version_dir / "deck.md").write_text("x" * 500 + "\n", encoding="utf-8")
+    found = sources.resolve_body_file(version_dir)
+    assert found == version_dir / "acme.md"
+
+
+def test_resolve_body_file_slug_tex_beats_fixed_name(tmp_path: Path) -> None:
+    version_dir = tmp_path / "widget.2"
+    version_dir.mkdir()
+    (version_dir / "widget.tex").write_text("\\section{X}\n", encoding="utf-8")
+    (version_dir / "report.md").write_text("x" * 500 + "\n", encoding="utf-8")
+    found = sources.resolve_body_file(version_dir)
+    assert found == version_dir / "widget.tex"
 
 
 def test_resolve_body_file_returns_none_when_nothing_found(tmp_path: Path) -> None:
