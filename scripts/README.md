@@ -246,7 +246,10 @@ byte-identical. It refuses, naming every offender, when:
   legacy install with no recorded hash must be byte-identical to the channel's copy) or a
   documented lib override asset (`LIB_OVERRIDE_TARGETS`) differs from the channel's — a
   linked directory has no place for a fork of a shipped file; the answer is the theme tier
-  (`.anvil/themes/`), not an edited payload file;
+  (`.anvil/themes/`), not an edited payload file. The recorded-hash test also applies to a
+  skill the channel no longer ships: `--link` prunes its copied body and registrations, so
+  an edited body is refused first, while an untouched one is pruned (as is one with no
+  recorded hash, which has nothing to be compared with);
 - a directory the layout replaces holds a file Anvil did not ship (consumer-authored files
   under `.anvil/roles/`, extra files inside a registration shim directory, a foreign
   `.anvil/skills/<name>/`).
