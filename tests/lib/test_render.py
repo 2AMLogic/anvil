@@ -44,29 +44,6 @@ from anvil.lib.render import (
 # ---------------------------------------------------------------------------
 
 
-def test_pdf2image_fallback_translates_timeout(tmp_path, monkeypatch):
-    import sys
-    from types import ModuleType
-
-    class PDFPopplerTimeoutError(Exception):
-        pass
-
-    pdf = tmp_path / "slides.pdf"
-    pdf.touch()
-    monkeypatch.setattr(shutil, "which", lambda _: None)
-    monkeypatch.setenv("ANVIL_RENDER_TIMEOUT_S", "3")
-    wrapper = ModuleType("pdf2image")
-    wrapper.convert_from_path = MagicMock(side_effect=PDFPopplerTimeoutError)
-    exceptions = ModuleType("pdf2image.exceptions")
-    exceptions.PDFPopplerTimeoutError = PDFPopplerTimeoutError
-    monkeypatch.setitem(sys.modules, "pdf2image", wrapper)
-    monkeypatch.setitem(sys.modules, "pdf2image.exceptions", exceptions)
-
-    with pytest.raises(RenderError, match="pdf2image timed out after 3s"):
-        render_pdf_to_pngs(pdf, tmp_path / "pages")
-    wrapper.convert_from_path.assert_called_once_with(str(pdf), dpi=150, timeout=3)
-
-
 def test_module_exports_four_renderers():
     """AC1: the four documented renderer functions are exported."""
     assert callable(render.render_marp_to_pdf)
@@ -105,12 +82,11 @@ def test_each_renderer_has_a_docstring():
         assert fn.__doc__ is not None and fn.__doc__.strip() != ""
 
 
-def test_module_docstring_documents_fallback():
-    """AC1: pdf2image fallback is documented in the module docstring."""
+def test_module_docstring_documents_pdftoppm():
+    """The module docstring names pdftoppm, the one PDF-to-PNG backend."""
     assert render.__doc__ is not None
     doc = render.__doc__.lower()
     assert "pdftoppm" in doc
-    assert "pdf2image" in doc
 
 
 # ---------------------------------------------------------------------------
@@ -216,12 +192,15 @@ def test_pdf_to_pngs_no_backend_raises_render_error(tmp_path, monkeypatch):
     pdf.write_bytes(b"%PDF-1.4\n")
     monkeypatch.setattr(shutil, "which", lambda name: None)
 
-    # Force the pdf2image import to fail at runtime.
-    import sys
-    monkeypatch.setitem(sys.modules, "pdf2image", None)
-
-    with pytest.raises(RenderError, match="pdf2image"):
+    with pytest.raises(RenderError, match="pdftoppm") as excinfo:
         render_pdf_to_pngs(pdf, tmp_path / "out/")
+
+    # The remedy is the poppler system package and nothing else (#1619):
+    # a Python wheel cannot stand in for the missing binary.
+    message = str(excinfo.value)
+    assert "brew install poppler" in message
+    assert "apt-get install poppler-utils" in message
+    assert "pip install" not in message
 
 
 def test_pdf_to_pngs_pdftoppm_failure_raises_render_error(
