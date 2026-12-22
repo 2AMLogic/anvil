@@ -16,39 +16,51 @@ LEGACY_MANIFEST = re.compile(
 )
 
 
-def raw_link_root(text: str) -> str:
-    """Get the spelling inside the last top-level link_root string in valid JSON."""
-    decoder = json.JSONDecoder()
-    fields = text.lstrip()[1:].lstrip()
-    root = ""
-    while not fields.startswith("}"):
-        key, end = decoder.raw_decode(fields)
-        value_text = fields[end:].lstrip()[1:].lstrip()
-        value, end = decoder.raw_decode(value_text)
-        if key == "link_root" and isinstance(value, str):
-            root = value_text[1 : end - 1]
-        fields = value_text[end:].lstrip()
-        if fields.startswith(","):
-            fields = fields[1:].lstrip()
-    return root
+def decodes_to(spelling: str, value: str) -> bool:
+    """Would an older installer's verbatim ``spelling`` read back as ``value``?"""
+    try:
+        return json.loads(f'"{spelling}"') == value
+    except ValueError:
+        return False
 
 
-def root_from_payload_links(path: Path, channel: str, candidates: set[str]) -> str:
-    # The fixed payload links give evidence independent of the registrations
-    # we might remove. readlink also works for pruned hosts.
+def established_root(path: Path, recorded: str) -> str:
+    """Check the recorded root against the links the installer wrote.
+
+    Rewriting an older manifest can turn a literal backslash into an ordinary
+    character, leaving nothing in the text to show it. readlink keeps the
+    original spelling, and also works for pruned hosts.
+    """
     observed = False
+    roots = set()
     if not path.parent.is_symlink():
         for name in ("anvil", "skills", "roles", "scripts", ".venv"):
             link = path.parent / name
             if link.is_symlink():
-                target = os.readlink(link)
                 observed = True
-                candidates = {
-                    root for root in candidates if target == f"{root}/anvil/{channel}/{name}"
-                }
-    if not observed or len(candidates) != 1:
-        raise ValueError("cannot establish link_root from the manifest and the fixed payload links")
-    return candidates.pop()
+                # Any channel: an interrupted re-link may have moved the links.
+                match = re.fullmatch(
+                    rf"(.*)/anvil/[A-Za-z0-9][A-Za-z0-9._-]*/{re.escape(name)}",
+                    os.readlink(link),
+                    re.DOTALL,
+                )
+                if match:
+                    roots.add(match[1])
+    # Every rewrite of a verbatim root still decodes from the original, so
+    # other disagreements are left to the exact-target checks.
+    originals = [r for r in roots if r != recorded and decodes_to(r, recorded)]
+    if originals:
+        if recorded not in roots and len(originals) == 1:
+            return originals[0]
+    elif observed or all(
+        # With no payload links, no registration may point anywhere else.
+        os.readlink(link).startswith(f"{recorded}/anvil/")
+        for skills in (".claude/skills", ".agents/skills")
+        for link in (path.parent.parent / skills).glob("anvil-*")
+        if link.is_symlink()
+    ):
+        return recorded
+    raise ValueError("cannot establish link_root from the manifest and the fixed payload links")
 
 
 def read_manifest(path: Path) -> dict:
@@ -63,23 +75,11 @@ def read_manifest(path: Path) -> dict:
         # normally, including layout_version and min_version.
         start, end = legacy.span("root")
         data = json.loads(text[: start - 1] + json.dumps(legacy["root"]) + text[end + 1 :])
-        candidates = {legacy["root"]}
-    else:
-        if not isinstance(data, dict):
-            raise TypeError("expected a JSON object")
-        decoded_root = data.get("link_root")
-        channel = data.get("channel")
-        if data.get("mode") != "linked" or not isinstance(decoded_root, str):
-            return data
-        if not isinstance(channel, str) or not channel or "\\" not in text:
-            return data
-        # A legacy writer's literal backslash can form a valid JSON escape.
-        # Compare spellings even if the document has since been reformatted.
-        raw_root = raw_link_root(text)
-        if raw_root == decoded_root or not raw_root.startswith("/"):
-            return data
-        candidates = {raw_root, decoded_root}
-    data["link_root"] = root_from_payload_links(path, data["channel"], candidates)
+    if not isinstance(data, dict):
+        raise TypeError("expected a JSON object")
+    root = data.get("link_root")
+    if data.get("mode") == "linked" and isinstance(root, str) and root:
+        data["link_root"] = established_root(path, root)
     return data
 
 

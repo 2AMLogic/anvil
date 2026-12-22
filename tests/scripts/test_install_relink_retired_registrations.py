@@ -490,6 +490,38 @@ def test_upgrade_from_legacy_manifest(
     assert _host_state(root) == host_before
 
 
+@pytest.mark.parametrize(
+    ("name", "escape_slashes"), [(r"Tools\new", True), (r"Tools\u0061", False)]
+)
+def test_relink_recovers_a_legacy_root_after_its_spelling_was_rewritten(
+    two_channel_root: Path, tmp_path: Path, name: str, escape_slashes: bool
+) -> None:
+    root = tmp_path / name
+    shutil.copytree(two_channel_root, root, symlinks=True)
+    consumer = _legacy_consumer(root, tmp_path / "consumer")
+    manifest = consumer / ".anvil/install-metadata.json"
+    text = json.dumps(json.loads(manifest.read_text()))
+    if escape_slashes:
+        text = text.replace("/", r"\/")
+    manifest.write_text(text)
+    assert json.loads(text)["link_root"] != str(root)
+    before = _snapshot(consumer)
+    host_before = _host_state(root)
+
+    dry = _link(root, consumer, NARROW, "--dry-run")
+    assert_ok(dry)
+    for rel, target in _registrations(root, WIDE, RETIRED_SKILL).items():
+        assert _removal_line(rel, target) in dry.stdout, rel
+    assert _snapshot(consumer) == before
+
+    assert_ok(_link(root, consumer, NARROW))
+    assert _links(consumer) == _expected_links(root, NARROW, CHANNEL_SKILLS[NARROW])
+    assert _metadata(consumer)["link_root"] == str(root)
+    assert_ok(_uninstall(consumer))
+    assert _links(consumer) == {}
+    assert _host_state(root) == host_before
+
+
 @pytest.mark.parametrize("evidence", ["conflicting", "absent"])
 def test_ambiguous_compact_legacy_root_stops_before_writes(
     two_channel_root: Path, tmp_path: Path, evidence: str
