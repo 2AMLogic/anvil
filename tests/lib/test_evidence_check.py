@@ -12,7 +12,8 @@ Covers the acceptance criteria from the issue curation:
   calibration-suffix case (a non-matching rubric-prose quote alongside
   one matching body quote → pass).
 - Body resolution: ``<thread>.md`` slug-echo (with precedence over the
-  fixed names) and every fixed name in ``FIXED_BODY_NAMES`` —
+  fixed names), the ``<thread>.tex`` slug-echo body (spec / memoir,
+  issue #1667), and every fixed name in ``FIXED_BODY_NAMES`` —
   ``main.tex``, ``report.md``, ``deck.md``, ``proposal.tex``,
   ``installation.tex``, ``datasheet.tex``, ``spec.tex`` (issue #475);
   missing body → exit 2 with the full chain in the message.
@@ -780,6 +781,28 @@ class TestBodyResolution:
         assert result.body_path == "main.tex"
         assert result.passed()
 
+    def test_slug_tex_body(self, tmp_path: Path) -> None:
+        # Issue #1667: spec and memoir name their body <thread>.tex (not
+        # a FIXED_BODY_NAMES entry), so the spec-review self-check must
+        # find it without --body.
+        version_dir = tmp_path / "botho-bridge-spec" / "botho-bridge-spec.2"
+        version_dir.mkdir(parents=True)
+        (version_dir / "botho-bridge-spec.tex").write_text(
+            "\\section{Method}\nWe ablate the encoder depth across four settings.\n",
+            encoding="utf-8",
+        )
+        review = version_dir.parent / f"{version_dir.name}.review"
+        review.mkdir()
+        (review / "scoring.md").write_text(
+            scoring_table(
+                [("Methodology", 6, 5, '"ablate the encoder depth across four settings"')]
+            ),
+            encoding="utf-8",
+        )
+        result = check_version_dir(version_dir)
+        assert result.body_path == "botho-bridge-spec.tex"
+        assert result.passed()
+
     @pytest.mark.parametrize("body_name", FIXED_BODY_NAMES)
     def test_fixed_body_names_resolve(
         self, tmp_path: Path, body_name: str
@@ -845,6 +868,7 @@ class TestBodyResolution:
             check_version_dir(version_dir)
         message = str(excinfo.value)
         assert "empty.md" in message
+        assert "empty.tex" in message
         for name in FIXED_BODY_NAMES:
             assert name in message
 
