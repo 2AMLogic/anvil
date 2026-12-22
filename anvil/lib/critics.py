@@ -814,11 +814,14 @@ _AUDIT_CLEAN_LINE = re.compile(
     r"[*_`]*(?:\.[*_`]*)?(?:[ \t]+#+)?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
-_VERDICT_SECTION_BOUNDARY = re.compile(r"(?=^[ ]{0,3}#{1,6}(?:[ \t]|$))", re.MULTILINE)
-_SECTION_HEADING = re.compile(r"^[ ]{0,3}(#{1,6})(?:[ \t]|$)")
+_SECTION_HEADING = re.compile(r"^[ ]{0,3}(#{1,6})(?:[ \t]+([^\n]*))?$", re.MULTILINE)
 _VERDICT_HEADING = re.compile(
-    r"[ ]{0,3}#{1,6}[ \t]+[*_`]*(?:(current)[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*$",
-    re.IGNORECASE | re.MULTILINE,
+    r"[*_`]*(?:(current)[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*",
+    re.IGNORECASE,
+)
+_AUDIT_NOTES_HEADING = re.compile(
+    r"[*_`]*(?:notes?|history|historical|previous|prior|earlier)\b",
+    re.IGNORECASE,
 )
 
 # A closed fenced code block, including a fence that starts a list item.
@@ -836,6 +839,39 @@ _FENCED_BLOCK = re.compile(
 AUDIT_NOT_CLEAN_FLAG_TYPE = "audit_not_clean"
 
 
+def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
+    """Yield each section with the priority of its enclosing verdict, if any."""
+    auxiliary, ordinary, verdict, current_verdict = range(4)
+    # Each entry gives the heading level and the priority its children inherit.
+    parents: list[tuple[int, int]] = []
+    start = 0
+    priority = ordinary
+    for index, heading in enumerate(_SECTION_HEADING.finditer(verdict_md)):
+        section = verdict_md[start:heading.start()]
+        yield priority, section
+        start = heading.start()
+        level = len(heading.group(1))
+        title = heading.group(2) or ""
+        is_title = index == 0 and level == 1 and not section.strip()
+        while parents and parents[-1][0] >= level:
+            parents.pop()
+        priority = parents[-1][1] if parents else ordinary
+        verdict_heading = _VERDICT_HEADING.fullmatch(title)
+        if priority != auxiliary:
+            if verdict_heading and verdict_heading.group(1):
+                priority = current_verdict
+            elif verdict_heading and not is_title:
+                priority = max(priority, verdict)
+            elif not is_title and _AUDIT_NOTES_HEADING.match(title):
+                priority = auxiliary
+
+        # Keep nested verdict headings in an ordinary supporting section
+        # subordinate. A document title leaves its children at document scope.
+        child_priority = auxiliary if priority == ordinary and not is_title else priority
+        parents.append((level, child_priority))
+    yield priority, verdict_md[start:]
+
+
 def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     """Return the sibling's recorded ``audit_clean``, or ``None`` if none.
 
@@ -845,7 +881,8 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     ``corpus-audit`` sibling records it there alone. A non-bool value in
     a block falls through the same way. In ``verdict.md``, prefer a
     ``Current verdict`` section, then a ``Verdict`` section, outside auxiliary
-    sections such as previous-audit notes. A leading level-one title is
+    sections such as previous-audit notes. Subsections inherit the enclosing
+    verdict's priority until that heading closes. A leading level-one title is
     treated as the preamble unless it explicitly names the current verdict.
     Otherwise use the first declaration outside nested auxiliary sections,
     falling back to nested declarations only if necessary. Quoted and code
@@ -859,34 +896,11 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     if not verdict_path.exists():
         return None
     verdict_md = _FENCED_BLOCK.sub("\n", verdict_path.read_text())
-    sections = _VERDICT_SECTION_BOUNDARY.split(verdict_md)
     best_value = None
-    best_priority = 4
-    auxiliary_level = None
-    for index, section in enumerate(sections):
-        priority = 2  # ordinary declaration, including the document preamble
-        heading = _SECTION_HEADING.match(section)
-        if heading:
-            level = len(heading.group(1))
-            if auxiliary_level is not None and level <= auxiliary_level:
-                auxiliary_level = None
-
-            verdict_heading = _VERDICT_HEADING.match(section)
-            is_title = index == 1 and level == 1 and not sections[0].strip()
-            if auxiliary_level is not None:
-                # Keep the parent's context until a sibling or ancestor
-                # heading closes it. A nested "Verdict" in previous-audit
-                # notes cannot compete with the document's own verdict.
-                priority = 3
-            elif verdict_heading and verdict_heading.group(1):
-                priority = 0
-            elif verdict_heading and not is_title:
-                priority = 1
-            elif not is_title:
-                auxiliary_level = level
-
+    best_priority = -1
+    for priority, section in _ranked_audit_sections(verdict_md):
         values = _AUDIT_CLEAN_LINE.findall(section)
-        if values and priority < best_priority:
+        if values and priority > best_priority:
             best_value = all(value.lower() == "true" for value in values)
             best_priority = priority
     return best_value

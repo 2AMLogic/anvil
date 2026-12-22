@@ -412,8 +412,24 @@ def test_explicit_verdict_heading_outranks_history_in_the_preamble(tmp_path, hea
         "**audit_clean: {previous}.**\n\n## Verdict\n\n**audit_clean: {current}.**\n",
         "# Corpus-audit verdict\n\n## Verdict\n\n**audit_clean: {current}.**\n\n"
         "### Notes\n\n#### Current verdict\n\n**audit_clean: {previous}.**\n",
+        "# Corpus-audit verdict\n\n## Previous audit\n\n**audit_clean: {previous}.**\n\n"
+        "## Current verdict\n\n### Fabrication-class flags\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Previous audit\n\n**audit_clean: {previous}.**\n\n"
+        "## Verdict\n\n### Fabrication-class flags\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Current verdict\n\n### Notes\n\n"
+        "#### Previous audit\n\n**audit_clean: {previous}.**\n\n"
+        "### Findings\n\n#### Fabrication-class flags\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Verdict\n\n**audit_clean: {previous}.**\n\n"
+        "## Current verdict\n\n### Fabrication-class flags\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Current verdict\n\n### Findings\n\nNo flags listed.\n\n"
+        "## Background\n\n**audit_clean: {previous}.**\n\n"
+        "## Verdict\n\n### Fabrication-class flags\n\n**audit_clean: {current}.**\n",
     ],
-    ids=["nested-history", "title-preamble", "earlier-history", "nested-notes"],
+    ids=[
+        "nested-history", "title-preamble", "earlier-history", "nested-notes",
+        "current-verdict-subsection", "verdict-subsection", "notes-before-findings",
+        "inherited-current-over-verdict", "end-of-current-verdict",
+    ],
 )
 @pytest.mark.parametrize("clean", [False, True], ids=["flagged", "clean"])
 def test_current_audit_verdict_respects_heading_hierarchy(tmp_path, layout, clean):
