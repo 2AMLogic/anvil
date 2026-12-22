@@ -17,6 +17,17 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-21
 
+- **PR #1699**: fix: compare installed-surface changes from the PR merge base
+- **Issue #1649** (closed): version-bump-gate false FAIL when a PR branch is behind pull_request.base.sha
+- **PR #1655**: fix: scan included TeX sections in pending and numeric preflights
+- **Issue #1634** (closed): Check included TeX sections before clearing paper dependencies or comparing quoted numbers
+- **PR #1657**: fix(report): call the unreachable-citation detector from report-audit step 10
+- **Issue #1639** (closed): Call the unreachable-citation detector from report-audit step 10: the rule is restated in prose there, and ANVIL_FETCH_TOOL reaches no audit run
+- **PR #1676**: fix(project-share): list only packaged PDFs in the export index
+- **Issue #1661** (closed): List only packaged PDFs in the project-share export index
+- **PR #1686**: fix: read included LaTeX aux files in the float-proximity check
+- **Issue #1646** (closed): Read included LaTeX auxiliary files in the paper float-proximity check
+- **PR #1701**: fix(critics): use provisional rubric weights for legacy null dimensions
 - **PR #1704**: fix: skip "not raised" bullets when parsing legacy critical flags
 - **Issue #1650** (closed): Legacy adapter counts "not raised" critical-flag bullets as raised flags
 - **PR #1678**: fix: reject project-share cover paths inside the output directory
