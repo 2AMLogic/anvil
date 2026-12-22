@@ -935,6 +935,7 @@ def test_compile_and_gate_engine_unavailable(tmp_path):
     tex.write_text(r"\documentclass{article}\begin{document}hi\end{document}")
     r = compile_and_gate(tex, engine="this-engine-does-not-exist-anywhere")
     assert r.compile_status == COMPILE_UNAVAILABLE
+    assert DIM_COMPILE not in r.failed_gates
     # Engine-unavailable does NOT itself flag DIM_COMPILE as failed (we
     # don't want every reviewer-machine without LaTeX to fail every gate);
     # the operator-facing message is in `reasons`.
@@ -942,6 +943,39 @@ def test_compile_and_gate_engine_unavailable(tmp_path):
         "engine not on PATH" in reason or "this-engine-does-not-exist-anywhere" in reason
         for reason in r.reasons
     )
+
+
+def test_compile_and_gate_zero_exit_without_pdf(tmp_path):
+    tex = tmp_path / "foo.tex"
+    tex.write_text("Hello")
+
+    result = compile_and_gate(tex, engine="true")
+
+    assert result.compile_exit_code == 0
+    assert result.compile_status == COMPILE_FAILED
+    assert not result.passed
+    assert DIM_COMPILE in result.failed_gates
+    assert any(
+        finding.gate == DIM_COMPILE
+        and finding.severity == "error"
+        and finding.location == str(tex.with_suffix(".pdf"))
+        and "PDF not found" in finding.message
+        for finding in result.findings
+    )
+
+
+def test_compile_and_gate_zero_exit_with_pdf(tmp_path):
+    tex = tmp_path / "foo.tex"
+    tex.write_text("Hello")
+    engine = tmp_path / "fake-engine"
+    engine.write_text("#!/bin/sh\nprintf '%s\\n' '%PDF-1.5' > foo.pdf\n")
+    engine.chmod(0o755)
+
+    result = compile_and_gate(tex, engine=str(engine))
+
+    assert result.compile_exit_code == 0
+    assert result.compile_status == COMPILE_OK
+    assert result.passed
 
 
 def test_compile_and_gate_real_compile_if_available(tmp_path):
