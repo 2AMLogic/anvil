@@ -18,9 +18,9 @@ but watches Anvil's real installed surface instead of loom's ``defaults/``:
 
 ``--tip <ref>`` (#1508) adds a second question for a PR that did bump: is the
 head's ``VERSION`` strictly greater than the base branch's *current* tip? The
-PR's ``base.sha`` is its merge point, not ``main``'s tip at merge time, so two
-PRs that branched from the same commit can both bump to the same number and
-both pass a ``--base``-only gate.
+PR's ``base.sha`` records the base branch's tip at event time. The gate diffs
+from the merge base, so two PRs that branched from the same commit can both
+bump to the same number and pass a ``--base``-only gate.
 
 ``--pr <number>`` (#1540) re-asks both questions at merge time against the live
 base-branch tip, for the case where a sibling bumped after the CI gate ran.
@@ -280,7 +280,7 @@ def _branched_pr(
 ) -> str:
     """Branch ``feature`` off ``main``, change the surface, bump to ``pr_version``.
 
-    Returns the merge-base sha (what the workflow passes as ``--base``), then
+    Returns the merge-base sha for tests that pass it directly, then
     leaves ``main`` checked out so a test can advance it as a "sibling PR".
     """
     merge_base = _git(repo, "rev-parse", "HEAD").strip()
@@ -297,6 +297,51 @@ def _advance_main(repo: Path, version: str) -> None:
     _write(repo, "anvil/skills/memo/SKILL.md", f"# memo {version}\n")
     _write(repo, "VERSION", f"{version}\n")
     _commit(repo, f"feat: sibling bumps to {version}")
+
+
+@pytest.mark.parametrize("main_bumps_version", [False, True])
+@pytest.mark.parametrize("tip", [None, "main"])
+def test_diverged_docs_pr_ignores_base_changes(
+    repo: Path, main_bumps_version: bool, tip: str | None
+) -> None:
+    _git(repo, "branch", "feature")
+    _write(repo, "scripts/install-anvil.sh", "# changed on main\n")
+    if main_bumps_version:
+        _write(repo, "VERSION", "0.11.1\n")
+    _commit(repo, "change installer on main")
+    _git(repo, "checkout", "-q", "feature")
+    _write(repo, "WORK_LOG.md", "# revised work log\n")
+    _commit(repo, "docs: update work log")
+
+    result = _run(repo, tip=tip)
+    assert result.returncode == 0, result.stderr
+    assert "no installed-surface changes" in result.stdout
+
+
+@pytest.mark.parametrize("tip", [None, "main"])
+def test_diverged_surface_pr_cannot_use_base_bump(repo: Path, tip: str | None) -> None:
+    _git(repo, "branch", "feature")
+    _advance_main(repo, "0.11.1")
+    _git(repo, "checkout", "-q", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed on feature\n")
+    _commit(repo, "change critics without bumping VERSION")
+
+    result = _run(repo, tip=tip)
+    assert result.returncode == 1, result.stdout
+    assert "without a VERSION bump" in result.stderr
+    assert "anvil/lib/critics.py" in result.stderr
+    assert "anvil/skills/memo/SKILL.md" not in result.stderr
+
+
+def test_unrelated_histories_use_direct_diff(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "--orphan", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed in independent history\n")
+    _commit(repo, "independent root with the same VERSION")
+
+    result = _run(repo)
+    assert result.returncode == 1, result.stdout
+    assert "without a VERSION bump" in result.stderr
+    assert "anvil/lib/critics.py" in result.stderr
 
 
 def test_tip_collision_with_concurrent_bump_fails(repo: Path) -> None:
