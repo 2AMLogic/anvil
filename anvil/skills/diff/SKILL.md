@@ -87,10 +87,11 @@ that changed (issue #1663). So when both version dirs resolve to a
   every other file is paired by its path inside the version dir
   (`sections/results.tex` with `sections/results.tex`) — the path it is
   included under, so a symlinked section keeps its own name, as do the
-  files found beside it (`sections/primary/results.tex`, or
-  `sections/primary.tex > results.tex` when the link is to the file and no
-  file exists at `sections/results.tex`). A `.tex` file
-  the master does not reach is never compared.
+  files found beside it (`sections/primary/results.tex`). When two linked
+  section files would give different files the same name, each is named
+  after its includer (`sections/primary.tex > results.tex`). A symlinked
+  master is still resolved from the version dir, where TeX runs. A `.tex`
+  file the master does not reach is never compared and never affects a name.
 - The page gets one two-pane block per file
   (`anvil.lib.prose_diff.render_files_html`), headed by the file's path
   and `unchanged`, `changed`, `added` or `removed`, each with its own

@@ -768,6 +768,55 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
         self.assertIn("<del>No</del>", primary)
         self.assertIn("<ins>Strong</ins>", primary)
 
+    def test_symlinked_master_reads_sections_from_the_version_dir(self) -> None:
+        """TeX runs in the version dir, not beside the master's target."""
+
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            for n, word in enumerate(("provisional", "confirmed"), start=1):
+                version_dir = thread_dir / f"acme.{n}"
+                _write_tex(
+                    version_dir / "template" / "master.tex",
+                    "\\input{sections/results}\n",
+                )
+                _write_tex(
+                    version_dir / "template" / "sections" / "results.tex",
+                    "Example only.\n",
+                )
+                _write_tex(version_dir / "sections" / "results.tex", f"{word}.\n")
+                os.symlink("template/master.tex", version_dir / "main.tex")
+            page = self._page(thread_dir)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        self.assertNotIn("Example only", page)
+        block = self._file_block(page, "sections/results.tex")
+        self.assertRegex(block, r"<del>[^<]*provisional")
+        self.assertRegex(block, r"<ins>[^<]*confirmed")
+
+    def test_unused_file_does_not_rename_a_linked_sections_child(self) -> None:
+        """The pairing key comes from the include, not from what lies beside it."""
+
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            for n in (1, 2):
+                version_dir = thread_dir / f"acme.{n}"
+                _write_tex(version_dir / "acme.tex", "\\input{sections/primary}\n")
+                _write_tex(version_dir / "variants" / "primary.tex", "\\input{results}\n")
+                _write_tex(version_dir / "variants" / "results.tex", "Same.\n")
+                (version_dir / "sections").mkdir()
+                os.symlink(
+                    "../variants/primary.tex", version_dir / "sections" / "primary.tex"
+                )
+            os.symlink(
+                "../variants/results.tex",
+                thread_dir / "acme.2" / "sections" / "results.tex",
+            )
+            page = self._page(thread_dir)
+
+        self.assertIn(self.IDENTICAL, page)
+        self.assertIn("sections/results.tex", page)
+        self.assertNotIn("primary.tex &gt; results.tex", page)
+
     def test_edit_inside_an_included_section_is_shown(self) -> None:
         with TemporaryDirectory() as td:
             thread_dir = Path(td)

@@ -529,3 +529,15 @@ def test_flatten_origin_at_and_selected_lines(tmp_path):
 def test_flatten_missing_master_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         flatten_tex_inputs(tmp_path / "does-not-exist.tex")
+
+
+@pytest.mark.parametrize("resolve", [resolve_tex_inputs, flatten_tex_inputs])
+def test_symlinked_master_looks_up_includes_where_it_was_selected(tmp_path, resolve):
+    _write(tmp_path / "template" / "master.tex", "\\input{body}\n")
+    _write(tmp_path / "template" / "body.tex", "Example.\n")
+    body = _write(tmp_path / "body.tex", "Real.\n").resolve()
+    (tmp_path / "main.tex").symlink_to("template/master.tex")
+
+    result = resolve(tmp_path / "main.tex")
+
+    assert result.files[1] == body

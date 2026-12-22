@@ -182,6 +182,42 @@ def _simplify_path(path: Path) -> Path:
     return out
 
 
+def _locate_master(master: Path) -> Tuple[Path, Path]:
+    """Return ``(master, job_dir)``, keeping a symlinked master's own name.
+
+    A compile run is rooted in the directory holding the master as it was
+    selected, so relative includes are looked up there even when the
+    master is a link to a file elsewhere.
+    """
+    master = Path(master)
+    job_dir = master.parent.resolve()
+    master = job_dir / master.name
+    if not master.is_file():
+        raise FileNotFoundError(
+            f"tex_includes: master file {master!s} does not exist."
+        )
+    return master, job_dir
+
+
+def _name_includes(reached: list) -> List[Tuple[Path, Path]]:
+    """Return ``(name, real)`` pairs, telling apart files that share a name.
+
+    A child found beside its includer whose name also belongs to a
+    different file is renamed ``<includer> > <target>``.
+    """
+    files_named: Dict[Path, set] = {}
+    for name, real, _includer, _relative in reached:
+        files_named.setdefault(name, set()).add(real)
+
+    names: List[Path] = []
+    for name, _real, includer, relative in reached:
+        if includer is not None and len(files_named[name]) > 1:
+            parent = names[includer]
+            name = parent.parent / f"{parent.name} > {relative}"
+        names.append(name)
+    return list(dict.fromkeys(zip(names, (entry[1] for entry in reached))))
+
+
 # ---------------------------------------------------------------------------
 # Result type
 # ---------------------------------------------------------------------------
@@ -210,8 +246,10 @@ class ResolvedTex:
             followed, and ``file`` is its entry in ``files``. Unlike
             ``files``, two names for one backing file are both listed.
             A child found beside its including file is named beside that
-            file's *name*; where no file exists there (the includer is a
-            file symlink) the name is ``<includer> > <target>``.
+            file's *name*. Where that would give two different files one
+            name (includers that are file symlinks), each such child is
+            named ``<includer> > <target>``. Names depend only on the
+            includes that resolved, never on unreached files.
     """
 
     files: List[Path] = field(default_factory=list)
@@ -253,19 +291,18 @@ def resolve_tex_inputs(
         FileNotFoundError: only when ``master`` itself does not exist. A
         missing CHILD is surfaced in ``missing``, never raised.
     """
-    master = Path(master).resolve()
-    if not master.is_file():
-        raise FileNotFoundError(
-            f"tex_includes: master file {master!s} does not exist."
-        )
+    master, job_dir = _locate_master(master)
 
     result = ResolvedTex()
     texts: dict = {}  # real file -> text, ``None`` when unreadable
     seen: set = set()  # (name, real file) pairs already handled
     ancestors: set = set()  # real files on the current include chain
-    job_dir = master.parent
+    # One ``(name, real, includer, relative)`` per include, includers first.
+    # ``includer`` (an index into this list) and ``relative`` are set only
+    # for a child found beside its includer.
+    reached: list = []
 
-    def walk(path: Path, name: Path) -> None:
+    def walk(path: Path, name: Path, includer=None, relative=None) -> None:
         # ``path`` is where the file is read from and ``real`` identifies it;
         # ``name`` is the include path it was reached under.
         name = _simplify_path(name)
@@ -286,7 +323,8 @@ def resolve_tex_inputs(
             result.files.append(real)
         if texts[real] is None:
             return
-        result.includes.append((name, real))
+        index = len(reached)
+        reached.append((name, real, includer, relative))
         if real in ancestors:
             # Cycle guard: two files \input-ing each other stop here.
             return
@@ -300,18 +338,17 @@ def resolve_tex_inputs(
                 if first:
                     result.missing.append((target, str(real)))
                 continue
-            child = hit
-            if hit != candidates[0]:
-                # Found beside the including file: name it beside that
-                # file's include path, not its backing directory.
-                relative = hit.relative_to(real.parent)
-                child = name.parent / relative
-                if _simplify_path(child).resolve() != hit.resolve():
-                    child = name.parent / f"{name.name} > {relative}"
-            walk(hit, child)
+            if hit == candidates[0]:
+                walk(hit, hit)
+                continue
+            # Found beside the including file: name it beside that file's
+            # include path, not its backing directory.
+            beside = hit.relative_to(real.parent)
+            walk(hit, name.parent / beside, index, beside)
         ancestors.discard(real)
 
     walk(master, master)
+    result.includes = _name_includes(reached)
     result.body = "\n".join(
         f.read_text(encoding=encoding, errors=errors) for f in result.files
     )
@@ -402,14 +439,10 @@ def flatten_tex_inputs(
         FileNotFoundError: only when ``master`` itself does not exist. A
         missing CHILD is surfaced in ``missing``, never raised.
     """
-    master = Path(master).resolve()
-    if not master.is_file():
-        raise FileNotFoundError(
-            f"tex_includes: master file {master!s} does not exist."
-        )
+    master, job_dir = _locate_master(master)
+    master = master.resolve()
 
     result = FlattenedTex()
-    job_dir = master.parent
     visited: set = {master}
     pieces: List[str] = []
     # Include the newline in the preceding source line. Do not split on
