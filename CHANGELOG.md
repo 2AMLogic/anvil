@@ -156,6 +156,8 @@
 
 ### Removed
 
+- **Removed the unused shared XeLaTeX renderer (#1681).** Anvil no longer ships `anvil.lib.latex_render.render_brief_to_pdf`, `anvil-doc.cls`, or `anvil-doc.tex.j2`. Upgrading a copy-mode install can leave the old files on disk. External scripts that rely on them need updating for a fresh install. For a custom memo PDF, set `render_template` on the memo document in `BRIEF.md` and run `memo-render`.
+
 - Removed the source-checkout `html` extra (#1673). If you used `.[html]` for memo PDF rendering, install WeasyPrint separately with `pip install weasyprint` on Python <3.14 and make sure `weasyprint` is on your `PATH`.
 
 - The installed slides module `editorial_overrides.py` no longer exports `apply_overrides` or `overridden_rationale` (#1659). Consumer scripts that import either name must update those imports. Both slides critics use `match_override` to match a finding by slide and dimension.
