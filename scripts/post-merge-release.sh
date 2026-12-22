@@ -53,9 +53,8 @@
 #     --branch <name>        Branch to write (default: main).
 #     --repo <owner/repo>    Read merged PR bodies for the marker. Without it
 #                            only commit messages are searched.
-#     --tag-target <sha>     Report this commit for tagging instead of the
-#                            current version commit. It must be on the branch.
-#                            For finishing the tag of an older version.
+#     --tag-target <sha>     Also report this older first-parent version commit
+#                            for tagging if it differs from the current one.
 #     --dry-run              Print what would be written; commit and push
 #                            nothing.
 #     --max-attempts <n>     Rebuilds allowed when the branch keeps moving
@@ -72,12 +71,15 @@
 #   bumped=true|false      that commit bumps the version
 #   collated=<n>           changelog fragments it collated
 #   commit=<sha>           the pushed commit (empty when wrote=false)
-#   sha=<sha>              the commit to tag: the version commit, or --tag-target
+#   sha=<sha>              the commit that introduced the current version
 #   version=<X.Y.Z>        VERSION at that commit
 #   tag=v<X.Y.Z>           the tag it should carry
 #   tag_needed=true|false  false only when the remote tag already resolves to
 #                          sha. A tag on another commit still reads true:
 #                          tag-on-version.yml is what refuses to move one.
+#
+# A distinct --tag-target also emits backfill_sha, backfill_version, backfill_tag
+# and backfill_tag_needed for an independent handoff.
 #
 # Exit codes:
 #   0 - done: a commit was pushed, or nothing was pending.
@@ -161,15 +163,6 @@ fetch_tip() {
     || die "could not resolve ${TRACKING} after the fetch."
 }
 
-# The newest commit on a tip's first-parent history that changed VERSION: the
-# commit a version was introduced by, and the one its tag belongs on.
-version_commit_of() {
-  local found
-  found="$(git log --first-parent -1 --format=%H "$1" -- VERSION)"
-  [[ -n "$found" ]] || die "no commit on ${BRANCH}'s first-parent history changes VERSION."
-  printf '%s\n' "$found"
-}
-
 # none | exempt | bump for one first-parent commit, judged against its own
 # first parent. The PR body is fetched only when the commit messages alone say
 # `bump`, since only then can a body marker change the answer.
@@ -198,7 +191,10 @@ attempt=0
 while :; do
   attempt=$((attempt + 1))
   TIP="$(fetch_tip)"
-  VERSION_COMMIT="$(version_commit_of "$TIP")"
+  VERSION_COMMIT="$("$SCRIPT_DIR/version-commit.sh" "$TIP")"
+  if [[ -n "$TAG_TARGET" ]]; then
+    "$SCRIPT_DIR/version-commit.sh" "$TIP" "$TAG_TARGET" >/dev/null
+  fi
 
   BUMP_FOR=()
   PENDING="$(git rev-list --first-parent --reverse "${VERSION_COMMIT}..${TIP}")"
@@ -327,41 +323,42 @@ drop_tree
 
 # --- which commit should carry v<VERSION>, and does it yet? -------------------
 
-FINAL="${COMMIT:-$TIP}"
-if [[ -n "$TAG_TARGET" ]]; then
-  SHA="$(git rev-parse --verify --quiet "${TAG_TARGET}^{commit}")" \
-    || die "--tag-target '${TAG_TARGET}' not found."
-  git merge-base --is-ancestor "$SHA" "$FINAL" \
-    || die "--tag-target ${SHA} is not on ${BRANCH}."
-else
-  SHA="$(version_commit_of "$FINAL")"
-fi
-VERSION_AT="$(git show "${SHA}:VERSION" 2>/dev/null | tr -d '[:space:]')"
-[[ "$VERSION_AT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION at ${SHA} is not X.Y.Z: '${VERSION_AT}'."
-TAG="v${VERSION_AT}"
-
-# An annotated tag lists twice: the tag object, then `<ref>^{}` with the commit.
-LISTING="$(GIT_TERMINAL_PROMPT=0 git ls-remote "$REMOTE" "refs/tags/${TAG}" "refs/tags/${TAG}^{}")" \
-  || die "could not list ${TAG} on remote '${REMOTE}'."
-TAGGED="$(awk -v ref="refs/tags/${TAG}" '$2 == ref "^{}" { peeled = $1 } $2 == ref { plain = $1 } END { print (peeled != "" ? peeled : plain) }' <<<"$LISTING")"
-TAG_NEEDED=true
-if [[ "$TAGGED" == "$SHA" ]]; then
-  TAG_NEEDED=false
-elif [[ -n "$TAGGED" ]]; then
-  warn "${TAG} already exists at ${TAGGED}, not at ${SHA}; tag-on-version will refuse to move it."
-fi
-
 emit() {
   printf '%s\n' "$1"
   if [[ -n "$OUTPUT_FILE" ]]; then
     printf '%s\n' "$1" >> "$OUTPUT_FILE"
   fi
 }
+
+report_tag() {
+  local sha="$1" prefix="$2" version tag listing tagged tag_needed
+  version="$(git show "${sha}:VERSION" | tr -d '[:space:]')"
+  tag="v${version}"
+  # An annotated tag lists twice: the tag object, then `<ref>^{}` with the commit.
+  listing="$(GIT_TERMINAL_PROMPT=0 git ls-remote "$REMOTE" "refs/tags/${tag}" "refs/tags/${tag}^{}")" \
+    || die "could not list ${tag} on remote '${REMOTE}'."
+  tagged="$(awk -v ref="refs/tags/${tag}" '$2 == ref "^{}" { peeled = $1 } $2 == ref { plain = $1 } END { print (peeled != "" ? peeled : plain) }' <<<"$listing")"
+  tag_needed=true
+  if [[ "$tagged" == "$sha" ]]; then
+    tag_needed=false
+  elif [[ -n "$tagged" ]]; then
+    warn "${tag} already exists at ${tagged}, not at ${sha}; tag-on-version will refuse to move it."
+  fi
+  emit "${prefix}sha=${sha}"
+  emit "${prefix}version=${version}"
+  emit "${prefix}tag=${tag}"
+  emit "${prefix}tag_needed=${tag_needed}"
+}
+
 emit "wrote=${WROTE}"
 emit "bumped=${BUMPED}"
 emit "collated=${COLLATED}"
 emit "commit=${COMMIT}"
-emit "sha=${SHA}"
-emit "version=${VERSION_AT}"
-emit "tag=${TAG}"
-emit "tag_needed=${TAG_NEEDED}"
+current_sha="$VERSION_COMMIT"
+if [[ "$BUMPED" == true ]]; then
+  current_sha="$COMMIT"
+fi
+report_tag "$current_sha" ""
+if [[ -n "$TAG_TARGET" && "$TAG_TARGET" != "$current_sha" ]]; then
+  report_tag "$TAG_TARGET" "backfill_"
+fi

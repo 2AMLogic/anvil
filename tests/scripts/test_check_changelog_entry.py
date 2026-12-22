@@ -19,13 +19,16 @@ Since #1708 "an entry" means the PR's own fragment file,
 counts: every PR inserted at the same line there, so any two open PRs
 conflicted, and the post-merge writer now collates the fragments instead.
 
-These tests drive the script's offline mode (``--title`` / ``--body-file`` /
-``--files-file``) so nothing here touches the network or ``gh``. Distinct file
+Most tests drive the script's offline mode (``--title`` / ``--body-file`` /
+``--files-file``) and the live-mode test uses a local files API fixture. Distinct file
 basename per the #58 cross-skill collision convention.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -121,7 +124,7 @@ def test_non_conventional_title_is_could_not_classify(tmp_path: Path, title: str
 )
 def test_worthy_types_pass_when_a_fragment_is_added(tmp_path: Path, title: str) -> None:
     result = _run(
-        tmp_path, title, files="changelog.d/1037-entry.fixed.md\nanvil/lib/critics.py\n"
+        tmp_path, title, files="A\tchangelog.d/1037-entry.fixed.md\nanvil/lib/critics.py\n"
     )
     assert result.returncode == 0, result.stderr
     assert "OK" in result.stdout
@@ -155,7 +158,7 @@ def test_fragment_first_in_a_large_diff_still_counts(tmp_path: Path) -> None:
     builtin dies of SIGPIPE (141), and ``pipefail`` fails the pipeline — a
     PR that carries an entry then trips the false-``yes`` contradiction.
     """
-    files = "changelog.d/1577-a-thing.added.md\n" + "".join(
+    files = "A\tchangelog.d/1577-a-thing.added.md\n" + "".join(
         f"pkg/module/file-{i:05d}.py\n" for i in range(20000)
     )
     result = _run(
@@ -201,12 +204,50 @@ def test_yes_claim_corroborated_by_the_diff_passes(tmp_path: Path) -> None:
         tmp_path,
         "feat: add the anvil:ip-search skill",
         body="CHANGELOG: yes — Added, changelog.d/957-ip-search.added.md\n",
-        files="changelog.d/957-ip-search.added.md\nanvil/skills/ip-search/SKILL.md\n",
+        files="A\tchangelog.d/957-ip-search.added.md\nanvil/skills/ip-search/SKILL.md\n",
     )
     assert result.returncode == 0, result.stderr
 
 
 # --- the entry is a fragment, not an edit to CHANGELOG.md (#1708) ------------
+
+
+@pytest.mark.parametrize("status", ["D\t", "M\t", "T\t", "R100\told\t", ""])
+def test_only_an_addition_proves_a_fragment_claim(tmp_path: Path, status: str) -> None:
+    result = _run(
+        tmp_path, "fix: something", body="CHANGELOG: yes",
+        files=f"{status}changelog.d/other.fixed.md\n",
+    )
+    assert result.returncode == 1, result.stdout
+    assert "claims 'CHANGELOG: yes'" in result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="the gh fixture runs the actual jq filter")
+@pytest.mark.parametrize("status,expected", [("added", 0), ("removed", 1), ("modified", 1), ("renamed", 1)])
+def test_live_check_uses_the_files_api_status(tmp_path: Path, status: str, expected: int) -> None:
+    entry = {"status": status, "filename": "changelog.d/entry.fixed.md"}
+    if status == "renamed":
+        entry["previous_filename"] = "changelog.d/old.fixed.md"
+    (tmp_path / "files.json").write_text(json.dumps([entry]))
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/usr/bin/env bash
+set -eu
+case "$1" in
+  pr) printf '%s\\n' 'fix: something' '---anvil-changelog-check-sep---' 'CHANGELOG: yes' ;;
+  api)
+    [[ "$2" == --paginate && "$3" == 'repos/org/repo/pulls/7/files?per_page=100' && "$4" == --jq ]]
+    jq -r "$5" files.json ;;
+  *) exit 2 ;;
+esac
+"""
+    )
+    gh.chmod(0o755)
+    result = subprocess.run(
+        [str(SCRIPT), "7", "org/repo"], cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
 
 
 def test_changelog_md_edit_is_not_an_entry(tmp_path: Path) -> None:
@@ -237,7 +278,7 @@ def test_fragment_alongside_a_changelog_md_edit_is_flagged(tmp_path: Path) -> No
     result = _run(
         tmp_path,
         "fix: something",
-        files="CHANGELOG.md\nchangelog.d/1708-something.fixed.md\n",
+        files="M\tCHANGELOG.md\nA\tchangelog.d/1708-something.fixed.md\n",
     )
     assert result.returncode == 0, result.stderr
     assert "CHANGELOG.md" in result.stdout
@@ -308,7 +349,7 @@ def test_fragment_alongside_a_declared_editorial_edit_is_not_flagged(tmp_path: P
         tmp_path,
         "fix: something",
         body=f"{EDIT_MARKER}\n",
-        files="CHANGELOG.md\nchangelog.d/1708-something.fixed.md\n",
+        files="M\tCHANGELOG.md\nA\tchangelog.d/1708-something.fixed.md\n",
     )
     assert result.returncode == 0, result.stderr
     assert "changelog.d/1708-something.fixed.md" in result.stdout
@@ -335,7 +376,7 @@ def test_missing_commits_file_exits_2(tmp_path: Path) -> None:
     ],
 )
 def test_only_a_well_named_root_fragment_counts(tmp_path: Path, path: str) -> None:
-    result = _run(tmp_path, "feat: something", files=f"{path}\n")
+    result = _run(tmp_path, "feat: something", files=f"A\t{path}\n")
     assert result.returncode == 1, result.stdout
 
 
@@ -344,7 +385,7 @@ def test_only_a_well_named_root_fragment_counts(tmp_path: Path, path: str) -> No
 )
 def test_every_category_counts(tmp_path: Path, category: str) -> None:
     result = _run(
-        tmp_path, "feat: something", files=f"changelog.d/1708-something.{category}.md\n"
+        tmp_path, "feat: something", files=f"A\tchangelog.d/1708-something.{category}.md\n"
     )
     assert result.returncode == 0, result.stderr
 

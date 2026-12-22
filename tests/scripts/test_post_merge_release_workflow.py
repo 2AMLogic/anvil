@@ -62,6 +62,7 @@ WRITER_SCRIPT = REPO_ROOT / "scripts" / "post-merge-release.sh"
 # The scripts the writer workflow runs from its checkout.
 RELEASE_SCRIPTS = (
     "post-merge-release.sh",
+    "version-commit.sh",
     "check-surface-version-bump.sh",
     "changelog-fragments.py",
 )
@@ -247,6 +248,7 @@ class Actions:
         return {
             "PATH": f"{self.scratch / 'bin'}{os.pathsep}{STD_PATH}",
             "HOME": str(self.tmp),
+            "TMPDIR": str(self.tmp),
             "STUB_FORGE": str(self.forge.bare),
             "STUB_REPO": FORGE_REPO,
             "STUB_BODIES": str(self.forge.bodies),
@@ -343,15 +345,18 @@ class Actions:
 
     # -- the two workflows ------------------------------------------------------
 
+    def checkout_main(self) -> Path:
+        _git(self.forge.runner, "fetch", "-q", "origin", "main")
+        _git(self.forge.runner, "checkout", "-q", "-B", "main", "FETCH_HEAD")
+        return self.forge.runner
+
     def post_merge(
         self, *, event: str = "push", ref: str = MAIN, inputs: dict[str, str] | None = None
     ) -> Run:
         """One run of post-merge-release.yml, checked out the way its first step asks."""
-        _git(self.forge.runner, "fetch", "-q", "origin", "main")
-        _git(self.forge.runner, "checkout", "-q", "-B", "main", "FETCH_HEAD")
         return self.run(
             WRITER, event=event, sha=self.forge.tip(), ref=ref, inputs=inputs,
-            cwd=self.forge.runner,
+            cwd=self.checkout_main(),
         )
 
     def tag(
@@ -371,7 +376,7 @@ class Actions:
 
         return self.run(
             TAGGER, event=event, sha=sha or self.forge.tip(), ref=ref, inputs=inputs,
-            reusable={"./.github/workflows/pytest.yml": suite},
+            cwd=self.checkout_main(), reusable={"./.github/workflows/pytest.yml": suite},
         )
 
     def run_dispatched(self, *, suite_passes: bool) -> Run:
@@ -443,30 +448,6 @@ prefix = "repos/" + repo + "/"
 if len(positional) != 1 or not positional[0].startswith(prefix):
     fail("unmodelled endpoint: " + " ".join(positional))
 endpoint = positional[0][len(prefix):]
-
-match = re.fullmatch(r"compare/main\.\.\.([0-9a-f]{40})", endpoint)
-if match:
-    sha = match.group(1)
-    if git("cat-file", "-e", sha + "^{commit}").returncode != 0:
-        fail("HTTP 404")
-    main = git("rev-parse", "refs/heads/main").stdout.strip()
-    if sha == main:
-        print("identical")
-    elif git("merge-base", "--is-ancestor", sha, main).returncode == 0:
-        print("behind")
-    elif git("merge-base", "--is-ancestor", main, sha).returncode == 0:
-        print("ahead")
-    else:
-        print("diverged")
-    sys.exit(0)
-
-match = re.fullmatch(r"contents/VERSION\?ref=([0-9a-f]{40})", endpoint)
-if match:
-    shown = git("show", match.group(1) + ":VERSION")
-    if shown.returncode != 0:
-        fail("HTTP 404")
-    sys.stdout.write(shown.stdout)
-    sys.exit(0)
 
 match = re.fullmatch(r"git/matching-refs/tags/(.+)", endpoint)
 if match:
@@ -588,10 +569,10 @@ def test_writer_uses_the_repository_token_and_a_dispatch() -> None:
     text = WRITER.read_text(encoding="utf-8")
     assert "secrets." not in text
     steps = _doc(WRITER)["jobs"]["write"]["steps"]
-    handoff = steps[-1]
-    assert handoff["if"] == "steps.write.outputs.tag_needed == 'true'"
-    assert "gh workflow run tag-on-version.yml" in handoff["run"]
-    assert "--ref main" in handoff["run"]
+    for step, prefix in zip(steps[-2:], ["", "backfill_"]):
+        assert step["if"] == f"steps.write.outputs.{prefix}tag_needed == 'true'"
+        assert "gh workflow run tag-on-version.yml" in step["run"]
+        assert "--ref main" in step["run"]
 
 
 def test_no_step_interpolates_an_expression_into_a_shell_script() -> None:
@@ -823,17 +804,17 @@ def test_an_older_version_commit_can_be_tagged_by_hand(forge: Forge, actions: Ac
     first = forge.tip()
     actions.run_dispatched(suite_passes=False)
     forge.merge("issue-1702")
-    actions.post_merge()
-    second = forge.tip()
-    actions.run_dispatched(suite_passes=True)
-    assert actions.tag_at("v0.11.1") is None and actions.tag_at("v0.11.2") == second
-
     by_hand = actions.post_merge(event="workflow_dispatch", inputs={"sha": first})
     assert by_hand.jobs["write"].conclusion == "success", by_hand.jobs["write"].log
-    assert forge.tip() == second, "nothing new is written"
-    assert actions.dispatches()[-1]["fields"] == {"sha": first}
-    actions.run_dispatched(suite_passes=True)
-    assert actions.tag_at("v0.11.1") == first
+    second = forge.tip()
+    assert forge.versions() == {"0.11.2"}
+    handoffs = [dispatch["fields"] for dispatch in actions.dispatches()[1:]]
+    assert handoffs == [{"sha": second}, {"sha": first}]
+    for inputs in handoffs:
+        tagged = actions.tag(suite_passes=True, inputs=inputs)
+        assert tagged.conclusion == "success", tagged.jobs["resolve"].log
+    assert actions.suite_refs[-2:] == [second, first]
+    assert actions.tag_at("v0.11.1") == first and actions.tag_at("v0.11.2") == second
 
 
 def test_a_version_pushed_by_another_actor_is_tagged_from_the_push(
@@ -902,9 +883,35 @@ def test_the_tag_workflow_rejects_a_commit_that_is_not_on_main(
 
     run = actions.tag(suite_passes=True, inputs={"sha": side})
     assert run.jobs["resolve"].conclusion == "failure"
-    assert "not reachable from main" in run.jobs["resolve"].log
+    assert "first-parent" in run.jobs["resolve"].log
     assert run.jobs["tag"].conclusion == "skipped"
     assert actions.tag_at("v9.9.9") is None
+
+
+@pytest.mark.parametrize("target", ["docs-merge", "merged-side-version", "same-version-edit"])
+def test_backfill_requires_the_commit_that_introduced_version(
+    forge: Forge, actions: Actions, target: str
+) -> None:
+    side = forge.branch("version", {"VERSION": "0.11.1\n"}, "chore: bump")
+    introduced = forge.merge("version")
+    forge.branch("docs", {"docs/notes.md": "Notes"}, "docs: notes", base=introduced)
+    docs = forge.merge("docs")
+    forge.branch("newline", {"VERSION": "0.11.1"}, "chore: trim newline", base=docs)
+    tip = forge.merge("newline")
+    sha = {"docs-merge": docs, "merged-side-version": side, "same-version-edit": tip}[target]
+    result = forge.write("--tag-target", sha)
+    assert result.returncode == 2, result.stdout
+    assert forge.tip() == tip
+    run = actions.tag(suite_passes=True, inputs={"sha": sha})
+    assert run.jobs["resolve"].conclusion == "failure"
+    assert run.jobs["tag"].conclusion == "skipped"
+    assert actions.suite_refs == [] and actions.tag_at("v0.11.1") is None
+
+    # With no explicit target, a manual dispatch resolves the version at the event.
+    run = actions.tag(suite_passes=True)
+    assert run.conclusion == "success", run.jobs["resolve"].log
+    assert actions.suite_refs == [introduced]
+    assert actions.tag_at("v0.11.1") == introduced
 
 
 def test_the_tag_workflow_rejects_a_malformed_sha(forge: Forge, actions: Actions) -> None:

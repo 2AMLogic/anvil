@@ -27,8 +27,8 @@ Usage:
   changelog-fragments.py check --base <ref> [--head <ref>] [--root <dir>]
       PR-time gate (CI: .github/workflows/version-bump-gate.yml). Looks only at
       the PR's own diff, from merge-base(base, head) to head: CHANGELOG.md must
-      be untouched, and every fragment added or modified under changelog.d/
-      must be well-formed. Whether a PR *owes* an entry is a different
+      be untouched, pending fragments must be preserved, and new fragments
+      must be well-formed regular files. Whether a PR *owes* an entry is a different
       question, answered by scripts/check-changelog-entry.sh.
   changelog-fragments.py collate [--dry-run] [--root <dir>]
       Insert every pending fragment at the top of its `### <Category>` heading
@@ -38,9 +38,10 @@ Usage:
   changelog-fragments.py list [--root <dir>]
       Print the pending fragments, one path per line, in collation order.
 
-A malformed file that is already under changelog.d/ is reported on stderr and
+A malformed name that is already under changelog.d/ is reported on stderr and
 left in place by `collate` and `list`: one stray file must not block every
-other pending entry.
+other pending entry. A symlink at the directory or at a fragment name stops
+collation before any entry is read or removed.
 
 Direct-edit marker: an editorial change that has to touch CHANGELOG.md itself
 (a typo in a released section) declares it with the literal string
@@ -50,7 +51,7 @@ between --base and --head.
 
 Exit codes:
   0 - check: clean. collate / list: done (including nothing pending).
-  1 - check: the PR edits CHANGELOG.md, or adds a malformed fragment.
+  1 - rejected changelog change or invalid fragment input.
   2 - could not evaluate (bad usage, an unresolvable ref, not a git repo).
 """
 
@@ -111,21 +112,27 @@ def _default_root() -> Path:
 
 def category_of(name: str) -> str | None:
     """The category key a fragment file name declares, or None if malformed."""
-    match = NAME_RE.match(name)
+    match = NAME_RE.fullmatch(name)
     return match.group("category") if match else None
 
 
 def pending(root: Path) -> tuple[list[str], list[str]]:
     """(well-formed, malformed) file names directly under changelog.d/."""
     directory = root / FRAGMENT_DIR
+    if directory.is_symlink():
+        raise ValueError(f"{FRAGMENT_DIR} must be a directory, not a symlink")
     if not directory.is_dir():
         return [], []
     valid: list[str] = []
     invalid: list[str] = []
-    for name in sorted(os.listdir(directory)):
+    for path in sorted(directory.iterdir()):
+        name = path.name
         if name == README or name.startswith("."):
             continue
-        if (directory / name).is_file() and category_of(name):
+        category = category_of(name)
+        if category and path.is_symlink():
+            raise ValueError(f"{FRAGMENT_DIR}/{name} must be a regular file, not a symlink")
+        if category and path.is_file():
             valid.append(name)
         else:
             invalid.append(name)
@@ -288,36 +295,51 @@ def check(root: Path, base: str, head: str) -> int:
     merge_base = _git(root, "merge-base", base_sha, head_sha)
     diff_base = merge_base.stdout.strip() if merge_base.returncode == 0 else base_sha
 
-    diff = _git(
-        root, "diff", "--name-status", "--no-renames", diff_base, head_sha,
-        "--", CHANGELOG, FRAGMENT_DIR,
+    diff = subprocess.run(
+        ["git", "diff", "--raw", "-z", "--no-renames", diff_base, head_sha,
+         "--", CHANGELOG, FRAGMENT_DIR], cwd=root, capture_output=True,
     )
     if diff.returncode != 0:
-        print(f"{PROG}: could not diff {diff_base}..{head_sha}: {diff.stderr.strip()}", file=sys.stderr)
+        print(f"{PROG}: could not diff {diff_base}..{head_sha}: {os.fsdecode(diff.stderr).strip()}", file=sys.stderr)
         return 2
 
     log = _git(root, "log", "--format=%B", f"{base_sha}..{head_sha}")
     edit_declared = EDIT_MARKER in os.environ.get("PR_BODY", "") or EDIT_MARKER in log.stdout
 
-    direct_edit = False
+    changelog_changed = False
     problems: list[str] = []
     accepted: list[str] = []
     prefix = f"{FRAGMENT_DIR}/"
-    for row in diff.stdout.splitlines():
-        status, _, path = row.partition("\t")
+    # Without rename detection, every raw record is metadata NUL path NUL.
+    fields = iter(diff.stdout.split(b"\0")[:-1])
+    for metadata in fields:
+        old_mode, mode, _, _, status = metadata.removeprefix(b":").split()
+        path = os.fsdecode(next(fields))
         if path == CHANGELOG:
-            direct_edit = not edit_declared
+            changelog_changed = True
             continue
-        if status.startswith("D") or not path.startswith(prefix):
+        if path == FRAGMENT_DIR and status != b"D":
+            problems.append(f"{path} must be a directory.")
+            continue
+        if not path.startswith(prefix):
             continue
         name = path[len(prefix):]
         if name == README or name.startswith("."):
             continue
-        if "/" in name or not category_of(name):
+        category = category_of(name)
+        if category and old_mode in (b"100644", b"100755"):
+            problems.append(f"{path}: leave pending entries in place and add a new fragment.")
+            continue
+        if status == b"D":
+            continue  # Removing a malformed stray file is allowed.
+        if not category:
             problems.append(
                 f"{path}: not a fragment name. Use {prefix}<slug>.<category>.md, "
                 f"directly in {prefix}, with <category> one of: {CATEGORY_LIST}."
             )
+            continue
+        if mode not in (b"100644", b"100755"):
+            problems.append(f"{path}: a fragment must be a regular file.")
             continue
         content = _git(root, "show", f"{head_sha}:{path}").stdout
         if not content.strip():
@@ -330,12 +352,13 @@ def check(root: Path, base: str, head: str) -> int:
         else:
             accepted.append(path)
 
+    direct_edit = changelog_changed and not edit_declared
     if not direct_edit and not problems:
         if accepted:
             print(f"{PROG}: OK — {len(accepted)} changelog fragment(s) in this diff:")
             for path in accepted:
                 print(f"  {path}")
-        elif edit_declared and CHANGELOG in diff.stdout:
+        elif changelog_changed:
             print(f"{PROG}: OK — {CHANGELOG} edit declared with the changelog-edit marker.")
         else:
             print(f"{PROG}: OK — no changelog changes in this diff.")
@@ -395,9 +418,13 @@ def main(argv: list[str]) -> int:
 
     if args.command == "check":
         return check(root, args.base, args.head)
-    if args.command == "collate":
-        return collate(root, args.dry_run)
-    return list_pending(root)
+    try:
+        if args.command == "collate":
+            return collate(root, args.dry_run)
+        return list_pending(root)
+    except ValueError as error:
+        print(f"{PROG}: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -145,6 +145,8 @@ When implementing or modifying a skill: follow its documented lifecycle commands
 
 **The entry is a file of your own, not an edit to `CHANGELOG.md`** (#1708). Until #1708 every PR inserted its entry at the top of a `### <Category>` list under `## [Unreleased]`. Git treats two insertions at the same line as a conflict, so any two open PRs with an entry collided as soon as one of them merged, whatever else they changed. A PR now adds one file under `changelog.d/` and leaves `CHANGELOG.md` alone. On `main`, after the merge, `.github/workflows/post-merge-release.yml` moves each fragment under its `[Unreleased]` heading and deletes the file (see "Installed-surface VERSION discipline" → "The post-merge writer"). Two PRs never write the same path, so neither can make the other stale.
 
+Create each fragment as a new regular file. Leave pending fragments from earlier merges in place for the post-merge writer.
+
 **Builder — when your PR title is a `feat`, `fix`, or `security` conventional commit:**
 
 1. Add `changelog.d/<slug>.<category>.md` in the same PR as the change. `<category>` is one of `added`, `changed`, `deprecated`, `removed`, `fixed`, `security` and selects the Keep-a-Changelog heading. `<slug>` only has to be unique among pending fragments; start it with the issue number, as in `changelog.d/1708-changelog-fragments.changed.md`. The file holds the entry as it should read in the release notes: a markdown bullet, with no heading. A PR that earns two entries adds two files. `changelog.d/README.md` has an example.
@@ -272,6 +274,8 @@ The writer pushes with the repository's `GITHUB_TOKEN`, which must be allowed to
 gh workflow run post-merge-release.yml --ref main                    # the current version commit
 gh workflow run post-merge-release.yml --ref main -f sha=<commit>    # an older version commit
 ```
+
+A backfill SHA must be the commit on the first-parent history of `main` that introduced the version. If a backfill run also writes a new version, it dispatches a separate test and tag run for each commit.
 
 **Champion's pre-merge check (`--pr`, #1540).** Immediately before Step 2 (the pre-merge comment) and Step 3 (`merge-pr.sh`), Champion runs:
 

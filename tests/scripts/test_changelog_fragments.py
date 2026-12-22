@@ -308,6 +308,50 @@ def test_check_passes_a_pr_that_adds_a_valid_fragment(repo: Path) -> None:
     assert "changelog.d/1702-a-fix.fixed.md" in result.stdout
 
 
+@pytest.mark.parametrize("link_directory", [False, True], ids=["fragment", "directory"])
+def test_check_and_collation_reject_links(repo: Path, link_directory: bool) -> None:
+    _git(repo, "checkout", "-q", "-b", "feature")
+    directory = repo / "changelog.d"
+    if link_directory:
+        directory.rename(repo / "notes")
+        directory.symlink_to("notes", target_is_directory=True)
+    else:
+        (directory / "linked.fixed.md").symlink_to("README.md")
+    _write(repo, "changelog.d/ordinary.fixed.md", "Ordinary entry.\n")
+    head = _commit(repo, "add notes")
+    # The PR gate must read modes from the named Git tree.
+    _git(repo, "checkout", "-q", "main")
+    checked = _tool(repo, "check", "--base", "main", "--head", head)
+    assert checked.returncode == 1, checked.stdout
+    assert "changelog.d" in checked.stderr
+    _git(repo, "checkout", "-q", "feature")
+    for command in ("list", "collate"):
+        result = _tool(repo, command)
+        assert result.returncode != 0, result.stdout
+        assert "symlink" in result.stderr
+    assert (repo / "CHANGELOG.md").read_text() == CHANGELOG
+    assert (directory / "ordinary.fixed.md").is_file()
+
+
+@pytest.mark.parametrize("operation", ["delete", "edit", "rename"])
+def test_pr_must_preserve_a_pending_entry(repo: Path, operation: str) -> None:
+    name = "changelog.d/pending.fixed.md"
+    _write(repo, name, "A pending entry.\n")
+    _commit(repo, "add the sibling's fragment")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    pending = repo / name
+    if operation == "delete":
+        pending.unlink()
+    elif operation == "edit":
+        pending.write_text("Another fix.\n")
+    else:
+        pending.rename(pending.with_name("new.fixed.md"))
+    _commit(repo, operation)
+    checked = _tool(repo, "check", "--base", "main")
+    assert checked.returncode == 1, checked.stdout
+    assert name in checked.stderr
+
+
 def test_check_passes_a_pr_with_no_changelog_changes(repo: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/lib/critics.py", "# changed\n")

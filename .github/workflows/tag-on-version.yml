@@ -18,8 +18,7 @@
 #   - a human, by `workflow_dispatch`, to finish or backfill a tag.
 #
 # Tag only -- no GitHub Release, no assets. A lightweight tag is created
-# through the git refs API, so the two jobs that talk to the API need no
-# checkout and no third-party action.
+# through the git refs API. The tag job needs no checkout.
 #
 # "Only a commit whose CI passed": the `pytest` job runs the suite on exactly
 # the commit being tagged, in this run, and `tag` needs it. A version commit
@@ -35,7 +34,7 @@
 # Write access is confined to the `tag` job, which runs no repository code.
 # The suite, which does, runs with read access only.
 #
-# The `sha` input must be reachable from main.
+# An explicit sha must introduce its VERSION on the first-parent history of main.
 name: tag-on-version
 
 on:
@@ -45,7 +44,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: "Commit to tag (40-hex, must be on main). Default: the dispatched ref's head."
+        description: "First-parent commit that introduced VERSION on main (40-hex). Default: the version at the event commit."
         required: false
         type: string
 
@@ -76,35 +75,26 @@ jobs:
       tag: ${{ steps.target.outputs.tag }}
       exists: ${{ steps.existing.outputs.exists }}
     steps:
+      - name: Checkout main with version history
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Resolve target commit and VERSION
         id: target
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           EVENT_SHA: ${{ github.sha }}
           INPUT_SHA: ${{ inputs.sha }}
         run: |
           set -euo pipefail
-          sha="${INPUT_SHA:-$EVENT_SHA}"
-          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::target sha is not a full 40-hex commit id: $sha"
-            exit 1
+          target="$INPUT_SHA"
+          if [[ -z "$target" ]]; then
+            target="$(./scripts/version-commit.sh "$EVENT_SHA")"
           fi
-
-          # The commit must be on main (a dispatch with a custom sha could name anything).
-          rel="$(gh api "repos/$REPO/compare/main...$sha" --jq .status)"
-          case "$rel" in
-            identical|behind) ;;
-            *) echo "::error::$sha is not reachable from main (compare status: $rel)"; exit 1 ;;
-          esac
-
-          version="$(gh api -H 'Accept: application/vnd.github.raw' \
-            "repos/$REPO/contents/VERSION?ref=$sha" | tr -d '[:space:]')"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::VERSION at $sha is not X.Y.Z: '$version'"
-            exit 1
-          fi
-
+          sha="$(./scripts/version-commit.sh HEAD "$target")"
+          version="$(git show "${sha}:VERSION" | tr -d '[:space:]')"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "Target: v$version on $sha"

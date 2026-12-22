@@ -63,7 +63,7 @@ def test_dispatch_takes_the_commit_to_tag() -> None:
     """post-merge-release.yml hands the version commit over as this input."""
     inputs = _doc()["on"]["workflow_dispatch"]["inputs"]
     assert "sha" in inputs
-    assert inputs["sha"]["required"] is False, "a bare dispatch tags the head of main"
+    assert inputs["sha"]["required"] is False, "a bare dispatch resolves the version at the event commit"
 
 
 def test_only_main_may_tag() -> None:
@@ -133,9 +133,9 @@ def test_published_tags_are_never_moved() -> None:
 
 def test_target_is_validated_before_use() -> None:
     text = _text()
-    assert "^[0-9a-f]{40}$" in text
-    assert "^[0-9]+\\.[0-9]+\\.[0-9]+$" in text
-    assert "compare/main...$sha" in text, "the commit must be reachable from main"
+    assert 'sha="$(./scripts/version-commit.sh HEAD "$target")"' in text
+    checkout = _doc()["jobs"]["resolve"]["steps"][0]
+    assert checkout["with"]["ref"] == "main" and checkout["with"]["fetch-depth"] == 0
     # The dispatch input reaches the shell only through env, never inline.
     run_blocks = [
         step["run"]

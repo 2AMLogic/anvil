@@ -46,7 +46,7 @@
 #
 # Manual use: dispatch the workflow on main to run the writer now. The
 # optional `sha` input names an older version commit whose tag is still
-# missing; the writer still processes pending work first.
+# missing. The writer hands off the current and backfill commits independently.
 name: post-merge-release
 
 on:
@@ -119,3 +119,15 @@ jobs:
           set -euo pipefail
           gh workflow run tag-on-version.yml --repo "$REPO" --ref main -f "sha=$SHA"
           echo "Asked tag-on-version to test $SHA and tag it $TAG." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Hand the older version commit to tag-on-version
+        if: steps.write.outputs.backfill_tag_needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.write.outputs.backfill_sha }}
+          TAG: ${{ steps.write.outputs.backfill_tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run tag-on-version.yml --repo "$REPO" --ref main -f "sha=$SHA"
+          echo "Asked tag-on-version to test $SHA and backfill $TAG." >> "$GITHUB_STEP_SUMMARY"

@@ -66,6 +66,9 @@ usage:
   check-changelog-entry.sh --title <title> [--body-file <path>] --files-file <path>
                            [--commits-file <path>]
 
+--files-file takes the output of git diff --name-status --no-renames.
+Only A (added) records count toward a fragment claim.
+
 exit: 0 = entry present or exempt, 1 = missing/contradicted, 2 = could not evaluate
 EOF
 }
@@ -117,7 +120,19 @@ if [[ "$MODE" == "live" ]]; then
   TITLE="$(printf '%s\n' "$meta" | sed -n "1,/^${SEP}\$/p" | sed "/^${SEP}\$/d")"
   BODY="$(printf '%s\n' "$meta" | sed -n "/^${SEP}\$/,\$p" | sed "/^${SEP}\$/d")"
 
-  if ! FILES="$(gh pr diff "$PR" -R "$REPO" --name-only 2>/dev/null)"; then
+  # Match a name-status diff. Keep both paths of a rename for CHANGELOG.md
+  # detection, and never count a renamed fragment as a new entry.
+  api_repo="$REPO"
+  host_args=()
+  if [[ "$REPO" == */*/* ]]; then
+    host_args=(--hostname "${REPO%%/*}")
+    api_repo="${REPO#*/}"
+  fi
+  if ! FILES="$(gh api "${host_args[@]}" --paginate "repos/$api_repo/pulls/$PR/files?per_page=100" --jq '
+    .[] | (if .status == "renamed" then ["D", .previous_filename], ["R", .filename]
+           else [(.status | {added:"A", removed:"D", copied:"C"}[.] // "M"), .filename]
+           end) | @tsv
+  ')"; then
     echo "COULD NOT CHECK: could not fetch changed files for $REPO#$PR" >&2
     exit 2
   fi
@@ -153,13 +168,15 @@ fi
 # collates by. A here-string, not a pipe: `grep` may exit before a writer has
 # finished, which `pipefail` would turn into a false "absent" (#1577).
 fragment_re='^changelog\.d/[A-Za-z0-9][A-Za-z0-9._-]*\.(added|changed|deprecated|removed|fixed|security)\.md$'
-fragments="$(grep -E "$fragment_re" <<<"$FILES" || true)"
+added_paths="$(sed -n $'s/^A\t//p' <<<"$FILES")"
+fragments="$(grep -E "$fragment_re" <<<"$added_paths" || true)"
 has_fragment=0
 [[ -z "$fragments" ]] || has_fragment=1
 
 # A direct edit to the root CHANGELOG.md is the old convention, not an entry.
 edits_changelog=0
-if grep -qxF 'CHANGELOG.md' <<<"$FILES"; then
+# A legacy name-only list can identify a direct edit, but cannot prove an addition.
+if grep -qxE $'([A-Z]\t)?CHANGELOG\.md' <<<"$FILES"; then
   edits_changelog=1
 fi
 

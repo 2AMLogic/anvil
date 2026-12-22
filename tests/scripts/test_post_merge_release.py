@@ -247,6 +247,7 @@ class Forge:
         env = {
             "PATH": f"{path_prefix}{os.pathsep}{STD_PATH}" if path_prefix else STD_PATH,
             "HOME": str(self.tmp),
+            "TMPDIR": str(self.tmp),
             "PYTHON_BIN": sys.executable,
             "GH_BIN": str(self.gh_stub()),
         }
@@ -720,12 +721,13 @@ def test_tag_target_names_an_older_version_commit(forge: Forge) -> None:
     forge.merge("issue-1701")
     older = _outputs(forge.write())["commit"]
     forge.merge("issue-1702")
-    assert _outputs(forge.write())["version"] == "0.11.2"
-
-    out = _outputs(forge.write("--tag-target", older))
-    assert out["sha"] == older
-    assert out["version"] == "0.11.1" and out["tag"] == "v0.11.1"
-    assert out["tag_needed"] == "true"
+    result = forge.write("--tag-target", older)
+    assert result.returncode == 0, result.stderr
+    out = _outputs(result)
+    assert out["bumped"] == "true" and out["version"] == "0.11.2"
+    assert out["sha"] == forge.tip() and out["tag_needed"] == "true"
+    assert out["backfill_sha"] == older and out["backfill_tag_needed"] == "true"
+    assert out["backfill_tag"] == "v0.11.1"
 
 
 def test_tag_target_off_the_branch_is_refused(forge: Forge) -> None:
