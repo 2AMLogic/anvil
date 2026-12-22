@@ -59,7 +59,10 @@ findings annotated inline on the lines they describe.
    crash — pass `--from` explicitly once a second version exists. The
    body file inside each version dir is located by
    `lib/sources.py::resolve_body_file` (`<slug>.md`, then `<slug>.tex`,
-   then a size-based fallback).
+   then the per-skill fixed body names such as `deck.md` and
+   `report.md`, then a size-based fallback for custom filenames) — so a
+   deck revision's `speaker-notes.md` is never diffed in place of the
+   slides.
 2. **`deslop <thread-dir> --origin <path>`** — diffs an
    `anvil:deslop` run's origin file against the `emit/cleaned.txt` it
    wrote (see `anvil/skills/deslop/lib/orchestrate.py::emit`), and
