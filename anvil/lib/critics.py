@@ -900,7 +900,9 @@ def _verdict_text(inline: SyntaxTreeNode) -> str:
             parts.append(child.content)
         elif child.type in {"em", "strong"}:
             parts.append(_verdict_text(child))
-        elif child.type in {"softbreak", "hardbreak"}:
+        elif child.type == "softbreak":
+            parts.append(" ")
+        elif child.type == "hardbreak":
             parts.append("\n")
         elif child.type == "html_inline" and child.content.startswith("<!--"):
             continue

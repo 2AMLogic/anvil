@@ -357,6 +357,18 @@ def test_cli_literal_json_example_preserves_failed_corpus_audit(tmp_path, capsys
             "**audit_clean: true.**\n\nPrevious audit <!--\n**audit_clean: false.**\n-->",
             Verdict.ADVANCE, id="inline-html-comment",
         ),
+        pytest.param(
+            "**audit_clean:\nfalse.**",
+            Verdict.BLOCK, id="soft-wrapped-field",
+        ),
+        pytest.param(
+            "**audit_clean: true.**\n\nThe previous audit recorded\n`audit_clean: false`.",
+            Verdict.ADVANCE, id="soft-wrapped-prose",
+        ),
+        pytest.param(
+            "Corpus audit results:  \n**audit_clean: false.**",
+            Verdict.BLOCK, id="hard-break-before-field",
+        ),
     ],
 )
 def test_cli_corpus_verdict_uses_markdown_context(tmp_path, capsys, declaration, expected_verdict):
@@ -496,7 +508,7 @@ def test_verdict_line_spellings_read_flagged(tmp_path, verdict):
         # A mid-sentence mention of an earlier result is not a declaration.
         "The previous audit recorded `audit_clean: true`.\n\n"
         "**audit_clean: false.**\n",
-        # Wrapped prose can open a line with one; ``false`` still wins.
+        # A soft wrap inside a sentence does not start a declaration.
         "The previous audit recorded\n`audit_clean: true`.\n\n"
         "**audit_clean: false.**\n",
     ],
