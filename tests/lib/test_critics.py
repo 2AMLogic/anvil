@@ -830,6 +830,11 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
             39,
             Verdict.ADVANCE,
         ),
+        (
+            "**Total: 40 / 44** (threshold ≥39) (threshold ≥35)",
+            44,
+            Verdict.REVISE,
+        ),
         ("**Total: 40 / 44**\nAdvance threshold: ≥39", 39, Verdict.ADVANCE),
         ("**Total: 40 / 44**\nAdvance threshold: >=39", 39, Verdict.ADVANCE),
         ("**Total: 40 / 44**\n**Advance threshold**: 39", 39, Verdict.ADVANCE),
@@ -841,8 +846,8 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
         ),
     ],
     ids=[
-        "quorum", "same-line-quorum", "score-and-quorum", "colon-unicode",
-        "colon-ascii", "adjacent-lines", "same-line-fields", "sentence-period",
+        "quorum", "same-line-quorum", "score-and-quorum", "conflicting-annotations",
+        "colon-unicode", "colon-ascii", "adjacent-lines", "same-line-fields", "sentence-period",
     ],
 )
 def test_legacy_threshold_fields_feed_aggregate(tmp_path, verdict_md, cutoff, verdict):

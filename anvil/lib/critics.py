@@ -492,7 +492,8 @@ _MEMO_SCORE_FIELD = re.compile(
     re.IGNORECASE,
 )
 _MEMO_BARE_THRESHOLD = re.compile(
-    rf"(?:^|{_MEMO_THRESHOLD_GAP}[(,;|]){_MEMO_THRESHOLD_GAP}threshold{_MEMO_THRESHOLD_GAP}(?:≥|>=)"
+    r"(?:^|[\s`*_)]*[(,;|])"
+    rf"{_MEMO_THRESHOLD_GAP}threshold{_MEMO_THRESHOLD_GAP}(?:≥|>=)"
     rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
     re.IGNORECASE,
 )
