@@ -65,7 +65,8 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   through the canonical resolver (`anvil.lib.latest_resolution.resolve_latest`), which tolerates every on-disk shape (pinned symlink, real directory, or walk-to-highest), so an operator's pin is honored.
   `--to` defaults to the highest resolvable version; `--from` defaults
   to the version immediately before it.
-  `resolve_body_file` then locates each version dir's body file
+  `resolve_version_dir` follows each selected version symlink once.
+  `resolve_body_file` then locates each resolved version dir's body file
   (`<slug>.md`, then `<slug>.tex`, then the per-skill fixed body names
   such as `deck.md` and `report.md`, then a size-based fallback for
   custom filenames). A single-version thread with no explicit `--from`
@@ -90,8 +91,12 @@ replacement. Each side is tagged with its OWN 1-based line numbers
 
 ### 3. Assemble the overlay(s)
 
-- `versions` mode (unless `--no-review-overlay`): for BOTH resolved
-  version dirs, `lib/overlay.py::load_review_overlay(version_dir,
+- `versions` mode (unless `--no-review-overlay`): discover critics beside
+  the same resolved directory used for each pane's body. The body and
+  review stay on the selected revision even if a version symlink advances
+  during the run. Default selection and an explicit `--to N` of the same
+  revision show the same review (#1645). See the review-sidecar section
+  of `../SKILL.md`. `lib/overlay.py::load_review_overlay(version_dir,
   body_file)` discovers every `.review`-shaped critic sibling
   (`anvil.lib.critics.discover_critics` / `load_review`) and translates
   scores (skipping unowned/`None` dims) and findings into overlay
