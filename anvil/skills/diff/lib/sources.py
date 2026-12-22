@@ -88,11 +88,14 @@ class ProtectedInput:
     ``tree=False`` protects exactly ``path``; ``tree=True`` protects
     ``path`` and everything at or under it, so a *new* file inside an
     immutable version dir or critic sibling is refused too.
+    ``case_probe`` is an existing sibling used to check filename case
+    lookup when the protected file has yet to be created.
     """
 
     path: Path
     role: str
     tree: bool = False
+    case_probe: Optional[Path] = None
 
 
 _VERSION_DIR_RE = re.compile(r"^(?P<slug>.+)\.(?P<n>\d+)$")
@@ -403,10 +406,13 @@ def deslop_inputs(thread_dir: Path, origin: Path) -> List[ProtectedInput]:
     what is protected cannot drift from what is read.
     """
 
+    cleaned = _deslop_cleaned(thread_dir)
     return [
         ProtectedInput(Path(origin), "deslop origin file"),
-        ProtectedInput(_deslop_cleaned(thread_dir), "deslop cleaned file"),
-        ProtectedInput(_deslop_rationale(thread_dir), "deslop rationale file"),
+        ProtectedInput(cleaned, "deslop cleaned file"),
+        ProtectedInput(
+            _deslop_rationale(thread_dir), "deslop rationale file", case_probe=cleaned
+        ),
     ]
 
 
@@ -421,15 +427,47 @@ def _stat_if_present(path: Path) -> Optional[os.stat_result]:
         ) from exc
 
 
-def _same_path(a: Path, b: Path) -> bool:
+def _same_path(a: Path, b: Path, *, case_probe: Optional[Path] = None) -> bool:
     """Compare file identities, falling back to names for missing paths."""
 
     # Inspect both paths so a missing export cannot mask an unreadable input.
     a_stat = _stat_if_present(a)
     b_stat = _stat_if_present(b)
-    if a_stat is None or b_stat is None:
-        return os.path.realpath(a) == os.path.realpath(b)
-    return os.path.samestat(a_stat, b_stat)
+    if a_stat is not None and b_stat is not None:
+        return os.path.samestat(a_stat, b_stat)
+
+    a_real = os.path.realpath(a)
+    b_real = os.path.realpath(b)
+    if a_real == b_real:
+        return True
+    if case_probe is None or a_stat is not None or b_stat is not None:
+        return False
+
+    a_parent, a_name = os.path.split(a_real)
+    b_parent, b_name = os.path.split(b_real)
+    return (
+        a_name.casefold() == b_name.casefold()
+        and _same_path(Path(a_parent), Path(b_parent))
+        and _same_path(Path(b_parent), case_probe.parent)
+        and _directory_folds_case(case_probe)
+    )
+
+
+def _directory_folds_case(probe: Path) -> bool:
+    """Check how an existing filename is looked up in its own directory."""
+
+    alternate = probe.with_name(probe.name.swapcase())
+    if not _same_path(probe, alternate):
+        return False
+
+    # Two entries on a case-sensitive filesystem can share an inode.
+    try:
+        names = {entry.name for entry in probe.parent.iterdir()}
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot list directory {probe.parent}: {exc.strerror or exc}"
+        ) from exc
+    return not {probe.name, alternate.name}.issubset(names)
 
 
 def _supplied_ancestors(path: Path) -> Iterable[Path]:
@@ -469,7 +507,7 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     ancestors = dict.fromkeys((*resolved.parents, *_supplied_ancestors(out)))
     for item in protected:
         path, role = item.path, item.role
-        if _same_path(resolved, path):
+        if _same_path(resolved, path, case_probe=item.case_probe):
             relation = "it is"
         elif not item.tree:
             continue

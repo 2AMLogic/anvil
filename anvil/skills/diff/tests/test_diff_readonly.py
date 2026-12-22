@@ -615,6 +615,43 @@ def test_deslop_mode_refuses_out_at_the_rationale_slot_when_absent(
     assert not slot.exists()
 
 
+@pytest.mark.parametrize("case_sensitive", [False, True], ids=["folded", "exact"])
+def test_deslop_mode_checks_absent_rationale_using_directory_case_rules(
+    case_sensitive: bool,
+) -> None:
+    patcher_type = pytest.importorskip("pyfakefs.fake_filesystem_unittest").Patcher
+    lib = cli._load_lib()
+    with patcher_type() as patcher, mock.patch.object(cli, "_load_lib", return_value=lib):
+        patcher.fs.is_case_sensitive = case_sensitive
+        root = Path("/deslop-test")
+        root.mkdir()
+        thread_dir, origin = _deslop_run(root, rationale=False)
+        emit_dir = thread_dir / "emit"
+        slot = emit_dir / "rationale.md"
+        variant = emit_dir / "RATIONALE.md"
+        if case_sensitive:
+            # Distinct directory entries can still share a file identity.
+            os.link(emit_dir / "cleaned.txt", emit_dir / "CLEANED.TXT")
+        before = _snapshot(root)
+        argv = ["deslop", str(thread_dir), "--origin", str(origin), "--no-serve"]
+
+        result = _run([*argv, "--out", str(variant)])
+
+        if case_sensitive:
+            assert result[0] == 0, result[2]
+            assert variant.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+        else:
+            _assert_refused(result, names=slot, root=root, before=before)
+            assert not variant.exists()
+        assert not slot.exists()
+
+        report = emit_dir / "report.html"
+        rc, _, err = _run([*argv, "--out", str(report)])
+        assert rc == 0, err
+        assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+        assert not slot.exists()
+
+
 @pytest.mark.parametrize(
     ("cwd", "thread_arg"),
     [("acme.2", ".."), ("acme.2/figures", "../..")],
