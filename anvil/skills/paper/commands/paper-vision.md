@@ -172,7 +172,7 @@ Other vision findings surface as `Finding` items with severity `major` / `minor`
 
 - **LaTeX toolchain** (LaTeX source path): a TeX distribution providing `pdflatex` + `bibtex` (TeX Live / MacTeX). This is already a `paper-audit` dependency.
 - **pandoc** (Markdown source path): `brew install pandoc` (macOS) / `apt-get install pandoc` (Debian). Used by `anvil.lib.render.render_pandoc_to_pdf`.
-- **pdftoppm** (poppler): `brew install poppler` (macOS) / `apt-get install poppler-utils` (Debian). The `anvil.lib.render` helper falls back to `pdf2image` if installed.
+- **pdftoppm** (poppler): `brew install poppler` (macOS) / `apt-get install poppler-utils` (Debian).
 
 ## VLM dependencies
 
