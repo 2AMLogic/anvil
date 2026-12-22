@@ -260,10 +260,10 @@ is the conversion path:
   inferred `report` with a TODO marker (`report` is a registered
   skill-identity artifact type as of #432, the #408 `pub`/`paper` precedent).
 - Post-adopt names pass project-scout's foreign-grammar guard clean;
-  re-running on an adopted tree is a no-op. An adopted project also
-  classifies `fully_migrated` (`report.md` is a retained body, #1669),
-  so `project-scout` buckets it `ALREADY_MIGRATED` and a default
-  `project-migrate` run on it is a no-op.
+  re-running `--adopt-vn` on an adopted tree is a no-op. An adopted report
+  project with `report.md` bodies and no other legacy content classifies
+  `fully_migrated` (#1669). `project-scout` buckets it `ALREADY_MIGRATED`
+  and a default `project-migrate` run leaves it unchanged.
 
 ## Letter-family adoption (`--adopt-family`, issue #440 — Phase 2 of #432)
 

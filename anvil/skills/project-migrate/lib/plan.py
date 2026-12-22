@@ -474,13 +474,11 @@ def _find_cross_thread_refs(
     Example: with ``stems_to_rewrite={"memo": "investment-memo"}``, a body
     containing ``"see memo.7 §3"`` returns ``[("memo.7", "investment-memo.7", 1)]``.
     """
-    if not body_path.is_file():
+    if not stems_to_rewrite or not body_path.is_file():
         return []
     try:
         text = body_path.read_text(encoding="utf-8")
     except OSError:
-        return []
-    if not stems_to_rewrite:
         return []
     pattern = _cross_thread_ref_re(list(stems_to_rewrite.keys()))
     counts: Dict[str, Tuple[str, int]] = {}
@@ -683,7 +681,9 @@ def _plan_pre_283_doc(
             f"{target_version_dir.relative_to(inv.project_dir)}"
         )
 
-        # Inside each renamed version dir, rename the body file.
+        # Reports retain their filename and may still reference an old stem.
+        body_paths = [(version_dir / "report.md", target_version_dir / "report.md")]
+        # Inside each renamed version dir, rename skill-fixed bodies.
         for body_filename in _SKILL_FIXED_BODY_FILENAMES:
             if body_filename == target_body:
                 continue
@@ -703,18 +703,19 @@ def _plan_pre_283_doc(
                     f"{src_body.relative_to(inv.project_dir)} → "
                     f"{target_body_path.relative_to(inv.project_dir)}"
                 )
-                # Cross-thread refs scanned from current source path; the
-                # rewrite is recorded against the FINAL target body path.
-                refs = _find_cross_thread_refs(src_body, stems_to_rewrite)
-                for old, new, count in refs:
-                    plan.content_rewrites.append(
-                        ContentRewrite(
-                            file_path=target_body_path,
-                            old_string=old,
-                            new_string=new,
-                            occurrences=count,
-                        )
+                body_paths.append((src_body, target_body_path))
+
+        # Read the original files and record rewrites for their final paths.
+        for src_body, final_body in body_paths:
+            for old, new, count in _find_cross_thread_refs(src_body, stems_to_rewrite):
+                plan.content_rewrites.append(
+                    ContentRewrite(
+                        file_path=final_body,
+                        old_string=old,
+                        new_string=new,
+                        occurrences=count,
                     )
+                )
         # Also consider critic sibling dirs (<stem>.N.review/, etc.) for
         # rename. We rename them so the discovery walk continues to work.
         for sibling in _iter_critic_siblings(version_dir):

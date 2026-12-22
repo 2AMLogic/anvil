@@ -22,6 +22,7 @@ Per the #58 packaging convention this filename is unique across the
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -254,6 +255,32 @@ class TestFlatReportThreadApply(unittest.TestCase):
             vr = verify.verify_migration(project)
             self.assertTrue(vr.ok, vr.to_report())
             self.assertEqual(vr.stale_skill_fixed_bodies, [])
+
+    def test_apply_preserves_link_to_previous_report_version(self) -> None:
+        with TemporaryDirectory() as td:
+            project = build_flat_report_thread(Path(td), thread="report")
+            previous_body = (project / "report.1" / "report.md").read_text(
+                encoding="utf-8"
+            )
+            (project / "report.2" / "report.md").write_text(
+                "[Previous version](../report.1/)\n", encoding="utf-8"
+            )
+
+            result = orchestrate.run(project, apply=True)
+            self.assertTrue(result.success, result.report)
+
+            migrated_body = project / "acme-q2" / "acme-q2.2" / "report.md"
+            links = re.findall(
+                r"\[Previous version\]\(([^)]+)\)",
+                migrated_body.read_text(encoding="utf-8"),
+            )
+            self.assertEqual(links, ["../acme-q2.1/"])
+            self.assertEqual(
+                (migrated_body.parent / links[0] / "report.md").read_text(
+                    encoding="utf-8"
+                ),
+                previous_body,
+            )
 
     def test_apply_writes_report_artifact_type_into_brief(self) -> None:
         with TemporaryDirectory() as td:
