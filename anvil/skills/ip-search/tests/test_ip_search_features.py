@@ -70,10 +70,11 @@ _INTAKE_TITLE = (
 )
 
 
-def _intake_brief(features: str) -> str:
-    """The intake's ``## 3. Key inventive features`` section over
-    ``features``, followed by a ranges section whose bullet opens with a
-    decimal."""
+def _intake_brief(
+    features: str, heading: str = "## 3. Key inventive features"
+) -> str:
+    """The intake's feature section under ``heading`` over ``features``,
+    followed by a ranges section whose bullet opens with a decimal."""
 
     return (
         "---\n"
@@ -81,12 +82,24 @@ def _intake_brief(features: str) -> str:
         f"title: {_INTAKE_TITLE}\n"
         "---\n"
         "\n"
-        "## 3. Key inventive features\n"
+        f"{heading}\n"
         f"{features}"
         "\n"
         "## 5. Ranges and alternatives\n"
         "- 0.4 to 1.2 PTAT-to-constant-current ratio; preferred 0.7.\n"
     )
+
+
+# Every spelling of the feature heading the parser recognises (#1722).
+_HEADING_SPELLINGS = (
+    "## 3. Key inventive features",
+    "## Key inventive features",
+    "### 3. Key inventive features",
+    "## 3. Inventive features",
+    "## Inventive features",
+    "## 3. Inventive Features",
+    "## §3 — Inventive features",
+)
 
 
 def test_intake_bullets_are_read_as_numbered_features():
@@ -234,12 +247,15 @@ def test_plain_numbered_bullets_in_provisional_section_keep_their_ids():
     assert [f.ident for f in feats] == ["3.4", "3.7"]
 
 
-def test_provisional_numbered_bullets_with_supporting_bullet_keep_ids():
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+def test_provisional_numbered_bullets_with_supporting_bullet_keep_ids(heading):
     feats = brief_features.parse_features(
-        "## §3 — Inventive features\n"
-        "- 3.4 **Isolation slot.** Decouples the sensor.\n"
-        "- Clearance is measured at room temperature.\n"
-        "- 3.7 Shield ring. Protects the bridge.\n"
+        _intake_brief(
+            "- 3.4 **Isolation slot.** Decouples the sensor.\n"
+            "- Clearance is measured at room temperature.\n"
+            "- 3.7 Shield ring. Protects the bridge.\n",
+            heading,
+        )
     )
     assert [(f.ident, f.label) for f in feats] == [
         ("3.4", "Isolation slot"), ("3.7", "Shield ring")
@@ -456,8 +472,9 @@ def test_intake_mixed_numbered_entries_keep_separate_opening_paragraphs():
     ("first_marker", "support_indent", "last_marker"),
     [("", "  ", ""), ("- ", "", "- ")],
 )
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
 def test_supporting_bullet_preserves_explicit_intake_ids(
-    first_marker, support_indent, last_marker
+    first_marker, support_indent, last_marker, heading
 ):
     detail = f"{support_indent}- Clearance keeps the lead stationary."
     feats = brief_features.parse_features(
@@ -465,7 +482,8 @@ def test_supporting_bullet_preserves_explicit_intake_ids(
             f"{first_marker}3.1 **Isolation slot.** Decouples the sensor.\n"
             f"{detail}\n"
             "- 3.4) Shield ring. Diverts leakage.\n"
-            f"{last_marker}3.7) Offset node. Cancels drift.\n"
+            f"{last_marker}3.7) Offset node. Cancels drift.\n",
+            heading,
         )
     )
     assert [q.ident for q in query.build_queries(feats)] == [
@@ -648,6 +666,51 @@ def test_key_inventive_features_heading_is_recognised(heading):
     ).replace("## 3. Key inventive features", heading)
     feats = brief_features.parse_features(brief)
     assert [f.ident for f in feats] == ["3.1"]
+
+
+# The list reported in #1722: a measurement opens the second bullet.
+_REPORTED_FEATURES = (
+    "- Split-path excitation network: the bridge supply is divided into two "
+    "legs.\n"
+    "- 0.5 mm isolation slot: the slot decouples the die from package "
+    "stress.\n"
+    "- Single trim-once span resistor: one thin-film resistor sets span.\n"
+)
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+def test_feature_inventory_does_not_depend_on_the_heading_spelling(heading):
+    feats = brief_features.parse_features(
+        _intake_brief(_REPORTED_FEATURES, heading)
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        (
+            "3.1",
+            "Split-path excitation network",
+            "the bridge supply is divided into two legs.",
+        ),
+        (
+            "3.2",
+            "0.5 mm isolation slot",
+            "the slot decouples the die from package stress.",
+        ),
+        (
+            "3.3",
+            "Single trim-once span resistor",
+            "one thin-film resistor sets span.",
+        ),
+    ]
+    # Ranked terms too, not just ids and labels.
+    reference = brief_features.parse_features(
+        _intake_brief(_REPORTED_FEATURES)
+    )
+    assert [(f.ident, f.label, f.text, f.terms) for f in feats] == [
+        (f.ident, f.label, f.text, f.terms) for f in reference
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+    assert all("ptat-to-constant-current" not in f.terms for f in feats)
 
 
 def test_one_query_is_built_per_intake_bullet():

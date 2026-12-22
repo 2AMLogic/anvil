@@ -19,14 +19,15 @@ bullet list, one labelled sentence per bullet::
     - Split-path excitation network: the bridge supply is divided into a
       constant-current leg and a PTAT leg ...
 
-A section with no numbered entries is read from its top-level bullets
-instead, numbered ``3.1``/``3.2``/... in document order — the ids
-``ip-uspto`` itself cites a brief's features by. In an intake bullet, a
-leading measurement is part of the text. Neighbouring numbered headings
-help distinguish an ID such as "3.4 pH compensation" from a measurement
-or a decimal at the beginning of a wrapped line.
-Explicit section 3 IDs retain their numbers across supporting bullets. The
-provisional heading retains the original numbered entry syntax.
+Numbered entries are feature IDs and keep their numbers across ordinary
+supporting bullets. A decimal that merely opens an item's text — a
+measurement, or a wrapped sentence — is not an ID, so a list without IDs
+is read from its top-level bullets, numbered ``3.1``/``3.2``/... in
+document order — the ids ``ip-uspto`` itself cites a brief's features
+by. In an intake bullet, a leading measurement is part of the text.
+Neighbouring numbered entries help distinguish an ID such as "3.4 pH
+compensation" from a measurement or a decimal at the beginning of a
+wrapped line. The heading's spelling never decides between the two.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -134,10 +135,10 @@ _TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
 
 # "## §3 — Inventive features", "## 3. Inventive features",
 # "## Inventive features (the disclosure denominator)", and the
-# non-provisional intake's "## 3. Key inventive features" all match.
+# non-provisional intake's "## 3. Key inventive features" all match. The
+# spelling does not choose the grammar; the section's content does.
 _FEATURE_HEADING_RE = re.compile(
-    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*"
-    r"(?P<key>key\s+)?inventive\s+features?\b.*$",
+    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*(?:key\s+)?inventive\s+features?\b.*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _ANY_HEADING_RE = re.compile(r"^#{1,6}\s+\S.*$", re.MULTILINE)
@@ -374,17 +375,15 @@ def _explicit_intake_number(
 
 
 def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
-    """Read legacy numbered features or the intake's top-level list."""
+    """Read the section's numbered entries, or its top-level bullets.
+
+    The same grammar serves every spelling of the heading: an explicit
+    ``N.M`` is an ID, and a decimal that only opens an item's text is
+    left inside it.
+    """
     next_heading = _ANY_HEADING_RE.search(body, heading.end())
     stop = next_heading.start() if next_heading else len(body)
     lines = body[heading.end() : stop].splitlines()
-
-    # The original provisional heading uses the legacy numbered-entry
-    # grammar even when numbered items have ordinary supporting bullets.
-    if not heading["key"]:
-        numbered = _numbered_starts(lines)
-        if numbered:
-            return _read_entries(lines, numbered, numbered=True)
 
     # Locate top-level item boundaries before folding any bullet's text.
     # An apparent bare ID can be a wrapped measurement. Look at its own
@@ -478,16 +477,14 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             bullet = _BULLET_RE.match(paragraph)
             bullets[start] = (bullet, end)
             entry = _ENTRY_RE.match(bullet["rest"])
-            if entry and (
-                not heading["key"] or _explicit_intake_number(
-                    entry, mixed=False, numbered_inventory=numbered_inventory
-                )
+            if entry and _explicit_intake_number(
+                entry, mixed=False, numbered_inventory=numbered_inventory
             ):
                 bullet_numbers[start] = (entry, end)
 
     mixed = len(bullet_numbers) < len(bullets)
     for start, (entry, end) in bullet_numbers.items():
-        if not mixed or not heading["key"] or _explicit_intake_number(
+        if not mixed or _explicit_intake_number(
             entry, mixed=True, numbered_inventory=numbered_inventory
         ):
             numbered[start] = (entry, end)
@@ -505,8 +502,8 @@ def parse_features(
     Resolution order (each step is used only when the previous yields
     nothing):
 
-    1. The feature section: its numbered ``N.M`` entries or, when it has
-       none, its top-level bullets (numbered ``3.1``/``3.2``/...).
+    1. The feature section: its numbered ``N.M`` entries or, when none is
+       an explicit ID, its top-level bullets (numbered ``3.1``/``3.2``/...).
     2. Numbered entries anywhere in the document — only for a brief with
        no feature section, one that renamed or dropped the heading.
     3. A single synthetic ``title`` feature from the frontmatter ``title``.
