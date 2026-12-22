@@ -589,6 +589,7 @@ def test_link_refuses_a_consumer_added_skill_file_naming_it(
         assert "refusing to link" in result.stderr
         assert ".anvil/skills/memo/voice.md" in result.stderr
         assert "a file Anvil did not ship" in result.stderr
+        assert "command not found" not in result.stderr
         assert "consumer-modified since install" not in result.stderr
         assert _snapshot(copy_consumer) == before
 

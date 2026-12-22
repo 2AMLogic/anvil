@@ -1248,6 +1248,20 @@ classify_skill_body() {
   return 0
 }
 
+# The files the previous install wrote that the source no longer ships and
+# that are still in the destination: what this install removes. Echoed one
+# per line; only paths that are body files of the destination right now, so
+# a manifest entry naming anything else is never acted on.
+stale_skill_body_files() {
+  local f
+  for f in ${BODY_PRIOR_FILES[@]+"${BODY_PRIOR_FILES[@]}"}; do
+    if list_contains "$f" ${BODY_DST_FILES[@]+"${BODY_DST_FILES[@]}"} \
+      && ! list_contains "$f" ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"}; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
 # Fill BODY_BLOCKING_PATHS for the source paths named after $1 (the
 # destination). Reads BODY_DST_FILES / BODY_PRIOR_FILES / BODY_SRC_FILES. A
 # file the previous install wrote and the source retired is removed before
@@ -4097,20 +4111,6 @@ body_files_match() {
     cmp -s "$src/$f" "$dst/$f" || return 1
   done
   return 0
-}
-
-# The files the previous install wrote that the source no longer ships and
-# that are still in the destination: what this install removes. Echoed one
-# per line; only paths that are body files of the destination right now, so
-# a manifest entry naming anything else is never acted on.
-stale_skill_body_files() {
-  local f
-  for f in ${BODY_PRIOR_FILES[@]+"${BODY_PRIOR_FILES[@]}"}; do
-    if list_contains "$f" ${BODY_DST_FILES[@]+"${BODY_DST_FILES[@]}"} \
-      && ! list_contains "$f" ${BODY_SRC_FILES[@]+"${BODY_SRC_FILES[@]}"}; then
-      printf '%s\n' "$f"
-    fi
-  done
 }
 
 # dir_hash_body_only / dirs_identical_body_only / classify_skill_body (the
