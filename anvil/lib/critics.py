@@ -17,9 +17,11 @@ for Anvil. It handles:
   hybrid (``_summary.md`` + ``findings.md`` + ``_meta.json``) and emitting
   a ``Review`` so existing skill output remains discoverable while the
   per-skill migration to ``_review.json`` is rolled out separately. The memo
-  adapter uses the stated advance threshold when it exceeds the heaviest
-  dimension and fits within the point pool. Otherwise it falls back to the
-  declared pool. An ip-uspto-shaped sibling that records ``audit_clean``
+  adapter uses the advance threshold the verdict states, then the one the
+  review stamped in its own ``_meta.json`` (issue #1726). Either is used
+  only when it exceeds the heaviest dimension and fits within the point
+  pool. Otherwise the adapter falls back to the declared pool. An
+  ip-uspto-shaped sibling that records ``audit_clean``
   without a scorecard loads as an ``unscored`` review (issue #1677).
   A failed audit raises one blocking flag. A clean audit raises none.
 
@@ -71,6 +73,11 @@ Findings and critical flags are deduplicated by exact-string equality on
 ``(type, justification)`` respectively. This is intentionally
 strict — two critics emitting *almost* the same finding will both surface,
 so the reviser sees both phrasings.
+
+The aggregate's ``threshold`` is the first non-null threshold among the
+scoring reviews, in the order given. An ``unscored`` review's threshold is
+used only when no scoring review has one (issue #1726), and the sum of
+the dimension maxima when no review has one.
 
 An aggregate without a scorecard returns REVISE unless a critical flag
 requires BLOCK or NO-GO. An unscored critic can raise a flag before a
@@ -575,17 +582,24 @@ def _adapt_memo_legacy(critic_dir: Path) -> Review:
     scores = parse_memo_scoring_table(scoring_md)
     heaviest_weight = max((score.max for score in scores), default=None)
     # A verdict that states the cutoff it was decided against is compared
-    # to that cutoff; the point pool is the fallback, and stays so for a
-    # stated cutoff above the pool, which no total could ever meet, and
-    # for one no heavier than a single dimension, which is a bar on each
-    # dimension rather than a cutoff the artifact's total is held to.
-    threshold = parse_memo_verdict_threshold(verdict_md)
-    if (
-        threshold is None
-        or (pool is not None and threshold > pool)
-        or (heaviest_weight is not None and threshold <= heaviest_weight)
+    # to that cutoff. Failing that, the review is held to the cutoff it
+    # stamped in its own ``_meta.json`` (issue #1726), and then to the
+    # point pool. A cutoff from either source is passed over when it is
+    # above the pool, which no total could ever meet, or no heavier than
+    # a single dimension, which is a bar on each dimension rather than a
+    # cutoff the artifact's total is held to.
+    threshold = pool
+    for cutoff in (
+        parse_memo_verdict_threshold(verdict_md),
+        _stamped_advance_threshold(critic_dir),
     ):
-        threshold = pool
+        if (
+            cutoff is not None
+            and (pool is None or cutoff <= pool)
+            and (heaviest_weight is None or cutoff > heaviest_weight)
+        ):
+            threshold = cutoff
+            break
     advance = parse_memo_verdict_decision(verdict_md)
     critical_flags = _parse_memo_critical_flags(verdict_md)
     no_go = bool(_MEMO_NO_GO_VERDICT.search(verdict_md))
@@ -622,6 +636,25 @@ def _adapt_memo_legacy(critic_dir: Path) -> Review:
         threshold=threshold,
         verdict=verdict,
     )
+
+
+def _stamped_advance_threshold(critic_dir: Path) -> Optional[int]:
+    """Return the ``advance_threshold`` a sibling stamped in ``_meta.json``.
+
+    A review written before per-review stamping has no ``_meta.json`` or
+    no such field. That, an unreadable or non-object file, and a value
+    that is not a whole number all return ``None``.
+    """
+    try:
+        meta = json.loads((critic_dir / CRITIC_META_FILENAME).read_text())
+    except (OSError, ValueError):  # ValueError covers JSONDecodeError
+        return None
+    if not isinstance(meta, dict):
+        return None
+    stamp = meta.get("advance_threshold")
+    if isinstance(stamp, bool) or not isinstance(stamp, int):
+        return None
+    return stamp
 
 
 def parse_memo_verdict_total(text: str) -> Tuple[Optional[int], Optional[int]]:
@@ -1470,13 +1503,20 @@ def aggregate(reviews: List[Review]) -> AggregatedReview:
     findings = _dedupe_findings(r.findings for r in reviews)
     critical_flags = _dedupe_critical_flags(r.critical_flags for r in reviews)
 
-    # Take the first non-null threshold. Without one, a scorecard must
-    # reach its full possible score to advance.
-    threshold: Optional[int] = None
-    for r in reviews:
-        if r.threshold is not None:
-            threshold = r.threshold
-            break
+    # Take the first non-null threshold among the scoring reviews. An
+    # unscored sibling owns no rubric dimension, so its position in the
+    # list must not move the bar: its threshold is used only when no
+    # scoring review has one (issue #1726). Without either, a scorecard
+    # must reach its full possible score to advance.
+    threshold: Optional[int] = next(
+        (
+            r.threshold
+            for unscored in (False, True)
+            for r in reviews
+            if r.unscored == unscored and r.threshold is not None
+        ),
+        None,
+    )
     if threshold is None:
         threshold = sum(s.max for s in aggregated_scores)
 
