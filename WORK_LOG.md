@@ -17,6 +17,14 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1692**: fix: read ip-uspto-intake feature bullets in ip-search briefs
+- **PR #1719**: fix: refuse anvil:diff --out inside unselected version dirs
+- **PR #1721**: fix: ignore per-dimension bars as legacy advance thresholds
+- **PR #1700**: fix(spec): constant gate ignores commented-out markers and macros
+- **Issue #1668** (closed): Read inventive features from a BRIEF written by ip-uspto-intake when ip-search derives its queries
+- **Issue #1694** (closed): anvil:diff --out can still overwrite an unselected version dir of the same thread
+- **Issue #1715** (closed): A per-dimension bar annotating the total reads as the artifact's advance threshold
+- **Issue #1672** (closed): Ignore commented-out markers and macros in the spec constant gate: the shipped template fails it
 - **PR #1653**: fix: read a prose scorecard against its stated advance threshold
 - **PR #1718**: fix(project-book): derive a chapter's state from its critic siblings
 - **Issue #1691** (closed): Legacy adapter can read a non-advance 'threshold ≥ N' as the advance cutoff
