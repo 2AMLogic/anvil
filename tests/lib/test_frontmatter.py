@@ -15,6 +15,8 @@ now-imported function.
 
 from __future__ import annotations
 
+import pytest
+
 from anvil.lib.frontmatter import FRONTMATTER_DELIM, extract_frontmatter
 
 
@@ -49,6 +51,21 @@ def test_non_dict_yaml_returns_none() -> None:
 def test_malformed_yaml_returns_none() -> None:
     # Unbalanced flow-mapping brace is invalid YAML.
     text = "---\nfoo: {unbalanced\n---\nbody\n"
+    assert extract_frontmatter(text) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "date: 2026-02-30",  # ValueError: no such calendar day
+        "count: 0x_",  # ValueError: an integer with no digits
+        "draft: !!bool maybe",  # KeyError
+        "due: !!timestamp soon",  # AttributeError
+    ],
+)
+def test_value_yaml_cannot_convert_returns_none(line: str) -> None:
+    # PyYAML raises these builtin exceptions, not yaml.YAMLError (#1656).
+    text = f"---\n{line}\ndocuments:\n  - slug: alpha\n---\nbody\n"
     assert extract_frontmatter(text) is None
 
 
