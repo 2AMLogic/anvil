@@ -255,6 +255,67 @@ def test_audit_clean_false_loads_with_a_blocking_critical_flag(tmp_path):
     assert agg.critic_ids == ["audit", "review"]
 
 
+_EVIDENCE_TABLE = """\
+| # | Source | Claims checked | Verified | Finding |
+|---|---|---|---|---|
+| 1 | Letters | 5 | 4 | One attribution unresolved |
+"""
+_SCORE_TABLE = """\
+| # | Dimension | Weight | Score | Justification |
+|---|---|---|---|---|
+| 1 | Attribution | 7 | 6 | One citation is missing |
+"""
+
+
+def test_audit_evidence_table_preserves_block_at_full_review_score(tmp_path):
+    audit_dir = shutil.copytree(
+        MEMOIR_EXAMPLE_DIR / "00-introduction.1.audit", tmp_path / "00-introduction.1.audit"
+    )
+    summary = audit_dir / "_summary.md"
+    summary.write_text(
+        summary.read_text().replace('"audit_clean": true', '"audit_clean": false')
+        + "\n" + _EVIDENCE_TABLE
+    )
+    (audit_dir / "verdict.md").write_text("**audit_clean: false.**\n")
+
+    audit = _load_quietly(audit_dir)
+    review = _load_quietly(MEMOIR_EXAMPLE_DIR / "00-introduction.1.review")
+    agg = aggregate([audit, review])
+
+    assert audit.unscored and audit.scores == []
+    assert [flag.type for flag in audit.critical_flags] == ["audit_not_clean"]
+    assert agg.verdict == Verdict.BLOCK
+    assert agg.scores == aggregate([review]).scores
+    assert (agg.total, sum(row.max for row in agg.scores)) == (41, 41)
+
+
+def test_summary_scores_only_the_rubric_table(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit", summary_blocks=[{"audit_clean": False}]
+    )
+    with (critic_dir / "_summary.md").open("a") as summary:
+        summary.write("\n" + _EVIDENCE_TABLE + _SCORE_TABLE + _EVIDENCE_TABLE)
+
+    review = _load_quietly(critic_dir)
+
+    assert not review.unscored
+    assert [(s.dimension, s.score, s.max) for s in review.scores] == [("Attribution", 6, 7)]
+    assert review.critical_flags == []
+
+
+def test_fenced_scorecard_example_does_not_override_audit(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit", summary_blocks=[{"audit_clean": False}]
+    )
+    with (critic_dir / "_summary.md").open("a") as summary:
+        summary.write(f"\n```markdown\n{_SCORE_TABLE}```\n")
+
+    audit = _load_quietly(critic_dir)
+
+    assert audit.unscored
+    assert [flag.type for flag in audit.critical_flags] == ["audit_not_clean"]
+
+
 def test_cli_no_longer_skips_the_example_audit_sibling(capsys):
     rc = main([str(SPEC_EXAMPLE_DIR / "botho-bridge-spec.2")])
     captured = capsys.readouterr()

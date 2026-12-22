@@ -748,6 +748,28 @@ _PROVISIONAL_V1_WEIGHTS = {
 }
 
 
+_TABLE_DELIMITER = re.compile(
+    r"[ ]{0,3}\|?(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*:?-+:?[ \t]*\|?[ \t]*"
+)
+
+
+def _parse_summary_scorecard(text: str) -> List[Score]:
+    """Read rows under a rubric-table header in a mixed-content summary."""
+    rows = []
+    in_scorecard = False
+    lines = _FENCED_BLOCK.sub("\n", text).splitlines()
+    for i, line in enumerate(lines):
+        if i and _TABLE_DELIMITER.fullmatch(line):
+            header = lines[i - 1].strip().strip("|").split("|")
+            columns = [_strip_emphasis(cell).lower() for cell in header]
+            in_scorecard = len(columns) == 5 and columns[1:4] == ["dimension", "weight", "score"]
+        elif not line.lstrip().startswith("|"):
+            in_scorecard = False
+        elif in_scorecard:
+            rows.append(line)
+    return parse_memo_scoring_table("\n".join(rows))
+
+
 def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     """Bridge: read _summary.md + findings.md + _meta.json into a Review."""
     summary_md = (critic_dir / "_summary.md").read_text()
@@ -765,7 +787,7 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
         # one ```json rubric block whose "dimensions" is a COUNT, plus a
         # 5-column scorecard table) — reuse the memo table parser
         # (issue #1498).
-        scores = parse_memo_scoring_table(summary_md)
+        scores = _parse_summary_scorecard(summary_md)
 
     # ip-uspto's _summary.md typically does not carry total/threshold; the
     # aggregator computes total downstream. We do not invent values. When
