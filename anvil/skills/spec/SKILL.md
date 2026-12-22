@@ -140,7 +140,7 @@ A spec's defining constraint is: **every normative claim is true of the implemen
 
 A spec's dim 2 (*Internal consistency*) failure mode is the **same named quantity stated two different ways in two places** — the botho canary stated a block-time floor as 3\,s in one section and 5\,s in another, and gave a ring-size / byte-count figure that disagreed with itself across sections. A prose read of either section in isolation looks fine; only a cross-section comparison catches the drift. `spec-review` mechanizes the **marker-driven cheap half** of this via `anvil/skills/spec/lib/constant_consistency.py` (skill-local, pure stdlib; structurally a sibling of datasheet's `pinmap_check.py` / `buswidth_check.py`, and distinct from `anvil/lib/numeric_consistency.py`, which checks arithmetic *claims*, not same-named-constant drift).
 
-**The marker.** Annotate the **authoritative** statement of each normative constant with a one-liner in the `% anvil-bus:` family — either on its own line or as a trailing table-row comment (everything before the `%` is ignored, so it does not break table formatting):
+**The marker.** Annotate the authoritative statement of each normative constant on its own line or in a trailing table-row comment. The one-line `% anvil-const:` marker belongs to the `% anvil-bus:` family. Its `%` must open the TeX comment. A literal `\%` earlier in the row is fine. Once inside a marker, a percent at the start of the attributes or after whitespace ends the declaration. A second marker, including a quoted `\% anvil-const:`, also ends it. Percent signs in values such as `value=5\%` and `unit=%` are preserved. The gate also ignores `\newcommand` inside comments.
 
 ```latex
 % anvil-const: name=block_time_floor value=3 unit=s

@@ -17,11 +17,11 @@ for Anvil. It handles:
   hybrid (``_summary.md`` + ``findings.md`` + ``_meta.json``) and emitting
   a ``Review`` so existing skill output remains discoverable while the
   per-skill migration to ``_review.json`` is rolled out separately. The memo
-  adapter reads the advance threshold from ``verdict.md`` when stated and
-  falls back to the declared point pool. An ip-uspto-shaped sibling that
-  records ``audit_clean`` without a scorecard loads as an ``unscored`` review
-  (issue #1677). A failed audit raises one blocking flag pointing at
-  ``verdict.md``. A clean audit raises none.
+  adapter uses the stated advance threshold when it exceeds the heaviest
+  dimension and fits within the point pool. Otherwise it falls back to the
+  declared pool. An ip-uspto-shaped sibling that records ``audit_clean``
+  without a scorecard loads as an ``unscored`` review (issue #1677).
+  A failed audit raises one blocking flag. A clean audit raises none.
 
 Discovery precedence: when a critic sibling directory contains both
 ``_review.json`` and one of the legacy file triples, the canonical JSON
@@ -572,17 +572,24 @@ def _adapt_memo_legacy(critic_dir: Path) -> Review:
     comments_md = (critic_dir / "comments.md").read_text()
 
     total, pool = parse_memo_verdict_total(verdict_md)
+    scores = parse_memo_scoring_table(scoring_md)
+    heaviest_weight = max((score.max for score in scores), default=None)
     # A verdict that states the cutoff it was decided against is compared
     # to that cutoff; the point pool is the fallback, and stays so for a
-    # stated cutoff above the pool, which no total could ever meet.
+    # stated cutoff above the pool, which no total could ever meet, and
+    # for one no heavier than a single dimension, which is a bar on each
+    # dimension rather than a cutoff the artifact's total is held to.
     threshold = parse_memo_verdict_threshold(verdict_md)
-    if threshold is None or (pool is not None and threshold > pool):
+    if (
+        threshold is None
+        or (pool is not None and threshold > pool)
+        or (heaviest_weight is not None and threshold <= heaviest_weight)
+    ):
         threshold = pool
     advance = parse_memo_verdict_decision(verdict_md)
     critical_flags = _parse_memo_critical_flags(verdict_md)
     no_go = bool(_MEMO_NO_GO_VERDICT.search(verdict_md))
 
-    scores = parse_memo_scoring_table(scoring_md)
     findings = _parse_memo_comments(comments_md)
 
     # Derive verdict using the canonical decision rule, but defer to the
