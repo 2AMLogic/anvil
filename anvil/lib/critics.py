@@ -1040,6 +1040,11 @@ _AUDIT_CLEAN_LINE = re.compile(
     r"^[ \t]*audit_clean[ \t]*:[ \t]*(true|false)\.?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+_AUDIT_COUNT_LINE = re.compile(
+    r"[ \t]*(?:critical[ \t]+flags|major[ \t]+findings)[ \t]*:[ \t]*(?:[0-9]+|none)\.?[ \t]*",
+    re.IGNORECASE,
+)
+_VERDICT_FIELD_LABEL = re.compile(r"[ \t]*[\w-]+(?:[ \t]+[\w-]+)*[ \t]*:")
 _VERDICT_HEADING = re.compile(r"(?:(current)[ \t]+)?verdict[ \t]*:?", re.IGNORECASE)
 _AUDIT_NOTES_HEADING = re.compile(r"notes?\b", re.IGNORECASE)
 _AUDIT_HISTORY_HEADING = re.compile(
@@ -1079,7 +1084,9 @@ def _verdict_text(inline: SyntaxTreeNode) -> str:
         elif child.type in {"em", "strong"}:
             parts.append(_verdict_text(child))
         elif child.type == "softbreak":
-            parts.append(" ")
+            # CommonMark normalizes source newlines. Keep soft breaks distinct
+            # until we know whether they wrap text or separate verdict fields.
+            parts.append("\r")
         elif child.type == "hardbreak":
             parts.append("\n")
         elif child.type == "html_inline" and child.content.startswith("<!--"):
@@ -1088,6 +1095,21 @@ def _verdict_text(inline: SyntaxTreeNode) -> str:
             # Links, images and other markup aren't field declarations.
             parts.append(f"<{child.tag}>")
     return "".join(parts)
+
+
+def _verdict_paragraph_lines(inline: SyntaxTreeNode) -> Iterator[str]:
+    """Preserve a soft break between a complete verdict field and the next label."""
+    for line in _verdict_text(inline).split("\n"):
+        field, *continuations = line.split("\r")
+        for continuation in continuations:
+            if _VERDICT_FIELD_LABEL.match(continuation) and (
+                _AUDIT_CLEAN_LINE.fullmatch(field) or _AUDIT_COUNT_LINE.fullmatch(field)
+            ):
+                yield field
+                field = continuation
+            else:
+                field += " " + continuation
+        yield field
 
 
 def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
@@ -1113,10 +1135,10 @@ def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
                 for item in block.children:
                     collect(item, priority, lines)
             elif block.type == "paragraph":
-                lines.append(_verdict_text(block.children[0]))
+                lines.extend(_verdict_paragraph_lines(block.children[0]))
             elif block.type == "heading":
                 level = int(block.tag[1:])
-                content = _verdict_text(block.children[0])
+                content = _verdict_text(block.children[0]).replace("\r", " ")
                 title = " ".join(content.split())
                 is_title = (
                     container is document and level == 1

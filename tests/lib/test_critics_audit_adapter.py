@@ -431,8 +431,24 @@ def test_cli_literal_json_example_preserves_failed_corpus_audit(tmp_path, capsys
             Verdict.BLOCK, id="soft-wrapped-field",
         ),
         pytest.param(
+            "**audit_clean: false.**\n**Critical flags: 1.**",
+            Verdict.BLOCK, id="adjacent-fields",
+        ),
+        pytest.param(
+            "**audit_clean: false.**\n\n**Critical flags: 1.**",
+            Verdict.BLOCK, id="separate-fields",
+        ),
+        pytest.param(
+            "Critical flags: 1.\n**audit_clean:\nfalse.**",
+            Verdict.BLOCK, id="adjacent-soft-wrapped-field",
+        ),
+        pytest.param(
             "**audit_clean: true.**\n\nThe previous audit recorded\n`audit_clean: false`.",
             Verdict.ADVANCE, id="soft-wrapped-prose",
+        ),
+        pytest.param(
+            "**audit_clean: true.**\nPrevious audit:\n`audit_clean: false`.",
+            Verdict.ADVANCE, id="soft-wrapped-labeled-prose",
         ),
         pytest.param(
             "Corpus audit results:  \n**audit_clean: false.**",
