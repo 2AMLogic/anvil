@@ -819,8 +819,9 @@ _VERDICT_HEADING = re.compile(
     r"[*_`]*(?:(current)[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*",
     re.IGNORECASE,
 )
-_AUDIT_NOTES_HEADING = re.compile(
-    r"[*_`]*(?:notes?|history|historical|previous|prior|earlier)\b",
+_AUDIT_NOTES_HEADING = re.compile(r"[*_`]*notes?\b", re.IGNORECASE)
+_AUDIT_HISTORY_HEADING = re.compile(
+    r"[*_`]*(?:history|historical|previous|prior|earlier|(?:audit|verdict)[ \t]+history)\b",
     re.IGNORECASE,
 )
 
@@ -840,15 +841,16 @@ AUDIT_NOT_CLEAN_FLAG_TYPE = "audit_not_clean"
 
 
 def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
-    """Yield each section with the priority of its enclosing verdict, if any."""
-    auxiliary, ordinary, verdict, current_verdict = range(4)
+    """Yield nonhistorical sections with their inherited verdict priority."""
+    historical, auxiliary, ordinary, verdict, current_verdict = range(5)
     # Each entry gives the heading level and the priority its children inherit.
     parents: list[tuple[int, int]] = []
     start = 0
     priority = ordinary
     for index, heading in enumerate(_SECTION_HEADING.finditer(verdict_md)):
         section = verdict_md[start:heading.start()]
-        yield priority, section
+        if priority != historical:
+            yield priority, section
         start = heading.start()
         level = len(heading.group(1))
         title = heading.group(2) or ""
@@ -857,7 +859,9 @@ def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
             parents.pop()
         priority = parents[-1][1] if parents else ordinary
         verdict_heading = _VERDICT_HEADING.fullmatch(title)
-        if priority != auxiliary:
+        if _AUDIT_HISTORY_HEADING.match(title):
+            priority = historical
+        elif priority not in (historical, auxiliary):
             if verdict_heading and verdict_heading.group(1):
                 priority = current_verdict
             elif verdict_heading and not is_title:
@@ -866,7 +870,8 @@ def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
                 priority = auxiliary
 
         parents.append((level, priority))
-    yield priority, verdict_md[start:]
+    if priority != historical:
+        yield priority, verdict_md[start:]
 
 
 def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
@@ -877,12 +882,13 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     ``verdict.md`` line is read only when no block does — the memoir
     ``corpus-audit`` sibling records it there alone. A non-bool value in
     a block falls through the same way. In ``verdict.md``, prefer a
-    ``Current verdict`` section, then a ``Verdict`` section, outside auxiliary
-    sections such as previous-audit notes. Neutral headings pass their
-    enclosing priority through to their children. A leading level-one title is
-    treated as the preamble unless it explicitly names the current verdict.
-    Otherwise use the first ordinary declaration, falling back to auxiliary
-    sections only if necessary. Quoted and code excerpts are skipped. If the
+    ``Current verdict`` section, then a ``Verdict`` section, outside notes.
+    Skip historical sections and their descendants. Neutral headings pass
+    their enclosing priority through to their children. A leading level-one
+    title outside history is treated as the preamble unless it explicitly
+    names the current verdict.
+    Otherwise use the first ordinary declaration, falling back to notes
+    only if necessary. Quoted and code excerpts are skipped. If the
     chosen section declares the field more than once, any ``false`` wins.
     """
     for block in _iter_summary_json_blocks(summary_md):

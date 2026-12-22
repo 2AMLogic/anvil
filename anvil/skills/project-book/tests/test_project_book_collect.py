@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from _book_fixtures import make_thread
 from _project_book_skill_lib import collect as CL
 
@@ -146,6 +148,25 @@ def test_flagged_audit_does_not_promote(tmp_path):
     info = CL.collect_thread(tmp_path, "a", chapter_filename="chapter.tex")
     assert info.audit_state == "flagged"
     assert info.state == CL.STATE_REVIEWED
+
+
+@pytest.mark.parametrize("previous", ["true", "false"])
+def test_pending_audit_with_previous_verdict_keeps_chapter_drafted(tmp_path, previous):
+    thread = make_thread(tmp_path, "a")
+    audit = thread / "a.1.audit"
+    audit.mkdir()
+    (audit / "_meta.json").write_text('{"critic": "audit"}')
+    (audit / "_summary.md").write_text("# Audit summary\n")
+    (audit / "findings.md").write_text("# Findings\n")
+    (audit / "verdict.md").write_text(
+        "## Current verdict\n\nPending verification.\n\n"
+        f"## Previous audit\n\n**audit_clean: {previous}.**\n"
+    )
+
+    with pytest.warns(DeprecationWarning, match="legacy ip-uspto triple"):
+        info = CL.collect_thread(tmp_path, "a", chapter_filename="chapter.tex")
+    assert info.audit_state == "present"
+    assert info.state == CL.STATE_DRAFTED
 
 
 # --- critic evidence is tied to the staged version (#1629) ---------------

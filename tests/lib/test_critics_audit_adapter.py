@@ -387,6 +387,38 @@ def test_later_sections_do_not_override_the_current_verdict(tmp_path):
     assert _load_quietly(critic_dir).critical_flags == []
 
 
+@pytest.mark.parametrize("previous", ["true", "false"])
+@pytest.mark.parametrize(
+    "headings",
+    [
+        "## Current verdict\nPending verification.\n\n## Previous audit",
+        "# Previous audit\n\n## Current verdict",
+        "## Notes\n\n### Audit history\n\n#### Verdict",
+    ],
+    ids=["pending-with-history", "historical-document", "history-inside-notes"],
+)
+def test_history_alone_is_a_missing_audit_verdict(tmp_path, headings, previous):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        verdict=f"{headings}\n\n**audit_clean: {previous}.**\n",
+    )
+
+    with pytest.raises(ValidationError, match="scores must enumerate"):
+        _load_quietly(critic_dir)
+
+
+def test_notes_can_supply_a_verdict_outside_history(tmp_path):
+    critic_dir = _write_audit_dir(
+        tmp_path / "thread.1.audit",
+        verdict="## Notes\n\n### Prior audit\n\n**audit_clean: true.**\n\n"
+        "### Verification\n\n**audit_clean: false.**\n",
+    )
+
+    assert [cf.type for cf in _load_quietly(critic_dir).critical_flags] == [
+        "audit_not_clean"
+    ]
+
+
 @pytest.mark.parametrize("heading", ["## Verdict", "### **Current verdict**"])
 def test_explicit_verdict_heading_outranks_history_in_the_preamble(tmp_path, heading):
     critic_dir = _write_audit_dir(
