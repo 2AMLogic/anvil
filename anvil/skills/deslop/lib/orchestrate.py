@@ -418,21 +418,38 @@ def _restore_source_endings(original: str, revised: str) -> str:
     normalized = normalize_newlines(original)
     if revised == normalized:
         return original
+    source_lines = StringIO(original, newline="").readlines()
+    old_lines = StringIO(normalized).readlines()
     revised_lines = StringIO(revised).readlines()
-    matcher = difflib.SequenceMatcher(
-        None, StringIO(normalized).readlines(), revised_lines, autojunk=False
-    )
-    rendered = []
+    # Keep common edges verbatim. Matching the whole file can align a run of
+    # repeated lines to a different occurrence and move its line endings.
+    start = 0
+    old_stop, new_stop = len(old_lines), len(revised_lines)
+    while start < min(old_stop, new_stop) and old_lines[start] == revised_lines[start]:
+        start += 1
+    while (
+        old_stop > start
+        and new_stop > start
+        and old_lines[old_stop - 1] == revised_lines[new_stop - 1]
+    ):
+        old_stop -= 1
+        new_stop -= 1
+
+    edited = revised_lines[start:new_stop]
+    matcher = difflib.SequenceMatcher(None, old_lines[start:old_stop], edited, autojunk=False)
+    rendered = source_lines[:start]
     for _, old_start, old_end, new_start, new_end in matcher.get_opcodes():
         # Replacements inherit the corresponding source endings. Extra lines
         # repeat the last one in the block. An insertion uses the following
         # line's ending, or the last available ending at EOF.
-        block_endings = endings[old_start:old_end]
+        block_start = start + old_start
+        block_endings = endings[block_start : start + old_end]
         if not block_endings:
-            block_endings = endings[old_start : old_start + 1] or endings[-1:]
-        for offset, line in enumerate(revised_lines[new_start:new_end]):
+            block_endings = endings[block_start : block_start + 1] or endings[-1:]
+        for offset, line in enumerate(edited[new_start:new_end]):
             ending = block_endings[min(offset, len(block_endings) - 1)]
             rendered.append(line.replace("\n", ending))
+    rendered.extend(source_lines[old_stop:])
     return "".join(rendered)
 
 

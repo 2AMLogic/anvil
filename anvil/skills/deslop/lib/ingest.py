@@ -140,7 +140,7 @@ class IngestedItem:
 
     origin: Optional[str]  # absolute path string, or None for pasted text
     origin_kind: str  # "markdown-file" | "html-file" | "text-file" | "pasted-text"
-    original_text: str  # raw file text in the source's own line endings, or the pasted string
+    original_text: str  # original input, with universal newlines for HTML
     prose: str  # LF-normalized plain text used for lint/critique/iteration
     label: str  # short human label for reporting / diff headers
 
@@ -161,10 +161,11 @@ def ingest_path(path: Union[str, Path]) -> IngestedItem:
     :class:`UnsupportedInputError` for a JSX/TSX/JS/TS/Vue/Svelte source
     file (out of scope for v1 — see module docstring).
 
-    The file is read without newline translation, so ``original_text``
-    keeps the source's own line endings (a CRLF file stays CRLF) and the
-    emitted ``changes.diff`` is built against the bytes on disk;
+    Markdown and plain-text files are read without newline translation.
+    Their ``original_text`` keeps the source's own line endings so the
+    emitted ``changes.diff`` is built against the bytes on disk.
     ``prose`` is the same text with every line ending normalized to LF.
+    HTML extraction uses universal newlines.
     """
     p = Path(path)
     if not p.is_file():
@@ -180,10 +181,8 @@ def ingest_path(path: Union[str, Path]) -> IngestedItem:
             "and re-run."
         )
 
-    with p.open(encoding="utf-8", newline="") as handle:
-        raw = handle.read()
-
     if suffix in HTML_SUFFIXES:
+        raw = p.read_text(encoding="utf-8")
         return IngestedItem(
             origin=str(p.resolve()),
             origin_kind="html-file",
@@ -192,6 +191,8 @@ def ingest_path(path: Union[str, Path]) -> IngestedItem:
             label=p.name,
         )
 
+    with p.open(encoding="utf-8", newline="") as handle:
+        raw = handle.read()
     origin_kind = "markdown-file" if suffix in MARKDOWN_SUFFIXES else "text-file"
     return IngestedItem(
         origin=str(p.resolve()),

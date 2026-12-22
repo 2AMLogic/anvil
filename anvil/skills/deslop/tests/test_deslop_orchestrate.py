@@ -407,6 +407,12 @@ _PATCH_APPLY_CASES = [
         id="mixed-endings-replace",
     ),
     pytest.param(
+        "- A.\n- A!\r\n- A!\n",
+        "- A!\n- A!\n- A!\n",
+        "- A!\n- A!\r\n- A!\n",
+        id="mixed-endings-repeated-suffix",
+    ),
+    pytest.param(
         "First\r\nRemoved\nKeep\nLast\r\n",
         "First\nKeep\nInserted\nLast\n",
         "First\r\nKeep\nInserted\r\nLast\r\n",

@@ -64,6 +64,16 @@ def test_ingest_html_file_extracts_visible_text_only(tmp_path: Path) -> None:
     assert "important to note" in item.prose
 
 
+def test_ingest_html_normalizes_newlines_before_extracting_prose(tmp_path: Path) -> None:
+    html_path = tmp_path / "copy.html"
+    html_path.write_bytes(b"<p>First\r<br>Second</p>")
+
+    item = ingest.ingest_path(html_path)
+
+    assert item.prose == "First\n\nSecond\n"
+    assert item.original_text == "<p>First\n<br>Second</p>"
+
+
 def test_extract_html_text_collapses_whitespace_and_keeps_paragraph_breaks() -> None:
     html = "<body><p>Hello   world</p><p>Second   paragraph</p></body>"
     text = ingest.extract_html_text(html)
