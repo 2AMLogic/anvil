@@ -5,7 +5,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T11:07:46Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T13:17:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,14 +24,13 @@ _None._
 
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(held)*
-- **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread
 - **#1708**: Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR *(held)*
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#1713**: spec template still says "everything before the % is ignored" after the #1672 gate fix
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -46,16 +45,14 @@ Issues currently being built (`loom:building`).
 - **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
-- **#1668**: Read inventive features from a BRIEF written by ip-uspto-intake when ip-search derives its queries
-- **#1677**: Read audit siblings in the shared review loader: every example audit fails to load today
-- **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread
+- **#1722**: ip-search reads the intake bullet inventory only under a heading containing "Key"
+- **#1726**: Decide threshold precedence when an unscored audit and a scoring review disagree
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#1692**: fix: read ip-uspto-intake feature bullets in ip-search briefs
-- **#1719**: fix: refuse anvil:diff --out inside unselected version dirs
+- **#1728**: fix(ip-search): pick the brief grammar by content, not by heading
 
 ## Approved (Awaiting Merge)
 
@@ -69,8 +66,8 @@ Issues carrying `loom:curated`.
 
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(curated)* *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(curated)* *(held)*
-- **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread *(curated)*
-- **#1713**: spec template still says "everything before the % is ignored" after the #1672 gate fix *(curated)*
+- **#1722**: ip-search reads the intake bullet inventory only under a heading containing "Key" *(curated)*
+- **#1726**: Decide threshold precedence when an unscored audit and a scoring review disagree *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -93,11 +90,11 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 4 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 6 |
-| Held, no other bucket | 3 |
-| PRs awaiting review | 2 |
+| Important | 3 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 5 |
+| Held, no other bucket | 2 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 4 |
 | Architect / Hermit proposals | 8 |
