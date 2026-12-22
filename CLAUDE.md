@@ -21,7 +21,7 @@ Anvil codifies a pattern for iterative AI-assisted authoring:
 - **Command set per skill**: `draft → review → revise → audit → figures`, plus per-skill specialists.
 - **N parallel critics, one reviser**: multiple critic siblings feed a single reviser pass — first-class primitive.
 - **Deterministic pre-flight before judgment**: cheap mechanical gates (overflow lint, render-gate, page-fit, compile success, placeholder scan) fire *before* the expensive content review.
-- **Subprocess-only by default**: renderers (`marp`, `mmdc`, `pdfjam`, `pdftoppm`, `xelatex`, `pandoc`) are CLI binaries. Python deps are optional extras (see `pyproject.toml`).
+- **Subprocess-only by default**: renderers (`marp`, `mmdc`, `pdfjam`, `pdftoppm`, `xelatex`, `pandoc`) are CLI binaries. The core Python dependencies and optional detector extras are declared in `pyproject.toml`.
 
 This is a general pattern for rigorous review/revise loops, designed for AI-agent orchestration but applicable to any structured authoring workflow.
 
@@ -91,9 +91,8 @@ tests/
 docs/          Working notes and adapter docs (codex-skill-adapter,
                research/). See docs/README.md for an indexed list.
 
-pyproject.toml   Anvil's Python deps (uv-shaped): base dep pydantic;
-                 optional extras (e.g. [auto_shrink] for the Marp
-                 auto-shrink detector).
+pyproject.toml   Base Python dependencies and optional extras, including
+                 [auto_shrink] for the Marp auto-shrink detector.
 
 README.md        Consumer-facing install + usage guide.
 ROADMAP.md       Mission, design philosophy, current state, near-term themes.
@@ -110,7 +109,7 @@ CHANGELOG.md     Per-version release notes (Keep-a-Changelog format).
 - **Skill identity = artifact identity.** Anvil ships one skill per standardized artifact type (`anvil:memo`, `anvil:ip-uspto`, `anvil:deck`, etc.), not parameterized meta-skills with `--type` flags. When two artifacts share infrastructure (renderer, asset pipeline, scoring primitive), the sharing lives in `anvil/lib/`, not in a unified skill.
 - **Presentation renderer**: Anvil-shipped presentation skills (`anvil:deck`, `anvil:slides`) use **Markdown + Marp** as the canonical renderer. The pinned Marp config lives at `anvil/lib/marp/config.yml`; `mmdc → PNG` is the documented working diagram path (inline mermaid leaks as raw code in PDF — see `WORK_LOG.md` PR #72).
 - **Versioning**: SemVer, managed by `scripts/version.sh`. Four version-bearing files: the root `VERSION` file, `CLAUDE.md`'s `Anvil Version` line, `pyproject.toml`'s `[project] version` line, and `README.md`'s `**Status:** vX.Y.Z` line. `version.sh check` enforces drift between them.
-- **Python deps**: subprocess-only by default. `pydantic>=2.14.4` and `pyyaml>=6.0.4` are the declared base deps (load-bearing for the schema layer in `anvil/lib/review_schema.py` and the rubric loader in `anvil/lib/rubric.py`). Detector-style deps go under `[project.optional-dependencies]` (see `pyproject.toml` top comment).
+- **Python dependencies.** The base install uses `pydantic>=2.14.4` for review schemas, `pyyaml>=6.0.4` for rubrics, and `markdown-it-py>=4.0.0` for legacy critic summaries and audit verdicts. The reader needs CommonMark block structure to distinguish verdict fields from quoted examples and nested code fences. Python’s standard library has no CommonMark parser. Detector dependencies belong in `[project.optional-dependencies]`.
 - **License**: MIT.
 - **Coexistence**: Anvil installs alongside Loom in the same consumer repo. CLAUDE.md sections are additive — the installer appends an Anvil section, never overwrites a Loom section.
 
