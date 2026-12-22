@@ -128,7 +128,7 @@ def test_end_to_end_smoke_compiles(tmp_path):
         version=2,
         chapter=True,
         chapter_body="\\chapter{Intro}\nReal intro.\n",
-        phases=["draft", "review", "revise"],
+        phases=["revise"],
         review_score=41,
         audit="clean",
     )
@@ -138,7 +138,7 @@ def test_end_to_end_smoke_compiles(tmp_path):
         version=1,
         chapter=True,
         chapter_body="\\chapter{Mid}\nReal mid.\n",
-        phases=["draft", "review"],
+        phases=["draft"],
         review_score=30,
     )
     make_thread(tmp_path, "appendix", version=None)  # EMPTY → placeholder
