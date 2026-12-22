@@ -173,7 +173,8 @@ than dropped (#1651). Then:
   them (`files`: both compared files; `deslop`: the origin,
   `emit/cleaned.txt` and `emit/rationale.md`) or lies at or under a
   selected version dir or any of its `<version>.<tag>/` siblings
-  (`versions`). For TeX comparisons, the check also protects included
+  (`versions`), including linked subdirectories even when named by their
+  storage paths. For TeX comparisons, the check also protects included
   files outside the version directories. The check runs in every serve mode.
 
 ## Failure modes

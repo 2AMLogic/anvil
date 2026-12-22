@@ -173,8 +173,10 @@ usable page with that section simply omitted — never an exception. See
     its `<version>.<tag>/` siblings (a *new* file there too — those
     directories are immutable — and with or without
     `--no-review-overlay`), reached by its own name or through a
-    `.latest` pin. In TeX comparisons this also protects included files
-    outside the version directories.
+    `.latest` pin. A directory linked from a protected tree is also
+    protected, including when `--out` uses its storage path directly.
+    In TeX comparisons this also protects included files outside the
+    version directories.
   - `deslop` — the origin file, `emit/cleaned.txt` and
     `emit/rationale.md` (the rationale slot is protected even when the
     run has no rationale).

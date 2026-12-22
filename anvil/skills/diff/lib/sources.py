@@ -494,33 +494,15 @@ def _directory_folds_case(probe: Path) -> bool:
     return not {probe.name, alternate.name}.issubset(names)
 
 
-def _supplied_ancestors(path: Path) -> Iterable[Path]:
-    """Yield path prefixes, skipping directories backed out of by ``..``."""
-    parents_to_skip = 0
-    for parent in path.absolute().parents:
-        if not parents_to_skip:
-            yield parent
-        # Keep the prefixes as supplied so stat resolves each symlink
-        # before interpreting any following `..`.
-        if parent.name == "..":
-            parents_to_skip += 1
-        elif parents_to_skip:
-            parents_to_skip -= 1
-
-
 def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     """Refuse an ``--out`` destination that would write to an input.
 
     Raises :class:`OutputConflictError` when ``out`` names a protected
-    path or aliases a file in a protected tree.
-    Identity is decided on the filesystem, not on the typed string: a
-    relative path, a ``..`` detour, a symlink (dangling or not) and a hard
-    link to an input are all the input. Check ancestors of both the
-    resolved destination (so ``..`` is applied after symlinks) and the
-    supplied path after accounting for its ``..`` components. A linked
-    subdirectory can lead outside a protected tree, so resolution alone
-    would hide its protected ancestor. Files in those trees also need
-    an identity check for aliases outside the tree.
+    path or points into a protected tree, including linked directories.
+    Resolve symlinks before applying any following ``..``. Compare the
+    resolved destination and its parents to directories reachable from
+    the protected tree, and compare files by identity to catch aliases
+    such as a hard link in another directory.
 
     A destination outside every protected path returns ``None``; nothing
     is created, opened or written here either way.
@@ -528,7 +510,8 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
 
     out = Path(out)
     resolved = Path(os.path.realpath(out))
-    ancestors = dict.fromkeys((*resolved.parents, *_supplied_ancestors(out)))
+    ancestors = resolved.parents
+    destination_ids = None
     for item in protected:
         path, role = item.path, item.role
         if _same_path(resolved, path, case_probe=item.case_probe):
@@ -538,11 +521,20 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
         elif any(_same_path(ancestor, path) for ancestor in ancestors):
             relation = "it is inside"
         else:
-            alias = _matching_tree_file(resolved, path)
-            if alias is None:
+            if destination_ids is None:
+                destination_ids = set()
+                for candidate in (resolved, *ancestors):
+                    info = _stat_if_present(candidate)
+                    if info is not None:
+                        destination_ids.add((info.st_dev, info.st_ino))
+            match = _matching_tree_path(resolved, path, destination_ids)
+            if match is None:
                 continue
-            path, role = alias, f"file inside {path}"
+            alias, kind = match
             relation = "it is"
+            if kind == "directory" and not _same_path(resolved, alias):
+                relation = "it is inside"
+            path, role = alias, f"{kind} inside {path}"
         raise OutputConflictError(
             f"refusing to write --out {out}: {relation} {path} "
             f"({role}), an input of this diff. anvil:diff never "
@@ -550,8 +542,10 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
         )
 
 
-def _matching_tree_file(out: Path, tree: Path) -> Optional[Path]:
-    """Find the protected file that shares the export destination."""
+def _matching_tree_path(
+    out: Path, tree: Path, destination_ids: set[Tuple[int, int]]
+) -> Optional[Tuple[Path, str]]:
+    """Find a protected file or directory that the export would write to or under."""
 
     def on_error(exc: OSError) -> None:
         raise OutputInspectionError(
@@ -577,7 +571,9 @@ def _matching_tree_file(out: Path, tree: Path) -> Optional[Path]:
         for filename in filenames:
             path = directory_path / filename
             if _same_path(out, path):
-                return path
+                return path, "file"
+        if identity in destination_ids:
+            return directory_path, "directory"
     return None
 
 
