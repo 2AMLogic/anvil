@@ -17,6 +17,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1735**: refactor: remove deck and slides marp_lint re-export shims
+- **PR #1733**: fix: stop project-book from placeholder-scanning staged chapters
+- **Issue #1620** (closed): Remove the deck and slides marp_lint.py re-export shims: no importer outside their own identity tests
+- **Issue #1613** (closed): Remove staged-chapter placeholder scan from project-book compile: contradicts its own comment and the build-does-not-block contract
 - **PR #1731**: fix: stop audit threshold stamps from setting the composite gate
 - **PR #1698**: fix: load audit siblings in the shared review loader as unscored reviews
 - **Issue #1726** (closed): Decide threshold precedence when an unscored audit and a scoring review disagree
