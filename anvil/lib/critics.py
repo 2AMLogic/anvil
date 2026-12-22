@@ -469,9 +469,10 @@ _MEMO_FLAG_NOT_RAISED = re.compile(
 # field's value. A period after a whole number can end a sentence.
 _MEMO_THRESHOLD_GAP = r"[\s`*_]*"
 _MEMO_THRESHOLD_POINTS = rf"(?P<value>\d+)(?!\d|\.\d|{_MEMO_THRESHOLD_GAP}%)"
+_MEMO_THRESHOLD_SEPARATOR = rf"(?::(?:{_MEMO_THRESHOLD_GAP}(?:≥|>=))?|≥|>=)"
 _MEMO_THRESHOLD_LABEL_FIRST = re.compile(
     r"(?<!\w)[*_`]*(?:advance|audit[-\s]?grade|general-work|customer-facing)\s+threshold"
-    rf"{_MEMO_THRESHOLD_GAP}(?:≥|>=|:){_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
+    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
     re.IGNORECASE,
 )
 _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
@@ -479,16 +480,19 @@ _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
     rf"(?:(?:≥|>=|>|<){_MEMO_THRESHOLD_GAP})?"
     r"(?:advance|audit[-\s]?grade)\s+threshold_{0,2}\b"
     # A label with its own value belongs to the next field.
-    rf"(?!{_MEMO_THRESHOLD_GAP}(?:≥|>=|:){_MEMO_THRESHOLD_GAP}\d)",
+    rf"(?!{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}\d)",
     re.IGNORECASE,
 )
-# The bare form starts a line or a delimited field on a score/decision line
-# (AX101 writes "Advance: true** (threshold ≥39, customer-facing tier)").
-_MEMO_SCORE_CONTEXT = re.compile(
-    r"\b(?:total|score)[\s:*`_]*\d|\badvance[\s*`_]*:|\brubric\b", re.IGNORECASE
+# A bare threshold can annotate a complete field, as in AX101's
+# "Advance: true** (threshold ≥39, customer-facing tier)".
+_MEMO_SCORE_FIELD = re.compile(
+    rf"\b(?:total|score)[\s:*`_]*\d+(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?"
+    rf"|\badvance{_MEMO_THRESHOLD_GAP}:{_MEMO_THRESHOLD_GAP}(?:true|false)"
+    r"|\brubric\b(?:[\s:*_]*`[^`]+`)?",
+    re.IGNORECASE,
 )
 _MEMO_BARE_THRESHOLD = re.compile(
-    rf"(?:^|[(,;|]){_MEMO_THRESHOLD_GAP}threshold{_MEMO_THRESHOLD_GAP}(?:≥|>=)"
+    rf"(?:^|{_MEMO_THRESHOLD_GAP}[(,;|]){_MEMO_THRESHOLD_GAP}threshold{_MEMO_THRESHOLD_GAP}(?:≥|>=)"
     rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
     re.IGNORECASE,
 )
@@ -578,16 +582,18 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
     values: set[int] = set()
     for line in text.splitlines():
         line = line.lstrip()
-        context = _MEMO_SCORE_CONTEXT.search(line)
-        score_from = context.end() if context else len(line)
+        # Try bare annotations only at the start or directly after a known
+        # field. Intervening prose can introduce an unrelated quorum cutoff.
+        annotation_starts = [0]
+        annotation_starts.extend(m.end() for m in _MEMO_SCORE_FIELD.finditer(line))
         for pattern in (_MEMO_THRESHOLD_LABEL_FIRST, _MEMO_THRESHOLD_NUMBER_FIRST):
             for match in pattern.finditer(line):
                 values.add(int(match.group("value")))
-                score_from = min(score_from, match.end())
-        for match in _MEMO_BARE_THRESHOLD.finditer(line):
-            if match.start() == 0 or match.start() >= score_from:
+                annotation_starts.append(match.end())
+        for start in annotation_starts:
+            while match := _MEMO_BARE_THRESHOLD.match(line, start):
                 values.add(int(match.group("value")))
-                score_from = min(score_from, match.end())
+                start = match.end()
     if len(values) != 1:
         return None
     return values.pop()
