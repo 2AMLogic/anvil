@@ -90,7 +90,10 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   (`sections/primary.tex > results.tex`). A file reached
   on one side only is kept, against nothing; a `.tex` file the master
   does not reach is not compared. If an include cannot be located or
-  read, record its written target and the including file on that side.
+  read, record its written target and the including file on that side,
+  and keep the include's path and relationship so that a section both
+  versions include stays paired, `unavailable` on the side that could
+  not read it.
 
 ### 2. Read + diff
 
@@ -106,7 +109,13 @@ For a TeX thread this runs once per paired file, so each block's line
 numbers are the file's own. The page is then rendered with
 `anvil.lib.prose_diff.render_files_html`: one two-pane block per file,
 headed by its path and `unchanged`, `changed`, `added` or `removed`; a
-file missing on one side says "not present on this side" in that pane.
+file missing on one side says "not present on this side" in that pane. A
+section both versions include that one of them cannot read is headed
+`unavailable before` or `unavailable after` instead — an unreadable
+source is not an edit — with "could not be read on this side" in that
+pane and the other side's text shown unmarked; the verdict tallies it
+apart from the compared files (`· 3 files compared, 1 changed, 1
+unavailable`).
 Review notes are read against the two masters: a note naming a master's
 line sits on that line, and one naming an included file is a
 document-level note that keeps the span as its location. The lint runs
