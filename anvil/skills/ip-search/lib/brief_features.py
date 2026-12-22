@@ -267,28 +267,46 @@ def _split_text(rest: str, colon_label: bool = False) -> tuple:
 
 
 def _read_entries(
-    lines: List[str], starts: dict[int, re.Match], *, numbered: bool
+    lines: List[str],
+    starts: dict[int, tuple[re.Match, int]],
+    *,
+    numbered: bool,
 ) -> List[tuple]:
-    """Each start owns the following lines up to the next selected start."""
+    """Append the lines after each opening up to the next selected start."""
     entries = []
     boundaries = [*sorted(starts), len(lines)]
     for ordinal, (start, stop) in enumerate(pairwise(boundaries), 1):
-        match = starts[start]
+        match, after_opening = starts[start]
         ident = match["ident"] if numbered else f"3.{ordinal}"
         label, body = _split_text(
             match["rest"].strip(), colon_label=not numbered
         )
-        text = "\n".join([body, *lines[start + 1 : stop]]).strip()
+        text = "\n".join([body, *lines[after_opening:stop]]).strip()
         entries.append((ident, label, text))
     return entries
 
 
-def _numbered_starts(lines: List[str]) -> dict[int, re.Match]:
+def _numbered_starts(lines: List[str]) -> dict[int, tuple[re.Match, int]]:
     return {
-        index: match
+        index: (match, index + 1)
         for index, line in enumerate(lines)
         if (match := _ENTRY_RE.match(line))
     }
+
+
+def _bullet_paragraph(lines: List[str], start: int) -> tuple[str, int]:
+    """Return the opening paragraph and the index of the next block."""
+    parts = [lines[start].rstrip()]
+    index = start + 1
+    while index < len(lines):
+        line = lines[index].strip()
+        if not line or _BULLET_RE.match(line) or line.startswith(
+            (">", "```", "~~~")
+        ):
+            break
+        parts.append(line)
+        index += 1
+    return " ".join(parts), index
 
 
 def _explicit_intake_number(entry: re.Match) -> bool:
@@ -345,12 +363,16 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
         bullet = _BULLET_RE.match(line)
         if bullet:
             content_indent = len(line[: bullet.start("rest")].expandtabs(4))
-            bullets[index] = bullet
+            # Fold the opening paragraph before reading the ID or label.
+            # Nested blocks and later paragraphs keep their physical lines.
+            paragraph, after_opening = _bullet_paragraph(lines, index)
+            bullet = _BULLET_RE.match(paragraph)
+            bullets[index] = (bullet, after_opening)
             entry = _ENTRY_RE.match(bullet["rest"])
             if entry and (
                 not heading["key"] or _explicit_intake_number(entry)
             ):
-                bullet_numbers[index] = entry
+                bullet_numbers[index] = (entry, after_opening)
         elif content_indent is None or not lines[index - 1].strip():
             # A nonblank line can lazily continue a Markdown list item,
             # even at column zero. Only consider bare entries outside
@@ -360,7 +382,7 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                 not bullets or numbered or _explicit_intake_number(entry)
             ):
                 content_indent = None
-                numbered[index] = entry
+                numbered[index] = (entry, index + 1)
 
     # A bold unit after a decimal is not sufficient evidence of numbering.
     # In an intake list, require explicit IDs throughout before treating the

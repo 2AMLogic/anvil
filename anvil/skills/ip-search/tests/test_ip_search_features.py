@@ -246,6 +246,56 @@ def test_intake_bullet_without_a_colon_takes_its_leading_sentence_as_label():
     assert feats[0].text == "No temperature soak is needed."
 
 
+@pytest.mark.parametrize(
+    ("opening", "continuation", "label"),
+    [
+        (
+            "Split-path excitation diverts current around the bridge.",
+            "Drift compensation improves calibration accuracy "
+            "across ambient conditions.",
+            "Split-path excitation diverts current around the bridge",
+        ),
+        (
+            "Split-path", "excitation network: balances drift.",
+            "Split-path excitation network",
+        ),
+        (
+            "**Split-path", "excitation network.** Balances drift.",
+            "Split-path excitation network",
+        ),
+        (
+            "3.7 **mm**", "clearance: decouples the sensor.",
+            "3.7 **mm** clearance",
+        ),
+        ("3.4 **Isolation", "slot.** Decouples the sensor.", "Isolation slot"),
+    ],
+)
+@pytest.mark.parametrize("wrap", ["\n  ", "\n"])
+def test_intake_wrap_preserves_label_and_query(
+    opening, continuation, label, wrap
+):
+    def parse(separator):
+        return brief_features.parse_features(
+            _intake_brief(f"- {opening}{separator}{continuation}\n")
+        )
+
+    unwrapped = parse(" ")
+    wrapped = parse(wrap)
+    assert wrapped[0].label == unwrapped[0].label == label
+    assert query.build_queries(wrapped) == query.build_queries(unwrapped)
+
+
+@pytest.mark.parametrize("boundary", ["\n\n  ", "\n  - ", "\n  > "])
+def test_intake_label_stays_within_the_opening_paragraph(boundary):
+    detail = "Rationale: reduces drift\n    across ambient conditions."
+    feats = brief_features.parse_features(
+        _intake_brief(f"- Isolation slot{boundary}{detail}\n")
+    )
+    assert len(feats) == 1
+    assert feats[0].label == ""
+    assert feats[0].text == f"Isolation slot{boundary}{detail}"
+
+
 def test_intake_bullet_label_stops_at_a_sentence_end():
     feats = brief_features.parse_features(
         _intake_brief(
