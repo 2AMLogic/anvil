@@ -201,6 +201,42 @@ class TestCliVersionsMode(unittest.TestCase):
             self.assertIn("Tightened", out)
             self.assertIn("revised", out)
 
+    def test_versions_mode_explicit_from_renders_named_and_pinned_panes(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            bodies = {
+                1: "The cat sat.\n",
+                2: "The cat sat calmly.\n",
+                3: "The cat sat loudly.\n",
+            }
+            for n, body in bodies.items():
+                version_dir = thread_dir / f"acme.{n}"
+                version_dir.mkdir()
+                (version_dir / "acme.md").write_text(body, encoding="utf-8")
+            os.symlink("acme.2", thread_dir / "acme.latest")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "versions",
+                        td,
+                        "acme",
+                        "--from",
+                        "1",
+                        "--no-review-overlay",
+                        "--no-serve",
+                        "--lint",
+                        "none",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("<h2>acme.1</h2>", out)
+            self.assertIn("<h2>acme.latest</h2>", out)
+            self.assertIn("calmly", out)
+            self.assertNotIn("loudly", out)
+
     def test_versions_mode_missing_thread_exits_nonzero(self) -> None:
         with TemporaryDirectory() as td:
             buf_out, buf_err = io.StringIO(), io.StringIO()
