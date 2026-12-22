@@ -17,6 +17,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1741**: refactor: remove the unused shared XeLaTeX renderer
+- **Issue #1681** (closed): Remove the shared XeLaTeX render path (latex_render.py, anvil-doc.cls): no command calls it, and the BRIEF schema has no pdf_output key
 - **PR #1742**: refactor(slides): remove unused editorial override helpers
 - **PR #1740**: fix: reject malformed BRIEF YAML in project detectors
 - **PR #1739**: refactor: remove two unread ip-uspto asset templates
