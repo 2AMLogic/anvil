@@ -17,6 +17,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1731**: fix: stop audit threshold stamps from setting the composite gate
+- **PR #1698**: fix: load audit siblings in the shared review loader as unscored reviews
+- **Issue #1726** (closed): Decide threshold precedence when an unscored audit and a scoring review disagree
+- **Issue #1677** (closed): Read audit siblings in the shared review loader: every example audit fails to load today
 - **PR #1724**: docs(spec): correct constant-marker placement rule in template
 - **PR #1692**: fix: read ip-uspto-intake feature bullets in ip-search briefs
 - **PR #1719**: fix: refuse anvil:diff --out inside unselected version dirs
