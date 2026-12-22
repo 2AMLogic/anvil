@@ -22,6 +22,10 @@ Runnable as::
 Inputs are read-only in all three modes. Non-interactive runs report an
 output path, using a private temporary HTML file when ``--out`` is omitted.
 Explicit ``--no-serve`` without ``--out`` streams HTML to stdout.
+
+``versions`` on a TeX thread compares each version's whole ``\\input``/
+``\\include`` tree, file by file, not just the two masters (issue #1663):
+a revision made inside an included section is shown where it was made.
 """
 
 from __future__ import annotations
@@ -233,7 +237,7 @@ def main(argv: Optional[list] = None) -> int:
         print(FRAMEWORK_IMPORT_REMEDIATION, file=sys.stderr)
         return 1
 
-    from anvil.lib.prose_diff import diff_prose, render_html
+    from anvil.lib.prose_diff import FileDiff, diff_prose, render_files_html
 
     sources = lib.sources
     overlay = lib.overlay
@@ -242,6 +246,8 @@ def main(argv: Optional[list] = None) -> int:
     left_overlay: list = []
     right_overlay: list = []
     rationale_notes: list = []
+    pairs: list = []
+    unread: tuple = ((), ())
 
     try:
         if args.mode == "versions":
@@ -266,6 +272,11 @@ def main(argv: Optional[list] = None) -> int:
             if not args.no_review_overlay:
                 left_overlay += overlay.load_review_overlay(left_version, left_file)
                 right_overlay += overlay.load_review_overlay(right_version, right_file)
+            if left_file.suffix == ".tex" and right_file.suffix == ".tex":
+                left_tree = sources.resolve_tex_tree(left_version, left_file)
+                right_tree = sources.resolve_tex_tree(right_version, right_file)
+                pairs = sources.pair_tex_trees(left_tree, right_tree)
+                unread = (left_tree.unresolved, right_tree.unresolved)
 
         elif args.mode == "deslop":
             thread_dir = Path(args.thread_dir)
@@ -290,23 +301,40 @@ def main(argv: Optional[list] = None) -> int:
         print(f"diff cli: {exc}", file=sys.stderr)
         return 1
 
-    left_text = _read_text(left_file)
-    right_text = _read_text(right_file)
+    if not pairs:
+        pairs = [sources.FilePair(None, left_file, right_file)]
 
-    if args.lint in ("left", "both"):
-        left_overlay += overlay.load_rhetoric_lint_overlay(left_text)
-    if args.lint in ("right", "both"):
-        right_overlay += overlay.load_rhetoric_lint_overlay(right_text)
-    right_overlay += rationale_notes
+    sections = []
+    for index, pair in enumerate(pairs):
+        is_entry = index == 0
+        pair_left_overlay = list(left_overlay) if is_entry else []
+        pair_right_overlay = list(right_overlay) if is_entry else []
+        left_text = _read_text(pair.left) if pair.left is not None else ""
+        right_text = _read_text(pair.right) if pair.right is not None else ""
+        if args.lint in ("left", "both") and pair.left is not None:
+            pair_left_overlay += overlay.load_rhetoric_lint_overlay(left_text)
+        if args.lint in ("right", "both") and pair.right is not None:
+            pair_right_overlay += overlay.load_rhetoric_lint_overlay(right_text)
+        if is_entry:
+            pair_right_overlay += rationale_notes
+        sections.append(
+            FileDiff(
+                result=diff_prose(left_text, right_text),
+                path=pair.path,
+                left_present=pair.left is not None,
+                right_present=pair.right is not None,
+                left_overlay=pair_left_overlay or None,
+                right_overlay=pair_right_overlay or None,
+            )
+        )
 
-    result = diff_prose(left_text, right_text)
-    page = render_html(
-        result,
+    page = render_files_html(
+        sections,
         left_label=left_label,
         right_label=right_label,
         title=f"anvil:diff -- {left_label} vs {right_label}",
-        left_overlay=left_overlay or None,
-        right_overlay=right_overlay or None,
+        left_unread=unread[0],
+        right_unread=unread[1],
     )
 
     if args.out:
