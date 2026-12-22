@@ -249,8 +249,10 @@ def main(argv: Optional[list] = None) -> int:
             from_path, to_path = sources.resolve_version_pair(
                 thread_dir, args.slug, from_n=args.from_n, to_n=args.to_n
             )
-            left_file = sources.resolve_body_file(from_path, args.slug)
-            right_file = sources.resolve_body_file(to_path, args.slug)
+            left_version = sources.resolve_version_dir(from_path)
+            right_version = sources.resolve_version_dir(to_path)
+            left_file = sources.resolve_body_file(left_version, args.slug)
+            right_file = sources.resolve_body_file(right_version, args.slug)
             if left_file is None:
                 raise sources.VersionPairError(
                     f"could not find a body file inside {from_path}"
@@ -262,8 +264,8 @@ def main(argv: Optional[list] = None) -> int:
             left_label = args.left_label or from_path.name
             right_label = args.right_label or to_path.name
             if not args.no_review_overlay:
-                left_overlay += overlay.load_review_overlay(from_path, left_file)
-                right_overlay += overlay.load_review_overlay(to_path, right_file)
+                left_overlay += overlay.load_review_overlay(left_version, left_file)
+                right_overlay += overlay.load_review_overlay(right_version, right_file)
 
         elif args.mode == "deslop":
             thread_dir = Path(args.thread_dir)
