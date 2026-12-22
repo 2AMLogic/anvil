@@ -132,14 +132,24 @@ class OverlayNote:
     translate ``Score`` / ``Finding`` / ``RhetoricFinding`` objects into
     this shape before calling :func:`render_html`.
 
-    ``line`` is ``None`` for a document-level note (no anchor); such notes
-    render in an "unanchored" section rather than inline on a line.
+    ``line`` is the 1-based line of the *displayed* text the note belongs
+    on, or ``None`` for a document-level note (no anchor). Every note is
+    rendered exactly once (issue #1651): inline when its pane has a row
+    for ``line``, otherwise in that side's document-level section -- which
+    is where a ``line`` past the end of the text, or on a line with no row
+    of its own, ends up rather than being dropped.
+
+    ``location`` is the note's own pointer to what it describes (a critic's
+    ``evidence_span``, say). It is shown beside a document-level note so
+    the passage can still be found; a note with a ``line`` and no
+    ``location`` shows ``line <N>`` there instead.
     """
 
     line: Optional[int]
     severity: str  # free-form, e.g. "warning" | "info" | "blocker" | "major" | "minor" | "nit"
     message: str
     source: str  # e.g. "rhetoric_lint" | "review:9_rhetorical_economy"
+    location: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -400,34 +410,56 @@ ins {
 }
 .unanchored h2 { margin: 0 0 0.5rem 0; font-size: 0.95rem; }
 .unanchored ul { margin: 0; padding-left: 1.25rem; font-size: 0.85rem; }
+.note-loc { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 """
 
 
-def _notes_html(notes: Sequence[OverlayNote]) -> str:
-    if not notes:
-        return ""
-    items = "".join(
-        f'<li class="note-{_html.escape(n.severity)}">'
-        f"<strong>[{_html.escape(n.source)}]</strong> "
-        f"{_html.escape(n.message)}</li>"
-        for n in notes
+def _note_item_html(note: OverlayNote, *, with_location: bool = False) -> str:
+    where = ""
+    if with_location:
+        location = note.location
+        if not location and note.line is not None:
+            location = f"line {note.line}"
+        if location:
+            where = f'<span class="note-loc">{_html.escape(location)}</span> '
+    return (
+        f'<li class="note-{_html.escape(note.severity)}">'
+        f"<strong>[{_html.escape(note.source)}]</strong> "
+        f"{where}{_html.escape(note.message)}</li>"
     )
-    return f'<ul class="notes">{items}</ul>'
+
+
+def _place_notes(
+    side: SideDiff, overlay: Optional[Sequence[OverlayNote]]
+) -> "Tuple[dict[int, List[OverlayNote]], List[OverlayNote]]":
+    """Split one side's notes into ``(inline by line, document-level)``.
+
+    The two halves are exhaustive and disjoint, so each note is rendered
+    exactly once: inline only when ``side`` has a row for its line.
+    """
+
+    rows = {ln.line for ln in side.lines}
+    by_line: "dict[int, List[OverlayNote]]" = {}
+    document: List[OverlayNote] = []
+    for note in overlay or ():
+        if note.line is not None and note.line in rows:
+            by_line.setdefault(note.line, []).append(note)
+        else:
+            document.append(note)
+    return by_line, document
 
 
 def _render_side(
-    side: SideDiff, overlay: Optional[Sequence[OverlayNote]]
+    side: SideDiff, by_line: "dict[int, List[OverlayNote]]"
 ) -> str:
-    by_line: "dict[int, List[OverlayNote]]" = {}
-    if overlay:
-        for note in overlay:
-            if note.line is not None:
-                by_line.setdefault(note.line, []).append(note)
-
     rows: List[str] = []
     for ln in side.lines:
         classes = "line changed" if ln.changed else "line"
-        notes_html = _notes_html(by_line.get(ln.line, []))
+        notes = by_line.get(ln.line)
+        notes_html = ""
+        if notes:
+            items = "".join(_note_item_html(n) for n in notes)
+            notes_html = f'<ul class="notes">{items}</ul>'
         rows.append(
             f'<div class="{classes}" data-line="{ln.line}">'
             f'<span class="ln">{ln.line}</span>'
@@ -438,22 +470,14 @@ def _render_side(
 
 
 def _unanchored_html(
-    left_overlay: Optional[Sequence[OverlayNote]],
-    right_overlay: Optional[Sequence[OverlayNote]],
+    left_notes: Sequence[OverlayNote],
+    right_notes: Sequence[OverlayNote],
 ) -> str:
     sections: List[str] = []
-    for label, overlay in (("before", left_overlay), ("after", right_overlay)):
-        if not overlay:
+    for label, notes in (("before", left_notes), ("after", right_notes)):
+        if not notes:
             continue
-        unanchored = [n for n in overlay if n.line is None]
-        if not unanchored:
-            continue
-        items = "".join(
-            f'<li class="note-{_html.escape(n.severity)}">'
-            f"<strong>[{_html.escape(n.source)}]</strong> "
-            f"{_html.escape(n.message)}</li>"
-            for n in unanchored
-        )
+        items = "".join(_note_item_html(n, with_location=True) for n in notes)
         sections.append(
             f'<div class="unanchored"><h2>Document-level notes '
             f"({_html.escape(label)})</h2><ul>{items}</ul></div>"
@@ -485,13 +509,16 @@ def render_html(
             else "word-level diff (side-by-side)"
         )
 
+    left_inline, left_document = _place_notes(result.left, left_overlay)
+    right_inline, right_document = _place_notes(result.right, right_overlay)
+
     return _PAGE_TEMPLATE.format(
         title=_html.escape(title),
         subtitle=_html.escape(subtitle),
         css=_CSS,
-        unanchored_html=_unanchored_html(left_overlay, right_overlay),
+        unanchored_html=_unanchored_html(left_document, right_document),
         left_label=_html.escape(left_label),
         right_label=_html.escape(right_label),
-        left_html=_render_side(result.left, left_overlay),
-        right_html=_render_side(result.right, right_overlay),
+        left_html=_render_side(result.left, left_inline),
+        right_html=_render_side(result.right, right_inline),
     )
