@@ -34,7 +34,8 @@ def extract_frontmatter(text: str) -> Optional[dict]:
     """Extract the YAML frontmatter from ``text`` and return it as a dict.
 
     Returns ``None`` when the text has no frontmatter, the frontmatter is
-    malformed, or the parsed value isn't a dict. Intentionally
+    malformed or holds a value YAML cannot convert (an unquoted date such
+    as ``2026-02-30``), or the parsed value isn't a dict. Intentionally
     **tolerant** — every consumer of this helper treats an unparseable or
     absent frontmatter block as "not present" rather than raising.
     """
@@ -68,7 +69,11 @@ def extract_frontmatter(text: str) -> Optional[dict]:
     yaml_text = "\n".join(lines[body_start:close_idx])
     try:
         parsed = yaml.safe_load(yaml_text)
-    except yaml.YAMLError:
+    except Exception:
+        # Broader than ``yaml.YAMLError`` on purpose. PyYAML converts scalars
+        # with builtins and lets their errors through: an unquoted
+        # ``2026-02-30`` raises ``ValueError`` and ``!!bool maybe`` raises
+        # ``KeyError``.
         return None
     if not isinstance(parsed, dict):
         return None
