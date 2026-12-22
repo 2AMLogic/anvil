@@ -11,8 +11,8 @@ following the :mod:`anvil.lib.atomic_write` precedent (issue #1104).
 Public API:
 
 - :func:`resolve_body_path` — locate a version dir's body file (slug-echo
-  ``<slug>.md`` first, then a caller-supplied ``fallback_names`` chain), or
-  resolve an explicit ``body`` override.
+  ``<slug>.md`` then ``<slug>.tex`` first, then a caller-supplied
+  ``fallback_names`` chain), or resolve an explicit ``body`` override.
 - :func:`record_body_path` — portfolio-relative path string for the
   result / sidecar (bare filename when inside ``version_dir``, else a path
   relative to the portfolio root, else absolute).
@@ -46,9 +46,10 @@ def resolve_body_path(
     """Locate the body file inside a version directory.
 
     Detection order: ``<slug>.md`` (the #295 slug-echo shape — the slug is
-    the parent dir name) first, then each name in ``fallback_names`` in
-    order. Raises ``FileNotFoundError`` listing the full chain when none
-    exists.
+    the parent dir name), then ``<slug>.tex`` (the same slug echo for the
+    TeX-bodied skills — spec, memoir; issue #1667), then each name in
+    ``fallback_names`` in order. Raises ``FileNotFoundError`` listing the
+    full chain when none exists.
 
     When ``body`` is supplied (the adopted-in-place legacy-thread
     override — e.g. a ``paper.tex`` entry point outside
@@ -71,17 +72,21 @@ def resolve_body_path(
                 f"is not a file."
             )
         return override
-    slug_md = version_dir / f"{version_dir.parent.name}.md"
-    if slug_md.is_file():
-        return slug_md
+    for suffix in (".md", ".tex"):
+        slug_echo = version_dir / f"{version_dir.parent.name}{suffix}"
+        if slug_echo.is_file():
+            return slug_echo
     for name in fallback_names:
         candidate = version_dir / name
         if candidate.is_file():
             return candidate
     fallback_chain = ", ".join(repr(n) for n in fallback_names)
+    slug_echo_names = ", ".join(
+        repr(f"{version_dir.parent.name}{suffix}") for suffix in (".md", ".tex")
+    )
     raise FileNotFoundError(
         f"{prefix}no body file found in {version_dir!s} (looked for "
-        f"{slug_md.name!r} per the #295 slug-echo convention, then "
+        f"{slug_echo_names} per the #295 slug-echo convention, then "
         f"{fallback_chain})."
     )
 
