@@ -91,12 +91,15 @@ replacement. Each side is tagged with its OWN 1-based line numbers
 ### 3. Assemble the overlay(s)
 
 - `versions` mode (unless `--no-review-overlay`): for BOTH resolved
-  version dirs, `lib/overlay.py::load_review_overlay(version_dir)`
-  discovers every `.review`-shaped critic sibling
+  version dirs, `lib/overlay.py::load_review_overlay(version_dir,
+  body_file)` discovers every `.review`-shaped critic sibling
   (`anvil.lib.critics.discover_critics` / `load_review`) and translates
   scores (skipping unowned/`None` dims) and findings into overlay
-  notes, anchored to a line when `evidence_span` carries one
-  (`<path>:L<start>-L<end>`), else rendered as a document-level note.
+  notes. A note is anchored to a line only when its `evidence_span`
+  (`<path>:L<start>-L<end>`, path relative to the version dir) names
+  `body_file` and its start line has a row in that pane. Other
+  references, including slide and page locators, appear in a
+  document-level note with the supplied span as its location (#1651).
   Non-throwing: a missing sibling or malformed `_review.json` degrades
   to fewer notes, never an exception.
 - `--lint {left,right,both,none}`: for the selected side(s),
@@ -110,7 +113,11 @@ replacement. Each side is tagged with its OWN 1-based line numbers
 ### 4. Render + serve
 
 `anvil.lib.prose_diff.render_html(...)` produces one self-contained
-HTML string (no CDN assets, no `<script>`). Then:
+HTML string (no CDN assets, no `<script>`). Each overlay note is
+rendered exactly once: inline when its pane has a row for the note's
+line, otherwise with that side's document-level notes — so a reference
+that starts past the body's end is listed there with its span rather
+than dropped (#1651). Then:
 
 - Default (interactive): `lib/server.py::build_server` binds `127.0.0.1` on an
   OS-assigned ephemeral port (or `--port`) and
