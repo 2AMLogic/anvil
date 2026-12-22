@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check-changelog-entry.sh - Deterministic pre-flight: does a changelog-worthy PR
-# actually carry a CHANGELOG.md entry? (issue #1037)
+# actually carry a changelog entry? (issues #1037, #1708)
 #
 # Why this exists: at the v0.11.0 cut, `/repo:release`'s merged-work coverage
 # check found `[Unreleased]` covered ~28 items while the cycle had merged ~50
@@ -14,15 +14,29 @@
 # review (`CLAUDE.md` § "Pattern overview" — "Deterministic pre-flight before
 # judgment"). It answers one question and renders no quality verdict.
 #
+# Where the entry lives (#1708): in the PR's own fragment file,
+# `changelog.d/<slug>.<category>.md`, never in `CHANGELOG.md`. Every PR used to
+# insert at the same line of `CHANGELOG.md`, so any two open PRs conflicted
+# there; `scripts/post-merge-release.sh` now collates the fragments on `main`
+# after the merge. An edit to `CHANGELOG.md` therefore does not count as the
+# entry here, and the message says how to move it.
+#
 # Contract (`CLAUDE.md` § "Changelog discipline"):
 #   - A PR whose title is a `feat`/`fix`/`security` conventional commit is
 #     changelog-worthy; every other type (docs, chore, test, refactor, ci,
 #     build, style, perf) is exempt.
-#   - A changelog-worthy PR must either touch `CHANGELOG.md` or carry an
-#     explicit `CHANGELOG: no — <reason>` line in its body.
-#   - `CHANGELOG: yes` with no `CHANGELOG.md` in the diff is a contradiction
-#     (the false-`yes` case, mirroring a false `TDD: yes`), and is the loudest
+#   - A changelog-worthy PR must either add a fragment under `changelog.d/` or
+#     carry an explicit `CHANGELOG: no — <reason>` line in its body.
+#   - `CHANGELOG: yes` with no fragment in the diff is a contradiction (the
+#     false-`yes` case, mirroring a false `TDD: yes`), and is the loudest
 #     failure this script reports.
+#
+# This answers "is there an entry", from the PR title, body and changed-file
+# list. Whether a fragment is well-formed, and whether the PR left
+# `CHANGELOG.md` alone, is the CI check `scripts/changelog-fragments.py check`.
+# Whether the change owes a VERSION bump is a third, independent question
+# (`scripts/check-surface-version-bump.sh`): a `refactor:` of installed code
+# needs no entry and still gets a bump.
 #
 # Usage:
 #   check-changelog-entry.sh <pr-number> [repo]      # live mode (needs gh)
@@ -121,11 +135,22 @@ if [[ ! "$TITLE" =~ $worthy_re ]]; then
   exit 0
 fi
 
-# --- 2. Does the diff touch CHANGELOG.md? ------------------------------------
-touches_changelog=0
-if grep -qE '(^|/)CHANGELOG\.md$' <<<"$FILES"; then
-  touches_changelog=1
+# --- 2. Does the diff carry a fragment? --------------------------------------
+# A fragment is a file directly in the repo-root changelog.d/ whose name ends
+# in a Keep-a-Changelog category: the same rule scripts/changelog-fragments.py
+# collates by. A here-string, not a pipe: `grep` may exit before a writer has
+# finished, which `pipefail` would turn into a false "absent" (#1577).
+fragment_re='^changelog\.d/[A-Za-z0-9][A-Za-z0-9._-]*\.(added|changed|deprecated|removed|fixed|security)\.md$'
+fragments="$(grep -E "$fragment_re" <<<"$FILES" || true)"
+has_fragment=0
+[[ -z "$fragments" ]] || has_fragment=1
+
+# A direct edit to the root CHANGELOG.md is the old convention, not an entry.
+edits_changelog=0
+if grep -qxF 'CHANGELOG.md' <<<"$FILES"; then
+  edits_changelog=1
 fi
+move_hint="         Move the entry into changelog.d/<issue>-<slug>.<category>.md and restore CHANGELOG.md (CLAUDE.md § \"Changelog discipline\" → \"Converting an open PR\")."
 
 # --- 3. What does the PR body claim? -----------------------------------------
 # Match the line anywhere in the body, tolerating list-marker and bold prefixes
@@ -142,24 +167,41 @@ if [[ -n "$claim_line" ]]; then
 fi
 
 # --- 4. Verdict ---------------------------------------------------------------
-if [[ "$claim" == "yes" && "$touches_changelog" -eq 0 ]]; then
+if [[ "$claim" == "yes" && "$has_fragment" -eq 0 ]]; then
   # The contradiction case: claimed but not corroborated by the diff. Same shape
   # (and same severity tier) as a false `TDD: yes`.
-  echo "MISSING: PR body claims 'CHANGELOG: yes' but the diff touches no CHANGELOG.md." >&2
-  echo "         Add the entry under '## [Unreleased]', or correct the claim to 'CHANGELOG: no — <reason>'." >&2
+  echo "MISSING: PR body claims 'CHANGELOG: yes' but the diff adds no changelog.d/ fragment." >&2
+  if [[ "$edits_changelog" -eq 1 ]]; then
+    echo "         The diff edits CHANGELOG.md instead, which PRs no longer write (#1708)." >&2
+    echo "$move_hint" >&2
+  else
+    echo "         Add changelog.d/<issue>-<slug>.<category>.md, or correct the claim to 'CHANGELOG: no — <reason>'." >&2
+  fi
   exit 1
 fi
 
-if [[ "$touches_changelog" -eq 1 ]]; then
-  echo "OK: changelog-worthy PR touches CHANGELOG.md (confirm the entry landed under '## [Unreleased]')."
+if [[ "$has_fragment" -eq 1 ]]; then
+  echo "OK: changelog-worthy PR adds its entry as a fragment (read it, and confirm the category fits):"
+  while IFS= read -r fragment; do
+    echo "  $fragment"
+  done <<<"$fragments"
+  if [[ "$edits_changelog" -eq 1 ]]; then
+    echo "NOTE: the diff also edits CHANGELOG.md, which PRs no longer write (#1708). 'scripts/changelog-fragments.py check' fails on it in CI unless the edit is declared."
+  fi
   exit 0
+fi
+
+if [[ "$edits_changelog" -eq 1 ]]; then
+  echo "MISSING: '$TITLE' is changelog-worthy, and its entry is an edit to CHANGELOG.md, which PRs no longer write (#1708)." >&2
+  echo "$move_hint" >&2
+  exit 1
 fi
 
 if [[ "$claim" == "no" ]]; then
-  echo "OK: no CHANGELOG.md in the diff, but the body carries an explicit 'CHANGELOG: no' with a stated reason (advisory — a human/Judge still weighs the reason)."
+  echo "OK: no changelog.d/ fragment in the diff, but the body carries an explicit 'CHANGELOG: no' with a stated reason (advisory — a human/Judge still weighs the reason)."
   exit 0
 fi
 
-echo "MISSING: '$TITLE' is changelog-worthy (feat/fix/security) but the diff touches no CHANGELOG.md and the body carries no 'CHANGELOG:' line." >&2
-echo "         Add an entry under '## [Unreleased]' in CHANGELOG.md (create the heading if the last release consumed it), or state 'CHANGELOG: no — <reason>' in the PR body." >&2
+echo "MISSING: '$TITLE' is changelog-worthy (feat/fix/security) but the diff adds no changelog.d/ fragment and the body carries no 'CHANGELOG:' line." >&2
+echo "         Add changelog.d/<issue>-<slug>.<category>.md (see changelog.d/README.md), or state 'CHANGELOG: no — <reason>' in the PR body." >&2
 exit 1

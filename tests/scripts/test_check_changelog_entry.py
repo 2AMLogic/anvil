@@ -14,6 +14,11 @@ that gap, following the exit-code convention of
 - 1 = missing entry (or a contradicted ``CHANGELOG: yes`` claim)
 - 2 = could not evaluate
 
+Since #1708 "an entry" means the PR's own fragment file,
+``changelog.d/<slug>.<category>.md``. An edit to ``CHANGELOG.md`` no longer
+counts: every PR inserted at the same line there, so any two open PRs
+conflicted, and the post-merge writer now collates the fragments instead.
+
 These tests drive the script's offline mode (``--title`` / ``--body-file`` /
 ``--files-file``) so nothing here touches the network or ``gh``. Distinct file
 basename per the #58 cross-skill collision convention.
@@ -111,10 +116,15 @@ def test_non_conventional_title_is_could_not_classify(tmp_path: Path, title: str
         "fix(lib)!: change the review-schema contract",
     ],
 )
-def test_worthy_types_pass_when_changelog_is_touched(tmp_path: Path, title: str) -> None:
-    result = _run(tmp_path, title, files="CHANGELOG.md\nanvil/lib/critics.py\n")
+def test_worthy_types_pass_when_a_fragment_is_added(tmp_path: Path, title: str) -> None:
+    result = _run(
+        tmp_path, title, files="changelog.d/1037-entry.fixed.md\nanvil/lib/critics.py\n"
+    )
     assert result.returncode == 0, result.stderr
     assert "OK" in result.stdout
+    assert "changelog.d/1037-entry.fixed.md" in result.stdout, (
+        "the Judge reads the entry at the path this prints"
+    )
 
 
 @pytest.mark.parametrize(
@@ -133,8 +143,8 @@ def test_worthy_types_fail_with_no_entry_and_no_claim(tmp_path: Path, title: str
     assert "MISSING" in result.stderr
 
 
-def test_changelog_first_in_a_large_diff_still_counts(tmp_path: Path) -> None:
-    """A CHANGELOG.md that IS in the diff must not read as absent (#1577).
+def test_fragment_first_in_a_large_diff_still_counts(tmp_path: Path) -> None:
+    """A fragment that IS in the diff must not read as absent (#1577).
 
     The check used to be ``printf '%s\\n' "$FILES" | grep -qE …`` under
     ``set -o pipefail``. With thousands of changed files after the first
@@ -142,13 +152,13 @@ def test_changelog_first_in_a_large_diff_still_counts(tmp_path: Path) -> None:
     builtin dies of SIGPIPE (141), and ``pipefail`` fails the pipeline — a
     PR that carries an entry then trips the false-``yes`` contradiction.
     """
-    files = "CHANGELOG.md\n" + "".join(
+    files = "changelog.d/1577-a-thing.added.md\n" + "".join(
         f"pkg/module/file-{i:05d}.py\n" for i in range(20000)
     )
     result = _run(
         tmp_path,
         "feat: add a thing",
-        body="CHANGELOG: yes — Added entry under [Unreleased]\n",
+        body="CHANGELOG: yes — added changelog.d/1577-a-thing.added.md\n",
         files=files,
     )
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
@@ -156,7 +166,7 @@ def test_changelog_first_in_a_large_diff_still_counts(tmp_path: Path) -> None:
 
 
 def test_false_yes_claim_is_the_loud_failure(tmp_path: Path) -> None:
-    """`CHANGELOG: yes` with no CHANGELOG.md in the diff is a contradiction.
+    """`CHANGELOG: yes` with no fragment in the diff is a contradiction.
 
     Same shape and severity tier as a false ``TDD: yes`` (``judge.md``
     § "Test-First (TDD) Claim Verification").
@@ -187,8 +197,71 @@ def test_yes_claim_corroborated_by_the_diff_passes(tmp_path: Path) -> None:
     result = _run(
         tmp_path,
         "feat: add the anvil:ip-search skill",
-        body="CHANGELOG: yes — new Added entry under [Unreleased]\n",
-        files="CHANGELOG.md\nanvil/skills/ip-search/SKILL.md\n",
+        body="CHANGELOG: yes — Added, changelog.d/957-ip-search.added.md\n",
+        files="changelog.d/957-ip-search.added.md\nanvil/skills/ip-search/SKILL.md\n",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+# --- the entry is a fragment, not an edit to CHANGELOG.md (#1708) ------------
+
+
+def test_changelog_md_edit_is_not_an_entry(tmp_path: Path) -> None:
+    """The old convention, on a PR that has not been converted yet."""
+    result = _run(
+        tmp_path,
+        "fix: give same-named inputs separate scratch threads",
+        body="CHANGELOG: yes — Fixed entry under [Unreleased]\n",
+        files="CHANGELOG.md\nanvil/skills/deslop/lib/ingest.py\n",
+    )
+    assert result.returncode == 1, result.stdout
+    assert "changelog.d/" in result.stderr
+    assert "CHANGELOG.md" in result.stderr, "the failure must say where the entry is now"
+
+
+def test_changelog_md_edit_without_a_claim_is_not_an_entry(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        "fix: give same-named inputs separate scratch threads",
+        files="CHANGELOG.md\nanvil/skills/deslop/lib/ingest.py\n",
+    )
+    assert result.returncode == 1, result.stdout
+    assert "changelog.d/" in result.stderr
+
+
+def test_fragment_alongside_a_changelog_md_edit_is_flagged(tmp_path: Path) -> None:
+    """The entry exists, so this check passes; the leftover edit is called out."""
+    result = _run(
+        tmp_path,
+        "fix: something",
+        files="CHANGELOG.md\nchangelog.d/1708-something.fixed.md\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "CHANGELOG.md" in result.stdout
+    assert "changelog-fragments.py check" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "changelog.d/README.md",  # the directory's own documentation
+        "changelog.d/1708-something.md",  # no category
+        "changelog.d/1708-something.bugfix.md",  # not a Keep-a-Changelog category
+        "docs/changelog.d/1708-something.fixed.md",  # not the repo-root directory
+        "changelog.d/nested/1708-something.fixed.md",  # not directly in it
+    ],
+)
+def test_only_a_well_named_root_fragment_counts(tmp_path: Path, path: str) -> None:
+    result = _run(tmp_path, "feat: something", files=f"{path}\n")
+    assert result.returncode == 1, result.stdout
+
+
+@pytest.mark.parametrize(
+    "category", ["added", "changed", "deprecated", "removed", "fixed", "security"]
+)
+def test_every_category_counts(tmp_path: Path, category: str) -> None:
+    result = _run(
+        tmp_path, "feat: something", files=f"changelog.d/1708-something.{category}.md\n"
     )
     assert result.returncode == 0, result.stderr
 
@@ -254,21 +327,11 @@ def test_help_exits_0(tmp_path: Path) -> None:
     assert result.returncode == 0
 
 
-def test_nested_changelog_path_counts(tmp_path: Path) -> None:
-    """A CHANGELOG.md at any depth counts; the repo root one is not the only one."""
-    result = _run(
-        tmp_path,
-        "feat: something",
-        files="docs/CHANGELOG.md\n",
-    )
-    assert result.returncode == 0, result.stderr
-
-
 def test_similarly_named_file_does_not_count(tmp_path: Path) -> None:
     """`CHANGELOG.md.bak` / `CHANGELOG_TEMPLATE.md` must not satisfy the check."""
     result = _run(
         tmp_path,
         "feat: something",
-        files="CHANGELOG.md.bak\nCHANGELOG_TEMPLATE.md\n",
+        files="CHANGELOG.md.bak\nCHANGELOG_TEMPLATE.md\nchangelog.d/x.fixed.md.bak\n",
     )
     assert result.returncode == 1, result.stdout

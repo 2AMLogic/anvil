@@ -1,32 +1,41 @@
-# Tag `v<VERSION>` for every VERSION that reaches main (issue #1599).
+# Tag `v<VERSION>` for every VERSION that reaches main (issues #1599, #1708).
 #
 # Linked-install consumers (2AMLogic/2am `provision.sh --section linked_tools`
 # and the operator Macs' sync job) fetch the git tag `v<version>` of the
 # version the fleet store declares and run `scripts/install-anvil.sh --host`.
-# VERSION on main moves on every installed-surface PR (CLAUDE.md §
-# "Installed-surface VERSION discipline"), but tags used to be cut by hand, so
-# the newest tag fell 69 patch releases behind and no current version could be
-# declared. This workflow closes that gap: a push to main that changes VERSION
-# tags that commit `v<VERSION>`.
+# VERSION on main moves for every installed-surface change (CLAUDE.md §
+# "Installed-surface VERSION discipline"), so a tag has to follow each move or
+# no current version can be declared.
+#
+# Who starts it:
+#   - post-merge-release.yml, by `workflow_dispatch` with the `sha` of the
+#     version commit it just wrote (#1708). That commit is pushed with the
+#     repository's GITHUB_TOKEN, and GitHub starts no `push` workflow for such
+#     a push, so the `push` trigger below never sees it; a dispatch is the
+#     documented exception.
+#   - a push to main that changes VERSION by any other actor: a manual release,
+#     or a PR from before #1708 that carried its own bump.
+#   - a human, by `workflow_dispatch`, to finish or backfill a tag.
 #
 # Tag only -- no GitHub Release, no assets. A lightweight tag is created
-# through the git refs API, so the job needs no checkout and no third-party
-# action.
+# through the git refs API, so the two jobs that talk to the API need no
+# checkout and no third-party action.
 #
-# "Only a commit whose CI passed": PRs reach main as merge commits, and the
-# required checks run on the PR head, not on the merge commit itself (which
-# typically carries only CodeQL). The gate therefore accepts a successful
-# `pytest` check-run on the pushed commit OR on the head of a PR associated with
-# it (merge-queue commits carry their own check-runs; merge/squash commits are
-# covered through the PR). No successful `pytest` run => no tag, the job fails
-# red, and a human can re-run it (workflow_dispatch) once CI is green.
+# "Only a commit whose CI passed": the `pytest` job runs the suite on exactly
+# the commit being tagged, in this run, and `tag` needs it. A version commit
+# written on main has no pull request, so there is no earlier PR check to look
+# up; and for a merge commit the PR head's check was never a test of the merged
+# tree. A failed suite => no tag and a red run. Re-run its failed jobs, or
+# dispatch again with the same `sha`, once the failure is understood.
 #
 # Idempotent: an existing tag is never moved. If `v<VERSION>` already points at
-# the target commit the run is a no-op; if it points elsewhere the run fails
-# loudly rather than rewriting a published tag.
+# the target commit the run is a no-op (the suite is not run again); if it
+# points elsewhere the run fails loudly rather than rewriting a published tag.
 #
-# Backfill / retry: `workflow_dispatch` (from main) tags the dispatched
-# commit, or the optional `sha` input. The sha must be reachable from main.
+# Write access is confined to the `tag` job, which runs no repository code.
+# The suite, which does, runs with read access only.
+#
+# The `sha` input must be reachable from main.
 name: tag-on-version
 
 on:
@@ -40,24 +49,32 @@ on:
         required: false
         type: string
 
-# Serialize tagging so two quick merges cannot race on the same ref; never
-# cancel a run mid-flight (a half-applied tag is worse than a queued one).
+# One group per target commit: two runs for the same commit (a push and the
+# dispatch that follows it) serialize, and the second finds the tag in place.
+# Runs for different commits do not share a group. With one shared group, a
+# third version commit arriving while the first was still testing would have
+# replaced the pending second run, and its version would never have been
+# tagged. Never cancel a run mid-flight.
 concurrency:
-  group: tag-on-version
+  group: tag-on-version-${{ inputs.sha || github.sha }}
   cancel-in-progress: false
 
-permissions:
-  contents: write # create the tag ref
-  pull-requests: read # associated-PR lookup for the CI gate
-  checks: read # pytest check-run lookup
+# Granted per job below.
+permissions: {}
 
 jobs:
-  tag:
-    name: tag v<VERSION>
+  resolve:
+    name: resolve the tag target
     # workflow_dispatch can be started from any branch; only main may tag.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      tag: ${{ steps.target.outputs.tag }}
+      exists: ${{ steps.existing.outputs.exists }}
     steps:
       - name: Resolve target commit and VERSION
         id: target
@@ -118,39 +135,33 @@ jobs:
             exit 1
           fi
 
-      - name: Require a passing pytest run for the commit
-        if: steps.existing.outputs.exists != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ steps.target.outputs.sha }}
-        run: |
-          set -euo pipefail
-          # Candidates: the commit itself (merge-queue commits carry their own
-          # check-runs) plus the head of every PR associated with it.
-          candidates="$SHA"
-          for head in $(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[].head.sha'); do
-            candidates="$candidates $head"
-          done
+  pytest:
+    name: pytest
+    needs: resolve
+    if: needs.resolve.outputs.exists != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pytest.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
 
-          for c in $candidates; do
-            ok="$(gh api "repos/$REPO/commits/$c/check-runs?filter=latest&per_page=100" \
-              --jq '[.check_runs[] | select(.name == "pytest" and .conclusion == "success")] | length')"
-            if [ "$ok" -gt 0 ]; then
-              echo "pytest passed on $c (covers $SHA)."
-              exit 0
-            fi
-          done
-          echo "::error::no successful 'pytest' check-run found for $SHA (checked: $candidates). Not tagging; re-run once CI is green."
-          exit 1
-
+  tag:
+    name: tag v<VERSION>
+    # `needs` is the CI gate: this job runs only after the suite passed on the
+    # commit `resolve` named. A failed or cancelled suite skips it.
+    needs: [resolve, pytest]
+    if: needs.resolve.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag ref
+    steps:
       - name: Create the tag
-        if: steps.existing.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          SHA: ${{ steps.target.outputs.sha }}
-          TAG: ${{ steps.target.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" --jq .ref

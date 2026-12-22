@@ -236,9 +236,14 @@ scripts/
   uninstall-anvil.sh         Remove a linked install from a consumer repo
                              (install.sh --uninstall; #1563).
   check-changelog-entry.sh   Pre-flight: feat/fix/security PR carries a
-                             CHANGELOG entry or exemption (#1037).
-  check-surface-version-bump.sh   Pre-flight: installed-surface change
-                             carries a VERSION bump or marker (#1152).
+                             changelog fragment or exemption (#1037, #1708).
+  check-surface-version-bump.sh   Pre-flight: a PR leaves the version alone;
+                             reports whether it earns a post-merge bump
+                             (#1152, #1708).
+  changelog-fragments.py     Check a PR's changelog.d/ fragments; collate
+                             pending ones into CHANGELOG.md (#1708).
+  post-merge-release.sh      The one writer of VERSION and CHANGELOG.md, run
+                             on main after each merge (#1708).
   check-install-staleness.sh   Read-only: is a consumer's .anvil/ tree at the
                              anvil_version its manifest claims? (#1320).
 

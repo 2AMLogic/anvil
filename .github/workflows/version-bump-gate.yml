@@ -1,37 +1,41 @@
-# Consumer-visible changes require a VERSION bump (issue #1152).
+# A PR leaves VERSION and CHANGELOG.md alone (issues #1152, #1708).
 #
 # Anvil's installed surface (anvil/ + scripts/install-anvil.sh +
 # scripts/resync-installed.sh) is copied into consumers' .anvil/ trees at
 # install time and never refreshed by a git pull. VERSION is the only
-# mechanical signal a consumer has that its copies are stale, so a PR that
-# changes that surface must bump VERSION -- or say, explicitly, that it does
-# not change installed behavior.
+# mechanical signal a consumer has that its copies are stale, so VERSION must
+# move whenever that surface does.
 #
-# Model copied from rjwalters/loom (loom#5874): VERSION on `main` IS the
-# release. Tags and GitHub Releases stay manual and occasional; nothing in this
-# workflow cuts, pushes, or requires one.
+# Until #1708 each PR moved it: the PR bumped VERSION and inserted its
+# CHANGELOG.md entry at the top of [Unreleased]. Both are single shared edit
+# points, so every merge invalidated every other open installed-surface PR and
+# concurrent PRs starved each other. Now neither is written in a PR:
 #
-# Escape hatch: put the literal marker
-#     <!-- loom:no-surface-change -->
-# in the PR body or in a commit message on the PR. See CLAUDE.md §
-# "Installed-surface VERSION discipline".
+#   - VERSION is bumped on main after the merge by post-merge-release.yml.
+#     This gate fails a PR that changes a version value, and reports whether
+#     the PR's own diff will earn a bump.
+#   - the changelog entry is a file of the PR's own under changelog.d/, which
+#     the same post-merge job collates into CHANGELOG.md. This gate fails a
+#     PR that edits CHANGELOG.md directly or adds a malformed fragment.
+#
+# Nothing here compares the PR with the base branch's tip, so a sibling that
+# merges first cannot turn a green run red.
+#
+# Markers (PR body or a commit message on the PR):
+#     <!-- loom:no-surface-change -->   the surface change earns no bump
+#     <!-- anvil:changelog-edit -->     an editorial edit to CHANGELOG.md
+# See CLAUDE.md §§ "Changelog discipline" and "Installed-surface VERSION
+# discipline".
 #
 # Merge queue (#1523): the workflow also runs on `merge_group` events
 # (types: [checks_requested]) so the gate reports on the combined queue tree
 # when GitHub's merge queue requests checks. A merge_group event carries no
-# pull_request object, so the gate is invoked with the merge-group's own
-# base/head shas. The target branch (the --tip comparison's home) is read
-# from the event payload itself (merge_group.base_ref, #1527); if that field
-# is ever absent/empty, the resolve step exports the literal string `origin/`
-# as the tip, and scripts/check-surface-version-bump.sh's tip-ref existence
-# check (exit 2) fails the run loudly rather than --tip-ing a wrong ref
-# (#1529). The commits
-# API is consulted only for the queued PR's body (the marker's PR-body home),
-# and if that association yields no PR the body degrades to empty with a
-# ::warning:: — a group that bumped VERSION (or left the surface untouched)
-# still evaluates, and a marker-relying group fails closed through the
-# gate's normal verdict path (#1527). Nothing here changes pull_request-run
-# behavior.
+# pull_request object, so the checks are invoked with the merge-group's own
+# base/head shas. The commits API is consulted only for the queued PRs'
+# bodies (the markers' PR-body home), and if that association yields no PR
+# the body degrades to empty with a ::warning:: (#1527). An empty body cannot
+# fail the surface check, which no longer depends on the marker; it does fail
+# a group whose CHANGELOG.md edit relies on the changelog-edit marker.
 name: version-bump-gate
 
 on:
@@ -51,24 +55,22 @@ concurrency:
 
 permissions:
   contents: read
-  # Merge-group runs read the queued PR's body through the commits API
-  # (read-only); pull_request runs do not use it. The target branch is not
-  # API-recovered (issue #1527) — it comes from the event payload.
+  # Merge-group runs read the queued PRs' bodies through the commits API
+  # (read-only); pull_request runs do not use it.
   pull-requests: read
 
 jobs:
   surface-version-bump:
-    name: consumer-visible changes require a VERSION bump
+    name: a PR leaves VERSION and CHANGELOG.md to the post-merge writer
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (full history)
         uses: actions/checkout@v7
         with:
-          # The gate diffs two explicit shas. A shallow checkout can leave the
-          # base sha unreachable, which the script reports as exit 2 (could not
-          # evaluate) rather than a real verdict -- so fetch everything.
-          # fetch-depth: 0 also fetches all branches, which the --tip
-          # comparison (origin/<target branch>) relies on in both event modes.
+          # The checks diff two explicit shas from their merge base. A shallow
+          # checkout can leave the base sha unreachable, which the scripts
+          # report as exit 2 (could not evaluate) rather than a real verdict
+          # -- so fetch everything.
           fetch-depth: 0
           # On merge_group events, pin the combined queue tree's head commit
           # explicitly (the event's head_sha) so the gate can never silently
@@ -77,53 +79,35 @@ jobs:
           # its PR default, so PR behavior is unchanged.
           ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}
 
-      - name: Resolve queued PR metadata (merge groups only)
-        # The target branch comes from the event payload itself (#1527):
-        # merge_group.base_ref is a full ref (refs/heads/<branch>) per GitHub's
-        # documented payload, so it is stripped before building origin/<branch>.
-        # Payload-shape caveat: not traced against a live merge_group event;
-        # if the payload field is ever absent/empty this step still exports
-        # GATE_TIP_REF=origin/ -- a non-empty string, so the :? expansion in
-        # the gate step does NOT fire (GitHub Actions sets an empty env
-        # expression to the empty string, but stripping refs/heads/ off a
-        # missing base_ref leaves "origin/"). The real guard for that case is
-        # scripts/check-surface-version-bump.sh's tip-ref existence check,
-        # which exits 2 on "tip ref 'origin/' not found" and fails the run
-        # loudly rather than --tip-ing a wrong ref; pinned by
-        # test_origin_slash_tip_is_usage_error (#1529).
-        # The commits API association (/commits/{sha}/pulls) is kept only for
-        # the PR body (where the no-surface-change marker may live), so an
-        # unverified association cannot red-line a group that does not rely on
-        # the marker (#1527): on no/failed association the body degrades to
-        # empty with a ::warning::, a group that bumped VERSION (or left the
-        # surface untouched) still evaluates, and a marker-relying group fails
-        # closed through the gate's normal verdict path (empty body finds no
-        # marker).
+      - name: Resolve queued PR bodies (merge groups only)
+        # The commits API association (/commits/{sha}/pulls) is read only for
+        # the PR bodies, where a marker may live. The association is
+        # unverified for a commit on a gh-readonly-queue ref (#1527): on
+        # no/failed association the body degrades to empty with a
+        # ::warning:: and the group is still evaluated. Nothing else comes
+        # from the API; the base and head shas come from the event payload.
         if: github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          MERGE_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
-          BASE_REF="${MERGE_BASE_REF#refs/heads/}"
-          echo "GATE_TIP_REF=origin/${BASE_REF}" >> "$GITHUB_ENV"
           # The queue's merge commit has the PR's head as its second parent, so
           # /commits/{sha}/pulls lists the queued PR(s). Any group member's
-          # body may carry the marker (the target branch is shared by every
-          # member; a merge queue is per base branch).
-          PRS_JSON="$(gh api "repos/${{ github.repository }}/commits/${MERGE_HEAD_SHA}/pulls" 2>/dev/null)" || PRS_JSON=""
+          # body may carry a marker.
+          PRS_JSON="$(gh api "repos/${REPO}/commits/${MERGE_HEAD_SHA}/pulls" 2>/dev/null)" || PRS_JSON=""
           PR_COUNT="$(jq 'length' <<<"$PRS_JSON" 2>/dev/null)" || PR_COUNT=0
           if [[ "$PR_COUNT" -eq 0 ]]; then
-            echo "::warning::commits API returned no pull request for merge-group commit ${MERGE_HEAD_SHA}; the no-surface-change marker cannot be read from PR bodies (issue #1527). A group that relies on the marker will fail (empty body); a group that bumped VERSION or left the surface untouched is unaffected." >&2
+            echo "::warning::commits API returned no pull request for merge-group commit ${MERGE_HEAD_SHA}; markers cannot be read from PR bodies (issue #1527). The surface check is unaffected. A group whose CHANGELOG.md edit relies on the changelog-edit marker in a PR body will fail (empty body); the marker in a commit message is still found." >&2
             exit 0
           fi
           BODIES="$(jq -r '[.[].body // ""] | join("\n")' <<<"$PRS_JSON")"
           # The heredoc delimiter is randomized per run: a fixed delimiter is
           # repo-visible, so a PR body containing that literal line could close
-          # the heredoc early and inject env into the gate step (harmless
-          # today — the gate step already runs attacker-supplied code from the
-          # combined tree — but cheap to close).
+          # the heredoc early and inject env into the gate steps (harmless
+          # today — those steps already run code from the combined tree — but
+          # cheap to close).
           DELIM="GATE_PR_BODY_EOF_$(openssl rand -hex 16)"
           {
             echo "GATE_PR_BODY<<$DELIM"
@@ -132,44 +116,65 @@ jobs:
             echo "$DELIM"
           } >> "$GITHUB_ENV"
 
-      - name: Check installed-surface change against VERSION
+      - name: Resolve the range and PR body
+        # One place decides what "this PR" is for both checks below.
         env:
           EVENT_NAME: ${{ github.event_name }}
           # pull_request-mode inputs (all empty on merge_group events):
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_REF: ${{ github.base_ref }}
           # merge_group-mode inputs (all empty on pull_request events; the
-          # resolve step additionally exports GATE_PR_BODY + GATE_TIP_REF):
+          # step above additionally exports GATE_PR_BODY):
           MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          # The marker is read from the PR body by the script; the script
-          # separately scans commit messages between base and head with no
-          # extra plumbing. base.sha is the base branch's tip at event time.
-          # The script diffs from the merge base to isolate the PR's changes.
-          # --tip checks a PR's VERSION bump against the fetched base tip.
         run: |
           set -euo pipefail
           case "$EVENT_NAME" in
             pull_request)
-              BASE="$PR_BASE_SHA" HEAD_ARG="$PR_HEAD_SHA"
-              TIP="origin/$BASE_REF" BODY="$PR_BODY" ;;
+              BASE="$PR_BASE_SHA" HEAD_ARG="$PR_HEAD_SHA" BODY="$PR_BODY" ;;
             merge_group)
-              BASE="$MERGE_BASE_SHA" HEAD_ARG="$MERGE_HEAD_SHA"
-              TIP="${GATE_TIP_REF:?GATE_TIP_REF missing; the resolve step must have run}" BODY="${GATE_PR_BODY:-}" ;;
+              BASE="$MERGE_BASE_SHA" HEAD_ARG="$MERGE_HEAD_SHA" BODY="${GATE_PR_BODY:-}" ;;
             *)
               echo "::error::unsupported event: $EVENT_NAME" >&2
               exit 1 ;;
           esac
-          PR_BODY="$BODY" ./scripts/check-surface-version-bump.sh \
-            --base "$BASE" \
-            --head "$HEAD_ARG" \
-            --tip "$TIP"
+          DELIM="GATE_BODY_EOF_$(openssl rand -hex 16)"
+          {
+            echo "GATE_BASE=$BASE"
+            echo "GATE_HEAD=$HEAD_ARG"
+            echo "GATE_BODY<<$DELIM"
+            printf '%s' "$BODY"
+            echo
+            echo "$DELIM"
+          } >> "$GITHUB_ENV"
+
+      - name: Check the PR leaves the version to the post-merge writer
+        # base.sha is the base branch's tip at event time; the script diffs
+        # from the merge base to isolate the PR's own changes. Exit 1 = the PR
+        # changes a version value. The no-surface-change marker is read from
+        # the PR body (PR_BODY) and from commit messages between base and
+        # head; it only changes what the run reports.
+        run: |
+          set -euo pipefail
+          PR_BODY="${GATE_BODY:-}" ./scripts/check-surface-version-bump.sh \
+            --base "${GATE_BASE:?the range step must have run}" \
+            --head "${GATE_HEAD:?the range step must have run}"
+
+      - name: Check the changelog entry is a fragment
+        # Runs even when the version check failed, so one push reports both
+        # conversions an old-convention PR owes.
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          PR_BODY="${GATE_BODY:-}" python3 scripts/changelog-fragments.py check \
+            --base "${GATE_BASE:?the range step must have run}" \
+            --head "${GATE_HEAD:?the range step must have run}"
 
       - name: Check version files are in sync
-        # Guards the other half of the same signal: a hand-edited VERSION that
-        # leaves CLAUDE.md / pyproject.toml / README.md behind makes downstream
-        # "am I current?" reads disagree with each other. `version.sh bump`
-        # keeps all four in step; this asserts the result.
+        # The four version-bearing files must agree, so downstream
+        # "am I current?" reads cannot disagree with each other. The
+        # post-merge writer moves them together through `version.sh bump`;
+        # this asserts no PR left them apart.
+        if: ${{ !cancelled() }}
         run: ./scripts/version.sh check
