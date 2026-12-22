@@ -327,7 +327,7 @@ def _files_pair(root: Path) -> Tuple[Path, Path]:
 
 
 def _versions_thread(root: Path) -> Path:
-    """A thread with three versions; v1 and v2 each carry a critic sibling.
+    """A thread with three versions; each one carries a critic sibling.
 
     ``acme.2.handout`` has no ``_review.json`` -- the viewer's overlay skips
     it, but ``<thread>.{N}.<tag>/`` siblings are immutable by layout
@@ -339,7 +339,7 @@ def _versions_thread(root: Path) -> Path:
         version_dir = thread_dir / f"acme.{n}"
         (version_dir / "figures").mkdir(parents=True)
         (version_dir / "acme.md").write_text(body, encoding="utf-8")
-    for name in ("acme.1.review", "acme.2.review"):
+    for name in ("acme.1.review", "acme.2.review", "acme.3.review"):
         review_dir = thread_dir / name
         review_dir.mkdir()
         (review_dir / "_review.json").write_text(
@@ -451,12 +451,21 @@ def test_out_conflict_is_refused_on_the_serving_paths_too(
         ("acme.2.review/_review.json", "acme.2.review"),
         ("acme.1.review/view.html", "acme.1.review"),
         ("acme.2.handout/view.html", "acme.2.handout"),  # payload-less sibling
+        ("acme.3/view.html", "acme.3"),  # a version this diff does not read (#1694)
+        ("acme.3/acme.md", "acme.3"),  # its body -- the reported overwrite
+        ("acme.3/figures/view.html", "acme.3"),
+        ("acme.3.review/view.html", "acme.3.review"),  # an unread version's critic
+        ("acme.3.review/_review.json", "acme.3.review"),
     ],
 )
 @pytest.mark.parametrize("overlay_flag", [[], ["--no-review-overlay"]])
-def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
+def test_versions_mode_refuses_out_inside_any_version_dir_of_the_thread(
     tmp_path: Path, target: str, conflict: str, overlay_flag: List[str]
 ) -> None:
+    """Every ``{thread}.{N}/`` dir is immutable once written, so the export
+    is refused inside the two selected versions (#1628) and inside the
+    ones the comparison never opens (#1694), overlay or not."""
+
     thread_dir = _versions_thread(tmp_path)
     before = _snapshot(tmp_path)
 
@@ -477,6 +486,163 @@ def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
     )
 
     _assert_refused(result, names=thread_dir / conflict, root=tmp_path, before=before)
+    if conflict.startswith("acme.3"):
+        role = (
+            "unselected version directory"
+            if conflict == "acme.3"
+            else "sibling directory of acme.3"
+        )
+        assert f"it is inside {thread_dir / conflict} ({role})" in result[2], result[2]
+
+
+def test_versions_mode_refuses_out_into_an_unselected_version_beside_a_latest_pin(
+    tmp_path: Path,
+) -> None:
+    """The default ``.latest``-resolved comparison protects the versions
+    it did not select as well (#1694)."""
+
+    thread_dir = _versions_thread(tmp_path)
+    try:
+        (thread_dir / "acme.latest").symlink_to("acme.2")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+    before = _snapshot(tmp_path)
+
+    result = _run(
+        [
+            "versions",
+            str(thread_dir),
+            "acme",
+            "--no-serve",
+            "--out",
+            str(thread_dir / "acme.3" / "acme.md"),
+        ]
+    )
+
+    _assert_refused(result, names=thread_dir / "acme.3", root=tmp_path, before=before)
+    assert "(unselected version directory)" in result[2], result[2]
+
+
+@pytest.mark.parametrize("case_sensitive", [False, True], ids=["folded", "exact"])
+def test_versions_mode_finds_unselected_versions_using_filesystem_lookup(
+    case_sensitive: bool,
+) -> None:
+    """The filesystem decides which directories belong to the requested
+    slug: on a case-folding directory every ``acme.N`` is a version of
+    ``ACME``; on an exact one they belong to another thread."""
+
+    patcher_type = pytest.importorskip("pyfakefs.fake_filesystem_unittest").Patcher
+    lib = cli._load_lib()
+    with patcher_type() as patcher, mock.patch.object(cli, "_load_lib", return_value=lib):
+        patcher.fs.is_case_sensitive = case_sensitive
+        root = Path("/unselected-test")
+        thread_dir = _versions_thread(root)
+        if case_sensitive:
+            for n in (1, 2):
+                version = thread_dir / f"ACME.{n}"
+                version.mkdir()
+                (version / "ACME.md").write_text(
+                    f"Uppercase draft {n}\n", encoding="utf-8"
+                )
+        before = _snapshot(root)
+        args = ["versions", str(thread_dir), "ACME", "--from", "1", "--to", "2", "--no-serve"]
+
+        for target in ("acme.3/acme.md", "acme.3.review/report.html"):
+            dest = thread_dir / target
+            result = _run([*args, "--out", str(dest)])
+            if case_sensitive:
+                assert result[0] == 0, result[2]
+                assert dest.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+            else:
+                _assert_refused(result, names=dest.parent, root=root, before=before)
+
+        report = thread_dir / "report.html"
+        rc, _, err = _run([*args, "--out", str(report)])
+        assert rc == 0, err
+        assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
+@pytest.mark.parametrize("private_entry", ["other.7", "other.3.review"])
+def test_versions_mode_exports_beside_an_uninspectable_foreign_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_entry: str
+) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    private = tmp_path / "private"
+    private.mkdir()
+    entry = thread_dir / private_entry
+    try:
+        entry.symlink_to(private, target_is_directory=True)
+        if private_entry == "other.3.review":
+            (thread_dir / "other.3").symlink_to("acme.3", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+
+    real_stat = Path.stat
+
+    def private_target(path, *, follow_symlinks=True):
+        if path == entry and follow_symlinks:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", private_target)
+    report = thread_dir / "report.html"
+    rc, _, err = _run([
+        "versions", str(thread_dir), "acme", "--from", "1", "--to", "2",
+        "--no-serve", "--out", str(report),
+    ])
+
+    assert rc == 0, err
+    assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
+def test_versions_mode_refuses_out_into_an_unselected_version_through_a_link(
+    tmp_path: Path,
+) -> None:
+    """A directory link from outside the thread is still that version."""
+
+    thread_dir = _versions_thread(tmp_path)
+    link = tmp_path / "final-draft"
+    try:
+        link.symlink_to(thread_dir / "acme.3", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+    before = _snapshot(tmp_path)
+    args = ["versions", str(thread_dir), "acme", "--from", "1", "--to", "2", "--no-serve"]
+
+    result = _run([*args, "--out", str(link / "acme.md")])
+
+    _assert_refused(result, names=thread_dir / "acme.3", root=tmp_path, before=before)
+
+
+@pytest.mark.parametrize("export", [False, True], ids=["view", "export"])
+def test_versions_mode_discovers_unselected_versions_only_for_an_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, export: bool
+) -> None:
+    """The other versions are collected for an explicit ``--out`` only, so
+    a comparison that only serves the page keeps the scan-free path of an
+    explicit ``--from`` (#1671, #1688)."""
+
+    thread_dir = _versions_thread(tmp_path)
+    sources = cli._load_lib().sources
+    discoveries: List[Path] = []
+    discover = sources.thread_version_inputs
+
+    def recording_discovery(thread_dir: Path, slug: str) -> list:
+        discoveries.append(Path(thread_dir))
+        return discover(thread_dir, slug)
+
+    monkeypatch.setattr(sources, "thread_version_inputs", recording_discovery)
+    args = ["versions", str(thread_dir), "acme", "--from", "1", "--to", "2", "--no-serve"]
+
+    if export:
+        rc, out, err = _run([*args, "--out", str(tmp_path / "report.html")])
+        assert "wrote" in out
+    else:
+        rc, out, err = _run(args)
+        assert out.startswith("<!DOCTYPE html>")
+
+    assert rc == 0, err
+    assert bool(discoveries) is export
 
 
 @pytest.mark.parametrize("case_sensitive", [False, True], ids=["folded", "exact"])
@@ -513,7 +679,7 @@ def test_versions_mode_matches_critic_siblings_using_filesystem_lookup(
         assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
 
 
-@pytest.mark.parametrize("directory", ["acme.2", "acme.2.review"])
+@pytest.mark.parametrize("directory", ["acme.2", "acme.2.review", "acme.3", "acme.3.review"])
 @pytest.mark.parametrize(
     "destination",
     [
@@ -581,6 +747,8 @@ def test_versions_mode_protects_files_in_linked_subdirectories(
         ("thread", "list directory"),
         ("thread/acme.2.review", "list directory"),
         ("thread/acme.2.review/_review.json", "inspect"),
+        ("thread/acme.3", "list directory"),  # a version this diff never reads
+        ("thread/acme.3/acme.md", "inspect"),
     ],
 )
 @pytest.mark.parametrize("existing_report", [False, True])
