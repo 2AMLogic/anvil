@@ -15,8 +15,31 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #1688**: perf(diff): skip predecessor scan when --from names the left revision
+- **PR #1689**: fix(diff): compare a TeX paper revision over its whole include tree
+- **PR #1685**: fix(deslop): give same-named inputs separate scratch threads
+- **PR #1695**: fix: keep report.md when migrating report threads
+- **PR #1703**: fix(deslop): emit changes.diff that applies with CRLF or no final LF
+- **PR #1687**: fix(diff): show the selected revision's review in the versions diff
+- **PR #1624**: fix: refuse --link over an edited body of a channel-retired skill
+- **PR #1702**: fix(lib): resolve thread-named .tex bodies in version-dir checks
+- **PR #1690**: fix(project-share): refuse two source files mapped to one export path
+- **Issue #1671** (closed): Skip the predecessor scan when anvil:diff receives an explicit --from revision
+- **Issue #1663** (closed): Show edits to included TeX sections when comparing paper revisions
+- **Issue #1674** (closed): Give each deslop input its own scratch thread: two files with the same name overwrite each other's output
+- **Issue #1669** (closed): Keep report.md when migrating a report thread, and stop project-scout calling adopted report projects legacy
+- **Issue #1670** (closed): Make the deslop changes.diff apply when the source or cleaned text has no final newline or uses CRLF
+- **Issue #1645** (closed): Show the selected revision’s review in the version diff
+- **Issue #1616** (closed): Protect edited skill bodies when switching a copy install to a channel that retired the skill
+- **Issue #1667** (closed): Find the thread-named TeX body when spec-review checks quoted evidence
+- **Issue #1662** (closed): Detect two reference files mapped to the same project-share destination
+
 ### 2026-12-21
 
+- **PR #1665**: fix(diff): place review notes by the file their evidence span names
+- **Issue #1651** (closed): Anchor diff review notes to the file named in the evidence span
 - **PR #1699**: fix: compare installed-surface changes from the PR merge base
 - **Issue #1649** (closed): version-bump-gate false FAIL when a PR branch is behind pull_request.base.sha
 - **PR #1655**: fix: scan included TeX sections in pending and numeric preflights
