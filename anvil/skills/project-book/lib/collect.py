@@ -23,6 +23,21 @@ chapter. Before #1629 the highest-N sibling was applied to whichever
 version was staged, so a clean audit of ``<slug>.1`` reported a revised,
 unread ``<slug>.2`` as AUDITED.
 
+**The state comes from those siblings, not from the version directory's
+progress (#1680).** A draft or revise command records only its own phase
+(``draft``, ``revise``, ``figures``) in ``<slug>.N>/_progress.json``; the
+review and audit commands record theirs in the sibling's own
+``_progress.json`` (``anvil/lib/snippets/progress.md``). Reading a review
+phase from the version directory therefore never showed one, and a chapter
+that was reviewed and audited was reported DRAFTED — and sent back to
+review. :func:`_derive_state` now reads the staged version's own critics:
+no review sibling keeps the progress-derived state; a review that does not
+advance is REVIEWED; a review that advances is READY until its audit is
+clean, and AUDITED then (and, when a ``.corpus-audit`` sibling exists, only
+when that is clean too). A review **advances** when its score is at or
+above the threshold stamped in its ``_meta.json`` and it carries no
+critical flag.
+
 The configured ``chapter_filename`` is a **per-thread template** (#864):
 the literal token ``{slug}`` is replaced with the thread's own slug via
 :func:`resolve_chapter_filename` before the chapter file is located, so
@@ -75,6 +90,9 @@ _QUALITY_CLEAR_STATES = frozenset({STATE_READY, STATE_AUDITED})
 # Version-dir ``_progress.json`` phase → lifecycle rank. Skill-agnostic:
 # any skill's phase names that match these keys advance the derived
 # state. Unknown phase names are ignored (they never lower the state).
+# Consulted only when the version has no review sibling (#1680): draft and
+# revise record ``draft`` / ``revise`` / ``figures`` here, while a review
+# or audit records its phase in its own sibling's ``_progress.json``.
 _PHASE_RANK = {
     "draft": 1,
     "review": 2,
@@ -144,6 +162,8 @@ class ThreadInfo:
     ``score`` / ``rubric_total`` / ``advance_threshold`` / ``audit_state``
     describe the **staged version only** (``resolved_name``); results for
     any other version live in ``other_review`` / ``other_audit`` (#1629).
+    ``review_blocked`` and ``corpus_audit_state`` were added by #1680
+    after the original positional fields; pass them by keyword.
 
     Attributes
     ----------
@@ -161,7 +181,9 @@ class ThreadInfo:
         Absolute path to the slug-resolved ``chapter_filename`` inside
         the resolved version dir when it exists; ``None`` otherwise.
     state
-        Lifecycle state label (one of the ``STATE_*`` constants).
+        Lifecycle state label (one of the ``STATE_*`` constants), derived
+        from the staged version's own critic siblings (#1680); see
+        :func:`_derive_state`.
     score
         Aggregated review numerator (e.g. ``41``) from the staged
         version's own ``.review`` sibling, or ``None`` when that version
@@ -172,10 +194,19 @@ class ThreadInfo:
     advance_threshold
         The below-threshold warning boundary from ``_meta.json``, or
         ``None``.
+    review_blocked
+        True when the staged version's own review carries a critical flag
+        (a ``pending_dependency`` marker included) or marks a rubric
+        dimension critical, so it does not advance whatever its score.
+        ``False`` when there is no review or it cannot be read.
     audit_state
         ``"clean"`` / ``"flagged"`` / ``"present"`` when the staged
         version has its own ``.audit`` sibling, else ``None`` (rendered
         as ``—``).
+    corpus_audit_state
+        The same, for the staged version's own ``.corpus-audit`` sibling
+        (memoir's corpus tier). ``None`` when it has none; a chapter is
+        AUDITED only when it is absent or ``"clean"``.
     next_command
         Recommended next lifecycle command string, or ``None`` when the
         thread is quality-clear (rendered as ``—``).
@@ -209,6 +240,8 @@ class ThreadInfo:
     warnings: List[str] = field(default_factory=list)
     other_review: Optional[ReviewEvidence] = None
     other_audit: Optional[AuditEvidence] = None
+    review_blocked: bool = False
+    corpus_audit_state: Optional[str] = None
 
 
 def _is_critic_dir(path: Path) -> bool:
@@ -318,18 +351,28 @@ def _read_progress_state(version_dir: Path) -> str:
     return _RANK_STATE[best_rank]
 
 
-def _read_review_score(review_dir: Path) -> tuple[Optional[int], Optional[int], Optional[int]]:
-    """Return ``(score, rubric_total, advance_threshold)`` for a review dir.
+def _read_review(
+    review_dir: Path,
+) -> tuple[Optional[int], Optional[int], Optional[int], bool]:
+    """Return ``(score, rubric_total, advance_threshold, blocked)`` for a review dir.
 
     The numerator comes from ``critics.load_review`` + ``aggregate`` (so
     both the canonical ``_review.json`` and the legacy prose triple are
     read via one primitive); the denominator + threshold come from the
-    sibling ``_meta.json`` version stamp (v0.4.0). Every read is
-    failure-tolerant — any error degrades the affected value to ``None``.
+    sibling ``_meta.json`` version stamp (v0.4.0). ``blocked`` is True when
+    the review does not advance whatever its score: it carries any
+    critical flag — a ``pending_dependency`` marker included, which the
+    terminal-state gate treats the same way
+    (``anvil/lib/convergence.py::has_pending_dependency_flag``) — or it
+    marks a rubric dimension critical, the other condition behind
+    ``Verdict.BLOCK`` in ``aggregate``. Every read is failure-tolerant —
+    any error degrades the score, denominator and threshold to ``None``
+    and ``blocked`` to ``False``.
     """
     score: Optional[int] = None
     rubric_total: Optional[int] = None
     advance_threshold: Optional[int] = None
+    blocked = False
 
     meta = review_dir / "_meta.json"
     if meta.is_file():
@@ -349,15 +392,63 @@ def _read_review_score(review_dir: Path) -> tuple[Optional[int], Optional[int], 
         # Imported lazily so a critics-side import problem can never break
         # the whole collect pass; the numerator just degrades to None.
         from anvil.lib.critics import aggregate, load_review
+        from anvil.lib.review_schema import Verdict
 
         review = load_review(review_dir)
         agg = aggregate([review])
         if agg.total is not None:
             score = agg.total
+        blocked = bool(agg.critical_flags) or agg.verdict in (
+            Verdict.BLOCK,
+            Verdict.NO_GO,
+        )
     except Exception:
         score = None
+        blocked = False
 
-    return score, rubric_total, advance_threshold
+    return score, rubric_total, advance_threshold, blocked
+
+
+def _review_advances(
+    score: Optional[int], advance_threshold: Optional[int], blocked: bool
+) -> bool:
+    """True when a review's score meets its stamped threshold, unblocked.
+
+    A review with no readable score, or whose ``_meta.json`` stamps no
+    threshold (a pre-v0.4.0 review), cannot be shown to advance and
+    does not.
+    """
+    return (
+        not blocked
+        and score is not None
+        and advance_threshold is not None
+        and score >= advance_threshold
+    )
+
+
+def _derive_state(
+    progress_state: str,
+    reviewed: bool,
+    advances: bool,
+    audit_state: Optional[str],
+    corpus_audit_state: Optional[str],
+) -> str:
+    """Lifecycle state of the staged version from its own critic siblings.
+
+    Without a review sibling the version-directory progress decides, as
+    it always did — in practice DRAFTED or REVISED, since that is all
+    draft and revise record there. A review that does not advance makes
+    the chapter REVIEWED. One that advances is READY until an audit is
+    clean, and AUDITED then — provided a ``.corpus-audit`` sibling, when
+    the version has one, is clean as well (#1680).
+    """
+    if not reviewed:
+        return progress_state
+    if not advances:
+        return STATE_REVIEWED
+    if audit_state == "clean" and corpus_audit_state in (None, "clean"):
+        return STATE_AUDITED
+    return STATE_READY
 
 
 def _read_audit_state(audit_dir: Path) -> str:
@@ -459,27 +550,31 @@ def collect_thread(
     # Score from the staged version's own review sibling (#1629): a
     # review of any other version scored different text.
     review_dir = _own_sibling(resolved, "review")
+    advances = False
     if review_dir is not None:
-        score, rubric_total, advance_threshold = _read_review_score(review_dir)
+        score, rubric_total, advance_threshold, blocked = _read_review(review_dir)
         info.score = score
         info.rubric_total = rubric_total
         info.advance_threshold = advance_threshold
+        info.review_blocked = blocked
+        advances = _review_advances(score, advance_threshold, blocked)
 
-    # Audit state from the staged version's own audit sibling (#1629).
+    # Audit state from the staged version's own audit sibling (#1629), and
+    # from its corpus audit when the skill has a corpus tier (memoir).
     audit_dir = _own_sibling(resolved, "audit")
     if audit_dir is not None:
         info.audit_state = _read_audit_state(audit_dir)
-        # A clean audit promotes the reported state to AUDITED (the
-        # version-dir progress rarely records the audit phase — it lives
-        # in the sibling). A flagged audit leaves the underlying state
-        # intact (the thread has not converged; the report warns).
-        if info.audit_state == "clean" and info.state in (
-            STATE_DRAFTED,
-            STATE_REVIEWED,
-            STATE_REVISED,
-            STATE_READY,
-        ):
-            info.state = STATE_AUDITED
+    corpus_audit_dir = _own_sibling(resolved, "corpus-audit")
+    if corpus_audit_dir is not None:
+        info.corpus_audit_state = _read_audit_state(corpus_audit_dir)
+
+    info.state = _derive_state(
+        info.state,
+        review_dir is not None,
+        advances,
+        info.audit_state,
+        info.corpus_audit_state,
+    )
 
     # The thread's latest critic results, when they describe some other
     # version, are kept for reference tagged with that version. They are
@@ -487,7 +582,7 @@ def collect_thread(
     other = _other_version_sibling(thread_dir, slug, "review", review_dir)
     if other is not None:
         other_dir, other_version = other
-        score, rubric_total, advance_threshold = _read_review_score(other_dir)
+        score, rubric_total, advance_threshold, _ = _read_review(other_dir)
         if score is not None:
             info.other_review = ReviewEvidence(
                 version=other_version,
@@ -517,6 +612,25 @@ def collect_thread(
             f"`{slug}`: review score {info.score}/"
             f"{info.rubric_total or '?'} is below the advance threshold "
             f"{info.advance_threshold}."
+        )
+    if info.review_blocked:
+        info.warnings.append(
+            f"`{slug}`: the review of `{resolved.name}` carries a critical "
+            f"flag — the chapter does not advance."
+        )
+    for label, critic_state in (
+        ("audit", info.audit_state),
+        ("corpus audit", info.corpus_audit_state),
+    ):
+        if critic_state == "flagged":
+            detail = "is flagged"
+        elif critic_state == "present":
+            detail = "could not be read"
+        else:
+            continue
+        info.warnings.append(
+            f"`{slug}`: the {label} of `{resolved.name}` {detail} — the "
+            f"chapter is not AUDITED."
         )
 
     info.next_command = _next_command(info.state, artifact_type)

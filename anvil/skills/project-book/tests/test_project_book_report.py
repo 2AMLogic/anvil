@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import os
+import shutil
+from pathlib import Path
+
+import pytest
 
 from _book_fixtures import default_documents, make_thread, write_brief
 from _project_book_skill_lib import collect as CL
@@ -21,7 +25,7 @@ def test_report_table_rows(tmp_path):
         "00-intro",
         version=5,
         chapter=True,
-        phases=["draft", "review", "revise"],
+        phases=["revise"],
         review_score=41,
         audit="clean",
     )
@@ -30,7 +34,7 @@ def test_report_table_rows(tmp_path):
         "01-mid",
         version=3,
         chapter=True,
-        phases=["draft", "review"],
+        phases=["draft"],
         review_score=37,
         advance_threshold=39,
     )
@@ -52,7 +56,7 @@ def test_report_warnings_section_populated(tmp_path):
         "a",
         version=1,
         chapter=True,
-        phases=["draft", "review"],
+        phases=["draft"],
         review_score=20,
         advance_threshold=39,
     )
@@ -72,7 +76,7 @@ def test_report_no_warnings_when_clean(tmp_path):
         "a",
         version=1,
         chapter=True,
-        phases=["draft", "review", "revise"],
+        phases=["revise"],
         review_score=42,
         audit="clean",
     )
@@ -100,7 +104,7 @@ def test_report_labels_evidence_from_a_superseded_version(tmp_path, monkeypatch)
         "a",
         version=1,
         chapter=True,
-        phases=["draft", "review"],
+        phases=["draft"],
         review_score=42,
         audit="clean",
     )
@@ -126,7 +130,7 @@ def test_report_pinned_version_does_not_borrow_newer_audit(tmp_path, monkeypatch
         "a",
         version=1,
         chapter=True,
-        phases=["draft", "review"],
+        phases=["draft"],
         review_score=30,
         advance_threshold=39,
     )
@@ -226,7 +230,7 @@ def test_report_audit_of_staged_version_is_unlabelled(tmp_path):
         "a",
         version=1,
         chapter=True,
-        phases=["draft", "review"],
+        phases=["draft"],
         review_score=30,
         audit="flagged",
     )
@@ -248,6 +252,138 @@ def test_report_audit_of_staged_version_is_unlabelled(tmp_path):
     assert "None — every chapter resolved and converged." in md
 
 
+# --- the report row follows the critic-derived state (#1680) --------------
+
+
+def test_report_row_below_threshold_review_with_clean_audit(tmp_path, monkeypatch):
+    """The issue's `below` chapter: REVIEWED with a revise command, not AUDITED."""
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    make_thread(tmp_path, "a", review_score=30, audit="clean")
+    md = R.render_report(
+        project_name="p",
+        threads=[_collect(tmp_path, "a", artifact_type="memoir")],
+        ordering_source=O.ORDERING_DOCUMENTS,
+    )
+    assert _chapter_row(md, "a") == (
+        "| `a` | .1 | REVIEWED | 30/44 | clean | /anvil:memoir-revise |"
+    )
+    assert "`a`: review score 30/44 is below the advance threshold 39." in md
+    assert "`a`: state is REVIEWED (not READY/AUDITED)" in md
+
+
+def test_report_row_flagged_review_with_clean_audit(tmp_path, monkeypatch):
+    """The issue's `flaggedreview` chapter: not AUDITED with no next command."""
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    make_thread(tmp_path, "a", review_score=42, review_critical=True, audit="clean")
+    md = R.render_report(
+        project_name="p",
+        threads=[_collect(tmp_path, "a", artifact_type="memoir")],
+        ordering_source=O.ORDERING_DOCUMENTS,
+    )
+    assert _chapter_row(md, "a") == (
+        "| `a` | .1 | REVIEWED | 42/44 | clean | /anvil:memoir-revise |"
+    )
+    assert (
+        "`a`: the review of `a.1` carries a critical flag — the chapter does "
+        "not advance." in md
+    )
+
+
+def test_report_row_flagged_corpus_audit_with_clean_audit(tmp_path, monkeypatch):
+    """A clean `.audit` cell with a READY row is explained by the warnings."""
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    make_thread(tmp_path, "a", review_score=41, audit="clean", corpus_audit="flagged")
+    md = R.render_report(
+        project_name="p",
+        threads=[_collect(tmp_path, "a", artifact_type="memoir")],
+        ordering_source=O.ORDERING_DOCUMENTS,
+    )
+    assert _chapter_row(md, "a") == (
+        "| `a` | .1 | READY | 41/44 | clean | /anvil:memoir-audit |"
+    )
+    assert (
+        "`a`: the corpus audit of `a.1` is flagged — the chapter is not AUDITED." in md
+    )
+
+
+# --- the shipped reviewed examples (#1680) ---------------------------------
+#
+# The issue was found on these two threads, and both came out DRAFTED /
+# REVISED with a recommendation to review again. Their reviews are legacy
+# prose triples, a shape the fixtures' canonical `_review.json` does not
+# exercise. With the audit siblings taken away, what remains is a chapter
+# whose review advances and whose audit has not run: READY, next audit.
+
+_SKILLS_DIR = Path(__file__).resolve().parents[2]
+
+# The shipped reviews are legacy prose triples; `load_review` warns on
+# those, and the adapter is not what these tests are about.
+_LEGACY_TRIPLE_QUIET = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+
+
+@_LEGACY_TRIPLE_QUIET
+@pytest.mark.parametrize(
+    "project, slug, artifact_type, version, score, audit_command",
+    [
+        (
+            "memoir/examples/grani-memoir-mini",
+            "00-introduction",
+            "memoir",
+            ".1",
+            41,
+            "/anvil:memoir-audit",
+        ),
+        (
+            "spec/examples/botho-bridge-spec",
+            "botho-bridge-spec",
+            "spec",
+            ".2",
+            44,
+            "/anvil:spec-audit",
+        ),
+    ],
+)
+def test_reviewed_example_without_audit_siblings_is_ready(
+    tmp_path,
+    monkeypatch,
+    project,
+    slug,
+    artifact_type,
+    version,
+    score,
+    audit_command,
+):
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+    book = tmp_path / "book"
+    shutil.copytree(_SKILLS_DIR / project, book)
+    for pattern in (f"{slug}.*.audit", f"{slug}.*.corpus-audit"):
+        for sibling in (book / slug).glob(pattern):
+            shutil.rmtree(sibling)
+    threads = [
+        CL.collect_thread(
+            book,
+            slug,
+            chapter_filename="{slug}.tex",
+            artifact_type=artifact_type,
+        )
+    ]
+    info = threads[0]
+    assert (info.resolved_name, info.score, info.advance_threshold) == (
+        slug + version,
+        score,
+        39,
+    )
+    assert info.state == CL.STATE_READY
+    assert info.next_command == audit_command
+    assert info.warnings == []
+    md = R.render_report(
+        project_name="p", threads=threads, ordering_source=O.ORDERING_DOCUMENTS
+    )
+    assert _chapter_row(md, slug) == (
+        f"| `{slug}` | {version} | READY | {score}/44 | — | {audit_command} |"
+    )
+
+
 def test_run_report_does_not_clear_a_revised_chapter(tmp_path, monkeypatch):
     """End to end through `run()`: the written report and the preview both hold."""
     monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
@@ -262,7 +398,7 @@ def test_run_report_does_not_clear_a_revised_chapter(tmp_path, monkeypatch):
         "a",
         version=1,
         chapter=True,
-        phases=["draft", "review"],
+        phases=["draft"],
         review_score=42,
         audit="clean",
     )
