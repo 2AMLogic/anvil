@@ -49,6 +49,12 @@ FORBIDDEN_PATTERN = re.compile(r"--jq\s+-r\b")
 
 
 def _command_docs() -> List[Path]:
+    commands_dir = REPO_ROOT / ".claude" / "commands" / "loom"
+    if commands_dir.is_symlink() and not commands_dir.exists():
+        # Linked Loom install on a host without the link root (hosted CI):
+        # the docs are Loom's read-only payload, not files in this checkout,
+        # so there is nothing here to lint. pytest skips the empty set.
+        return []
     docs = sorted(REPO_ROOT.glob(COMMANDS_GLOB))
     assert docs, f"no command docs found under {COMMANDS_GLOB!r}"
     return docs

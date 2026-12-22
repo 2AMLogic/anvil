@@ -4,14 +4,6 @@
 # Or manually: gh label create/edit commands
 
 # Core Workflow States
-- name: loom:triage
-  description: New issue awaiting Curator enhancement
-  color: "9CA3AF"  # gray-400 - neutral initial state
-
-- name: loom:issue
-  description: Approved for work by human (ready for Builder to claim)
-  color: "3B82F6"  # blue-500
-
 # DEPRECATED: loom:in-progress removed (use role-specific labels)
 # - loom:building (Builder implementing issue)
 # - loom:curating (Curator enhancing issue)
@@ -19,65 +11,13 @@
 # - loom:treating (Doctor fixing bug/PR feedback)
 
 # Role-Specific Workflow Labels
-- name: loom:building
-  description: Builder is implementing this issue
-  color: "F59E0B"  # amber-500 - matches other in-progress states
-
-- name: loom:curating
-  description: Curator is enhancing this issue
-  color: "F59E0B"  # amber-500 - matches other in-progress states
-
-- name: loom:treating
-  description: Doctor is fixing this bug or addressing PR feedback
-  color: "F59E0B"  # amber-500 - matches other in-progress states
-
-- name: loom:reviewing
-  description: Judge is actively reviewing this PR
-  color: "F59E0B"  # amber-500 - matches other in-progress states
-
-- name: loom:review-requested
-  description: PR ready for Judge to review
-  color: "10B981"  # emerald-500
-
-- name: loom:changes-requested
-  description: "PR requires changes before re-review (Judge requested modifications)"
-  color: "F59E0B"  # amber-500 - matches other "action required" labels
-
-- name: loom:pr
-  description: PR approved by Judge, ready for human to merge
-  color: "3B82F6"  # blue-500
-
 # Agent Proposal Labels
-- name: loom:architect
-  description: Architect proposal awaiting user approval
-  color: "9333EA"  # purple (violet-600)
-
-- name: loom:hermit
-  description: Hermit removal/simplification proposal awaiting user approval
-  color: "9333EA"  # purple (violet-600)
-
-- name: loom:curated
-  description: "Curator-enriched. Additive marker; coexists with loom:issue (highest-quality state for Builders)"
-  color: "10B981"  # emerald-500
-
 # Status Labels
-- name: loom:blocked
-  description: Implementation blocked, needs help or clarification
-  color: "EF4444"  # red-500
-
 - name: loom:urgent
   description: Critical/blocking issue requiring immediate attention
   color: "DC2626"  # red-600
 
 # Epic Labels
-- name: loom:epic
-  description: Multi-phase epic proposal (decomposes into implementation issues)
-  color: "7C3AED"  # violet-600 - distinguishes from regular proposals
-
-- name: loom:epic-phase
-  description: Issue is part of an epic phase (references parent epic)
-  color: "8B5CF6"  # violet-500 - lighter variant for child issues
-
 # Tier Labels (Goal Alignment)
 - name: tier:goal-advancing
   description: Directly implements a milestone deliverable or unblocks goal work
@@ -391,26 +331,3 @@
 # Fibonacci size classes per .loom/docs/story-points.md; exactly one per
 # curated issue, applied by Curator in the same `gh issue edit` as
 # `loom:curated` (see curator.md "Points estimate marker").
-- name: points:1
-  description: "Story points: ~12 hand-written lines, ~1 file (Fibonacci size class)"
-  color: "C5DEF5"  # light blue - smallest size class
-
-- name: points:2
-  description: "Story points: ~110 hand-written lines, ~2 files (Fibonacci size class)"
-  color: "BFD4F2"  # blue
-
-- name: points:3
-  description: "Story points: ~285 hand-written lines, ~4 files (Fibonacci size class)"
-  color: "B3C6E7"  # medium blue
-
-- name: points:5
-  description: "Story points: ~610 hand-written lines, ~6 files (Fibonacci size class)"
-  color: "9DB4DB"  # blue-gray
-
-- name: points:8
-  description: "Story points: ~1,000 hand-written lines, ~8 files (Fibonacci size class)"
-  color: "8AA0CC"  # deeper blue-gray
-
-- name: points:13
-  description: "Story points: ~2,000 hand-written lines, 8+ files (largest size class before required split)"
-  color: "7389B8"  # darkest size class
