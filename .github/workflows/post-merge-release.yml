@@ -44,24 +44,31 @@
 # loop. Give the workflow a bypass, or move the writer to a token that has
 # one, before adding such a rule.
 #
-# Manual use: dispatch the workflow on main to run the writer now. The
-# optional `sha` input names an older version commit whose tag is still
-# missing. The writer hands off the current and backfill commits independently.
+# Manual use: dispatch the workflow on main to run the writer now. It hands
+# the current version commit to tag-on-version.yml again if its tag is still
+# missing. To tag an older version commit, dispatch tag-on-version.yml with
+# that commit's `sha`; see "One writer at a time" below for why that request
+# does not come through here.
 name: post-merge-release
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      sha:
-        description: "Older version commit to hand to tag-on-version (40-hex, on main). Default: the current version commit."
-        required: false
-        type: string
 
-# One writer at a time. A queued run is replaced by a newer one, which is
-# safe: every run processes all pending work on main, so the newest run covers
-# whatever the replaced one would have done. A started run is never cancelled.
+# One writer at a time. GitHub keeps a single waiting run per concurrency
+# group: a run that arrives while another waits takes its place, and the
+# replaced run never starts. That is safe here because no run carries a
+# request of its own. The workflow takes no inputs, and every run processes
+# all pending work on main, so the newest run covers whatever the replaced one
+# would have done. A started run is never cancelled.
+#
+# It is also why a request to tag one particular older commit does not come
+# through this workflow. Waiting in this group, it would be replaced by the
+# run for the next push, which names no commit, and that version would never
+# be tested or tagged. tag-on-version.yml takes the request instead: it has
+# one group per target commit, so only a request for the same commit can
+# replace it.
 concurrency:
   group: post-merge-release
   cancel-in-progress: false
@@ -97,16 +104,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          INPUT_SHA: ${{ inputs.sha }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          args=(--remote origin --branch main --repo "$REPO" --github-output "$GITHUB_OUTPUT")
-          if [ -n "${INPUT_SHA:-}" ]; then
-            args+=(--tag-target "$INPUT_SHA")
-          fi
-          ./scripts/post-merge-release.sh "${args[@]}"
+          ./scripts/post-merge-release.sh --remote origin --branch main --repo "$REPO" --github-output "$GITHUB_OUTPUT"
 
       - name: Hand the version commit to tag-on-version
         if: steps.write.outputs.tag_needed == 'true'
@@ -119,15 +121,3 @@ jobs:
           set -euo pipefail
           gh workflow run tag-on-version.yml --repo "$REPO" --ref main -f "sha=$SHA"
           echo "Asked tag-on-version to test $SHA and tag it $TAG." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Hand the older version commit to tag-on-version
-        if: steps.write.outputs.backfill_tag_needed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ steps.write.outputs.backfill_sha }}
-          TAG: ${{ steps.write.outputs.backfill_tag }}
-        run: |
-          set -euo pipefail
-          gh workflow run tag-on-version.yml --repo "$REPO" --ref main -f "sha=$SHA"
-          echo "Asked tag-on-version to test $SHA and backfill $TAG." >> "$GITHUB_STEP_SUMMARY"

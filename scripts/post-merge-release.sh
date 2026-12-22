@@ -22,13 +22,18 @@
 #      A merge that carried its own VERSION change (a PR from before this
 #      convention) is itself the version commit, so it is not bumped again.
 #   2. Collate. `changelog-fragments.py collate` moves every pending fragment
-#      under its `[Unreleased]` heading and deletes the file.
+#      under its `[Unreleased]` heading and deletes the file. It refuses a
+#      CHANGELOG.md that is not a regular file, and the run then stops with
+#      nothing written: entries written through a link would land in a file
+#      this commit does not carry, while the commit removed their fragments.
 #   3. Commit both as one commit on that tip and push it, never forced. If the
 #      branch moved first the commit is thrown away and rebuilt on the new tip,
 #      so an intervening merge is preserved. A push refused while the branch
 #      has NOT moved is not a race (protection, credentials) and exits 2.
 #   4. Report the version commit and whether `v<VERSION>` still has to be
-#      created for it. The workflow hands that to tag-on-version.yml.
+#      created for it. The workflow hands that to tag-on-version.yml. Only the
+#      current version is reported: the tag of an older version commit is
+#      requested from tag-on-version.yml directly, which queues per commit.
 #
 # Why it is safe to run again: all of it is derived from the branch. After the
 # generated commit lands it is the version commit and no fragment is left, so
@@ -47,14 +52,11 @@
 #
 # Usage:
 #   post-merge-release.sh [--remote <name>] [--branch <name>] [--repo <owner/repo>]
-#                         [--tag-target <sha>] [--dry-run] [--max-attempts <n>]
-#                         [--github-output <file>]
+#                         [--dry-run] [--max-attempts <n>] [--github-output <file>]
 #     --remote <name>        Remote to fetch from and push to (default: origin).
 #     --branch <name>        Branch to write (default: main).
 #     --repo <owner/repo>    Read merged PR bodies for the marker. Without it
 #                            only commit messages are searched.
-#     --tag-target <sha>     Also report this older first-parent version commit
-#                            for tagging if it differs from the current one.
 #     --dry-run              Print what would be written; commit and push
 #                            nothing.
 #     --max-attempts <n>     Rebuilds allowed when the branch keeps moving
@@ -78,9 +80,6 @@
 #                          sha. A tag on another commit still reads true:
 #                          tag-on-version.yml is what refuses to move one.
 #
-# A distinct --tag-target also emits backfill_sha, backfill_version, backfill_tag
-# and backfill_tag_needed for an independent handoff.
-#
 # Exit codes:
 #   0 - done: a commit was pushed, or nothing was pending.
 #   2 - could not complete (bad usage, a failed fetch, a refused push, the
@@ -97,7 +96,6 @@ GH="${GH_BIN:-gh}"
 REMOTE="origin"
 BRANCH="main"
 REPO=""
-TAG_TARGET=""
 DRY_RUN=0
 MAX_ATTEMPTS=5
 OUTPUT_FILE=""
@@ -119,7 +117,6 @@ while [[ $# -gt 0 ]]; do
     --remote) REMOTE="$(operand "$@")"; shift 2 ;;
     --branch) BRANCH="$(operand "$@")"; shift 2 ;;
     --repo) REPO="$(operand "$@")"; shift 2 ;;
-    --tag-target) TAG_TARGET="$(operand "$@")"; shift 2 ;;
     --max-attempts) MAX_ATTEMPTS="$(operand "$@")"; shift 2 ;;
     --github-output) OUTPUT_FILE="$(operand "$@")"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -192,9 +189,6 @@ while :; do
   attempt=$((attempt + 1))
   TIP="$(fetch_tip)"
   VERSION_COMMIT="$("$SCRIPT_DIR/version-commit.sh" "$TIP")"
-  if [[ -n "$TAG_TARGET" ]]; then
-    "$SCRIPT_DIR/version-commit.sh" "$TIP" "$TAG_TARGET" >/dev/null
-  fi
 
   BUMP_FOR=()
   PENDING="$(git rev-list --first-parent --reverse "${VERSION_COMMIT}..${TIP}")"
@@ -242,6 +236,10 @@ while :; do
   fi
   if [[ "$FRAGMENT_COUNT" -gt 0 ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then
+      # The same refusals as the real run, so a preview never promises a
+      # collation the writer would decline.
+      "$PYTHON" "$FRAGMENTS" collate --dry-run --root "$TREE" >/dev/null \
+        || die "could not collate the changelog fragments at ${TIP}."
       while IFS= read -r fragment; do
         log "[dry-run] would collate ${fragment}"
       done <<<"$FRAGMENT_LIST"
@@ -331,7 +329,7 @@ emit() {
 }
 
 report_tag() {
-  local sha="$1" prefix="$2" version tag listing tagged tag_needed
+  local sha="$1" version tag listing tagged tag_needed
   version="$(git show "${sha}:VERSION" | tr -d '[:space:]')"
   tag="v${version}"
   # An annotated tag lists twice: the tag object, then `<ref>^{}` with the commit.
@@ -344,10 +342,10 @@ report_tag() {
   elif [[ -n "$tagged" ]]; then
     warn "${tag} already exists at ${tagged}, not at ${sha}; tag-on-version will refuse to move it."
   fi
-  emit "${prefix}sha=${sha}"
-  emit "${prefix}version=${version}"
-  emit "${prefix}tag=${tag}"
-  emit "${prefix}tag_needed=${tag_needed}"
+  emit "sha=${sha}"
+  emit "version=${version}"
+  emit "tag=${tag}"
+  emit "tag_needed=${tag_needed}"
 }
 
 emit "wrote=${WROTE}"
@@ -358,7 +356,4 @@ current_sha="$VERSION_COMMIT"
 if [[ "$BUMPED" == true ]]; then
   current_sha="$COMMIT"
 fi
-report_tag "$current_sha" ""
-if [[ -n "$TAG_TARGET" && "$TAG_TARGET" != "$current_sha" ]]; then
-  report_tag "$TAG_TARGET" "backfill_"
-fi
+report_tag "$current_sha"

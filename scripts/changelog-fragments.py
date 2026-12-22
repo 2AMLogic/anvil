@@ -29,7 +29,8 @@ Usage:
       the PR's own diff, from merge-base(base, head) to head: CHANGELOG.md must
       be untouched, pending fragments must be preserved, and new fragments
       must be well-formed regular files. Whether a PR *owes* an entry is a different
-      question, answered by scripts/check-changelog-entry.sh.
+      question, answered by scripts/check-changelog-entry.sh. With or without
+      the direct-edit marker below, CHANGELOG.md must stay a regular file.
   changelog-fragments.py collate [--dry-run] [--root <dir>]
       Insert every pending fragment at the top of its `### <Category>` heading
       under `## [Unreleased]` in CHANGELOG.md (creating either heading when it
@@ -41,7 +42,9 @@ Usage:
 A malformed name that is already under changelog.d/ is reported on stderr and
 left in place by `collate` and `list`: one stray file must not block every
 other pending entry. A symlink at the directory or at a fragment name stops
-collation before any entry is read or removed.
+collation before any entry is read or removed. So does a CHANGELOG.md that
+exists and is not a regular file: the writer commits that path, and entries
+written through a link would land in a file its commit does not carry.
 
 Direct-edit marker: an editorial change that has to touch CHANGELOG.md itself
 (a typo in a released section) declares it with the literal string
@@ -68,6 +71,8 @@ FRAGMENT_DIR = "changelog.d"
 CHANGELOG = "CHANGELOG.md"
 README = "README.md"
 EDIT_MARKER = "<!-- anvil:changelog-edit -->"
+# Git tree modes of a regular file (plain, executable).
+REGULAR_MODES = (b"100644", b"100755")
 
 # Keep-a-Changelog order; the position is the rank a new heading is placed by.
 CATEGORIES = (
@@ -210,7 +215,24 @@ def _ensure_heading(lines: list[str], start: int, title: str) -> int:
     return target + len(block) - 2
 
 
+def _destination(root: Path) -> Path:
+    """CHANGELOG.md under ``root``: a regular file, or not there yet.
+
+    The post-merge writer commits this path. Written through a link, the
+    entries would land in another file while the commit removed their
+    fragments, so anything but a regular file is refused before a fragment is
+    read.
+    """
+    changelog = root / CHANGELOG
+    if changelog.is_symlink():
+        raise ValueError(f"{CHANGELOG} must be a regular file, not a symlink")
+    if changelog.exists() and not changelog.is_file():
+        raise ValueError(f"{CHANGELOG} must be a regular file")
+    return changelog
+
+
 def collate(root: Path, dry_run: bool) -> int:
+    changelog = _destination(root)
     valid, invalid = pending(root)
     _report_invalid(invalid)
 
@@ -233,7 +255,6 @@ def collate(root: Path, dry_run: bool) -> int:
                 print(f"{verb} {FRAGMENT_DIR}/{name} -> ### {title}")
         return 0
 
-    changelog = root / CHANGELOG
     text = changelog.read_text(encoding="utf-8") if changelog.is_file() else "# Changelog\n"
     lines = text.splitlines()
     unreleased = _ensure_unreleased(lines)
@@ -307,6 +328,7 @@ def check(root: Path, base: str, head: str) -> int:
     edit_declared = EDIT_MARKER in os.environ.get("PR_BODY", "") or EDIT_MARKER in log.stdout
 
     changelog_changed = False
+    changelog_becomes = ""  # what the PR turns CHANGELOG.md into, if not a regular file
     problems: list[str] = []
     accepted: list[str] = []
     prefix = f"{FRAGMENT_DIR}/"
@@ -315,8 +337,14 @@ def check(root: Path, base: str, head: str) -> int:
     for metadata in fields:
         old_mode, mode, _, _, status = metadata.removeprefix(b":").split()
         path = os.fsdecode(next(fields))
-        if path == CHANGELOG:
+        if path == CHANGELOG or path.startswith(f"{CHANGELOG}/"):
             changelog_changed = True
+            if status == b"D":
+                pass  # Removed, or about to reappear below as a directory.
+            elif path != CHANGELOG:
+                changelog_becomes = "a directory"
+            elif mode not in REGULAR_MODES:
+                changelog_becomes = "a symlink" if mode == b"120000" else f"a mode {os.fsdecode(mode)} entry"
             continue
         if path == FRAGMENT_DIR and status != b"D":
             problems.append(f"{path} must be a directory.")
@@ -327,7 +355,7 @@ def check(root: Path, base: str, head: str) -> int:
         if name == README or name.startswith("."):
             continue
         category = category_of(name)
-        if category and old_mode in (b"100644", b"100755"):
+        if category and old_mode in REGULAR_MODES:
             problems.append(f"{path}: leave pending entries in place and add a new fragment.")
             continue
         if status == b"D":
@@ -338,7 +366,7 @@ def check(root: Path, base: str, head: str) -> int:
                 f"directly in {prefix}, with <category> one of: {CATEGORY_LIST}."
             )
             continue
-        if mode not in (b"100644", b"100755"):
+        if mode not in REGULAR_MODES:
             problems.append(f"{path}: a fragment must be a regular file.")
             continue
         content = _git(root, "show", f"{head_sha}:{path}").stdout
@@ -353,7 +381,7 @@ def check(root: Path, base: str, head: str) -> int:
             accepted.append(path)
 
     direct_edit = changelog_changed and not edit_declared
-    if not direct_edit and not problems:
+    if not direct_edit and not changelog_becomes and not problems:
         if accepted:
             print(f"{PROG}: OK — {len(accepted)} changelog fragment(s) in this diff:")
             for path in accepted:
@@ -382,8 +410,17 @@ def check(root: Path, base: str, head: str) -> int:
         print("released section) declares it with this marker in the PR body or in a", file=out)
         print("commit message:", file=out)
         print(f"    {EDIT_MARKER}", file=out)
-    if problems:
+    if changelog_becomes:
         if direct_edit:
+            print("", file=out)
+        print(f"{PROG}: FAIL — this PR turns {CHANGELOG} into {changelog_becomes}.", file=out)
+        print("", file=out)
+        print(f"{CHANGELOG} must be a regular file. The post-merge writer rewrites it in place", file=out)
+        print("and commits that path. Written through a link, the entries would land in a", file=out)
+        print("file the commit does not carry, while the commit removed their fragments.", file=out)
+        print("The changelog-edit marker does not lift this.", file=out)
+    if problems:
+        if direct_edit or changelog_becomes:
             print("", file=out)
         print(f"{PROG}: FAIL — malformed changelog fragment(s):", file=out)
         for problem in problems:

@@ -333,6 +333,86 @@ def test_check_and_collation_reject_links(repo: Path, link_directory: bool) -> N
     assert (directory / "ordinary.fixed.md").is_file()
 
 
+def _replace_changelog(root: Path, kind: str) -> Path | None:
+    """Turn ``CHANGELOG.md`` into something other than a regular file.
+
+    Returns the file a write through the link would reach, if there is one.
+    """
+    changelog = root / "CHANGELOG.md"
+    target = root / "docs" / "CHANGELOG.md"
+    target.parent.mkdir(exist_ok=True)
+    if kind == "link":
+        changelog.rename(target)
+        changelog.symlink_to("docs/CHANGELOG.md")
+        return target
+    changelog.unlink()
+    if kind == "dangling-link":
+        changelog.symlink_to("docs/CHANGELOG.md")
+        return target
+    _write(root, "CHANGELOG.md/notes.md", CHANGELOG)
+    return None
+
+
+@pytest.mark.parametrize("kind", ["link", "directory"])
+@pytest.mark.parametrize("declared", [False, True], ids=["undeclared", "declared-edit"])
+def test_check_requires_a_regular_changelog(repo: Path, kind: str, declared: bool) -> None:
+    """The writer commits ``CHANGELOG.md`` itself. The edit marker does not lift this."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _replace_changelog(repo, kind)
+    _write(repo, "changelog.d/1702-a-fix.fixed.md", "- **A fix (#1702).** Fixed.\n")
+    message = "docs: move the changelog"
+    if declared:
+        message += f"\n\n{EDIT_MARKER}\n"
+    head = _commit(repo, message)
+    # The PR gate must read the type from the named Git tree.
+    _git(repo, "checkout", "-q", "main")
+
+    result = _tool(repo, "check", "--base", "main", "--head", head)
+    assert result.returncode == 1, result.stdout
+    assert "CHANGELOG.md" in result.stderr and "regular file" in result.stderr
+    assert ("edits CHANGELOG.md directly" in result.stderr) is not declared
+
+
+def test_check_accepts_a_declared_edit_that_keeps_the_changelog_regular(repo: Path) -> None:
+    """A mode change is still a regular file: only the type is fixed."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "CHANGELOG.md").chmod(0o755)
+    _commit(repo, f"chore: changelog mode\n\n{EDIT_MARKER}\n")
+
+    result = _tool(repo, "check", "--base", "main")
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("kind", ["link", "dangling-link", "directory"])
+@pytest.mark.parametrize("dry_run", [False, True], ids=["collate", "dry-run"])
+def test_collation_requires_a_regular_changelog(tree: Path, kind: str, dry_run: bool) -> None:
+    """A rejected destination leaves every pending entry where it was.
+
+    Written through a link, the entries would land in a file the writer does
+    not commit, while its commit removed their fragments.
+    """
+    fragments = {
+        "changelog.d/1701-new-thing.added.md": "- **New thing (#1701).** Added.\n",
+        "changelog.d/1702-a-fix.fixed.md": "- **A fix (#1702).** Fixed.\n",
+    }
+    for relpath, content in fragments.items():
+        _write(tree, relpath, content)
+    target = _replace_changelog(tree, kind)
+    before = target.read_text(encoding="utf-8") if target and target.exists() else None
+
+    result = _tool(tree, "collate", *(["--dry-run"] if dry_run else []))
+    assert result.returncode == 1, result.stdout
+    assert "CHANGELOG.md must be a regular file" in result.stderr
+    assert "Traceback" not in result.stderr
+    for relpath, content in fragments.items():
+        assert (tree / relpath).read_text(encoding="utf-8") == content, f"{relpath} must stay pending"
+    if target is not None:
+        after = target.read_text(encoding="utf-8") if target.exists() else None
+        assert after == before, "nothing may be written through the link"
+    listed = _tool(tree, "list")
+    assert listed.returncode == 0 and listed.stdout.split() == sorted(fragments)
+
+
 @pytest.mark.parametrize("operation", ["delete", "edit", "rename"])
 def test_pr_must_preserve_a_pending_entry(repo: Path, operation: str) -> None:
     name = "changelog.d/pending.fixed.md"

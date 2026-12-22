@@ -555,6 +555,17 @@ def test_writer_runs_one_at_a_time_and_is_never_cancelled() -> None:
     assert "${{" not in conc["group"], "one group for every run: there is one writer"
 
 
+def test_a_writer_run_carries_no_request_of_its_own() -> None:
+    """Why one shared group is safe: any waiting run can stand in for another.
+
+    GitHub replaces a waiting run with a newer arrival in the same group. A
+    run that named a commit to tag would lose that request when replaced.
+    """
+    assert not _doc(WRITER)["on"]["workflow_dispatch"], "the writer takes no inputs"
+    assert "inputs." not in WRITER.read_text(encoding="utf-8")
+    assert "--tag-target" not in WRITER_SCRIPT.read_text(encoding="utf-8")
+
+
 def test_writer_checks_out_the_tip_with_full_history() -> None:
     checkout = _doc(WRITER)["jobs"]["write"]["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")
@@ -569,10 +580,11 @@ def test_writer_uses_the_repository_token_and_a_dispatch() -> None:
     text = WRITER.read_text(encoding="utf-8")
     assert "secrets." not in text
     steps = _doc(WRITER)["jobs"]["write"]["steps"]
-    for step, prefix in zip(steps[-2:], ["", "backfill_"]):
-        assert step["if"] == f"steps.write.outputs.{prefix}tag_needed == 'true'"
-        assert "gh workflow run tag-on-version.yml" in step["run"]
-        assert "--ref main" in step["run"]
+    handoffs = [step for step in steps if "gh workflow run" in step.get("run", "")]
+    assert handoffs == steps[-1:], "one handoff, after the writer: the current version commit"
+    assert handoffs[0]["if"] == "steps.write.outputs.tag_needed == 'true'"
+    assert "gh workflow run tag-on-version.yml" in handoffs[0]["run"]
+    assert "--ref main" in handoffs[0]["run"]
 
 
 def test_no_step_interpolates_an_expression_into_a_shell_script() -> None:
@@ -795,26 +807,156 @@ def test_tag_runs_for_different_commits_do_not_share_a_concurrency_group() -> No
     assert _doc(TAGGER)["concurrency"]["cancel-in-progress"] is False
 
 
-def test_an_older_version_commit_can_be_tagged_by_hand(forge: Forge, actions: Actions) -> None:
-    """The `sha` input finishes a version that a newer one has since replaced."""
+# --- an older version commit whose tag is still missing --------------------------
+
+
+class Queue:
+    """GitHub's ``concurrency`` queue with ``cancel-in-progress: false``.
+
+    A group runs one run at a time and keeps at most one more waiting. A run
+    that arrives while another waits takes its place, and the run it replaced
+    is cancelled without ever starting.
+    """
+
+    def __init__(self) -> None:
+        self.running: dict[str, str] = {}
+        self.waiting: dict[str, str] = {}
+        self.replaced: list[str] = []
+
+    def arrive(self, group: str, run: str) -> None:
+        if group not in self.running:
+            self.running[group] = run
+            return
+        if group in self.waiting:
+            self.replaced.append(self.waiting[group])
+        self.waiting[group] = run
+
+    def finish(self, group: str) -> str | None:
+        """The running run ends; the waiting one, if any, starts and is returned."""
+        del self.running[group]
+        if group in self.waiting:
+            self.running[group] = self.waiting.pop(group)
+        return self.running.get(group)
+
+
+def _group(workflow: Path, *, sha: str, inputs: dict[str, str] | None = None) -> str:
+    """The concurrency group a run of ``workflow`` joins."""
+    conc = _doc(workflow)["concurrency"]
+    assert conc["cancel-in-progress"] is False
+    ctx = {"github.sha": sha}
+    ctx.update({f"inputs.{key}": value for key, value in (inputs or {}).items()})
+    return substitute(conc["group"], ctx)
+
+
+def _documented_backfill() -> Path:
+    """The workflow CLAUDE.md tells a human to dispatch for an older version commit."""
+    text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    found = re.findall(r"^gh workflow run (\S+) --ref main -f sha=<commit>", text, re.MULTILINE)
+    assert len(found) == 1, f"expected one documented backfill command, found {found}"
+    workflow = WORKFLOWS / found[0]
+    assert "sha" in _doc(workflow)["on"]["workflow_dispatch"]["inputs"], (
+        f"{found[0]} takes no `sha` input"
+    )
+    return workflow
+
+
+def _an_older_version_without_a_tag(forge: Forge, actions: Actions) -> tuple[str, str]:
+    """v0.11.1 is written and its suite fails; v0.11.2 then replaces it and is tagged."""
     forge.branch("issue-1701", SURFACE_A, "fix: critics")
     forge.branch("issue-1702", SURFACE_B, "feat: memo")
     forge.merge("issue-1701")
     actions.post_merge()
-    first = forge.tip()
+    older = forge.tip()
     actions.run_dispatched(suite_passes=False)
     forge.merge("issue-1702")
-    by_hand = actions.post_merge(event="workflow_dispatch", inputs={"sha": first})
-    assert by_hand.jobs["write"].conclusion == "success", by_hand.jobs["write"].log
-    second = forge.tip()
+    actions.post_merge()
+    current = forge.tip()
+    actions.run_dispatched(suite_passes=True)
     assert forge.versions() == {"0.11.2"}
-    handoffs = [dispatch["fields"] for dispatch in actions.dispatches()[1:]]
-    assert handoffs == [{"sha": second}, {"sha": first}]
-    for inputs in handoffs:
-        tagged = actions.tag(suite_passes=True, inputs=inputs)
-        assert tagged.conclusion == "success", tagged.jobs["resolve"].log
-    assert actions.suite_refs[-2:] == [second, first]
-    assert actions.tag_at("v0.11.1") == first and actions.tag_at("v0.11.2") == second
+    assert actions.tag_at("v0.11.1") is None and actions.tag_at("v0.11.2") == current
+    return older, current
+
+
+def test_the_queue_model_keeps_one_waiting_run_per_group() -> None:
+    queue = Queue()
+    for run in ("first", "second", "third"):
+        queue.arrive("g", run)
+    queue.arrive("other", "elsewhere")
+    assert queue.running == {"g": "first", "other": "elsewhere"}
+    assert queue.waiting == {"g": "third"} and queue.replaced == ["second"]
+    assert queue.finish("g") == "third" and queue.finish("g") is None
+
+
+def test_an_older_version_commit_can_be_tagged_by_hand(forge: Forge, actions: Actions) -> None:
+    """The documented command finishes a version that a newer one has since replaced."""
+    older, current = _an_older_version_without_a_tag(forge, actions)
+    assert _documented_backfill() == TAGGER
+    suites = len(actions.suite_refs)
+
+    # A later writer run does not pick the older commit up by itself.
+    again = actions.post_merge(event="workflow_dispatch")
+    assert again.jobs["write"].conclusion == "success", again.jobs["write"].log
+    assert older not in [d["fields"]["sha"] for d in actions.dispatches()[2:]]
+
+    by_hand = actions.tag(suite_passes=True, inputs={"sha": older})
+    assert by_hand.conclusion == "success", by_hand.jobs["resolve"].log
+    assert actions.suite_refs[suites:] == [older], "the suite must test the commit being tagged"
+    assert actions.tag_at("v0.11.1") == older and actions.tag_at("v0.11.2") == current
+    assert forge.tip() == current, "a backfill writes nothing to main"
+
+
+def test_a_waiting_backfill_is_not_replaced_by_a_later_push(
+    forge: Forge, actions: Actions
+) -> None:
+    """A human asks for an older tag while runs are in flight, then merges keep landing.
+
+    GitHub keeps one waiting run per concurrency group and replaces it with a
+    newer arrival. A backfill waiting in the writer's group would be replaced
+    by the run for the next push, which names no commit, so the older version
+    would never be tested or tagged. The request must wait where only another
+    request for the same commit can take its place.
+    """
+    older, current = _an_older_version_without_a_tag(forge, actions)
+    backfill = _documented_backfill()
+    request = _group(backfill, sha=current, inputs={"sha": older})
+    writer = _group(WRITER, sha=current)
+    handoff = _group(TAGGER, sha=current, inputs={"sha": current})
+    assert request not in (writer, handoff)
+
+    queue = Queue()
+    queue.arrive(writer, "writer: a merge")  # the writer is busy
+    queue.arrive(request, "tag: an earlier request for the older commit")  # so is its group
+    queue.arrive(request, "backfill")  # the human's request waits
+    # Three more merges land. Each starts a writer run, and each writer run
+    # hands the current version commit to the tag workflow.
+    for number in (2, 3, 4):
+        queue.arrive(writer, f"writer: merge {number}")
+        queue.arrive(handoff, f"tag: current version, handoff {number}")
+
+    assert queue.waiting[request] == "backfill"
+    assert set(queue.replaced) == {
+        "writer: merge 2", "writer: merge 3", "tag: current version, handoff 3",
+    }, "only runs that another run stands in for may be replaced"
+    assert queue.finish(request) == "backfill", "the request starts once its group is free"
+
+    # The run that starts still names its commit.
+    suites = len(actions.suite_refs)
+    tagged = actions.tag(suite_passes=True, sha=forge.tip(), inputs={"sha": older})
+    assert tagged.conclusion == "success", tagged.jobs["resolve"].log
+    assert actions.suite_refs[suites:] == [older]
+    assert actions.tag_at("v0.11.1") == older
+
+
+def test_a_second_request_for_the_same_commit_is_the_only_replacement() -> None:
+    """What may share the backfill's group: a run with the same target."""
+    older, other, tip = "a" * 40, "b" * 40, "c" * 40
+    backfill = _documented_backfill()
+    assert _group(backfill, sha=tip, inputs={"sha": older}) == _group(
+        backfill, sha="d" * 40, inputs={"sha": older}
+    ), "the group follows the requested commit, not the tip at dispatch time"
+    assert _group(backfill, sha=tip, inputs={"sha": older}) != _group(
+        backfill, sha=tip, inputs={"sha": other}
+    )
 
 
 def test_a_version_pushed_by_another_actor_is_tagged_from_the_push(
@@ -899,9 +1041,6 @@ def test_backfill_requires_the_commit_that_introduced_version(
     forge.branch("newline", {"VERSION": "0.11.1"}, "chore: trim newline", base=docs)
     tip = forge.merge("newline")
     sha = {"docs-merge": docs, "merged-side-version": side, "same-version-edit": tip}[target]
-    result = forge.write("--tag-target", sha)
-    assert result.returncode == 2, result.stdout
-    assert forge.tip() == tip
     run = actions.tag(suite_passes=True, inputs={"sha": sha})
     assert run.jobs["resolve"].conclusion == "failure"
     assert run.jobs["tag"].conclusion == "skipped"

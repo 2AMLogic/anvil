@@ -15,7 +15,12 @@
 #     documented exception.
 #   - a push to main that changes VERSION by any other actor: a manual release,
 #     or a PR from before #1708 that carried its own bump.
-#   - a human, by `workflow_dispatch`, to finish or backfill a tag.
+#   - a human, by `workflow_dispatch` with a `sha`, to finish or backfill the
+#     tag of an older version commit:
+#       gh workflow run tag-on-version.yml --ref main -f sha=<commit>
+#     This is the only route for an older commit. post-merge-release.yml hands
+#     off the current version only, and its single concurrency group would let
+#     the next push replace a waiting request (see `concurrency` below).
 #
 # Tag only -- no GitHub Release, no assets. A lightweight tag is created
 # through the git refs API. The tag job needs no checkout.
@@ -53,7 +58,9 @@ on:
 # Runs for different commits do not share a group. With one shared group, a
 # third version commit arriving while the first was still testing would have
 # replaced the pending second run, and its version would never have been
-# tagged. Never cancel a run mid-flight.
+# tagged. The same holds for a human's backfill request: it can only be
+# replaced by another request for the same commit, never by a merge that
+# arrives while it waits. Never cancel a run mid-flight.
 concurrency:
   group: tag-on-version-${{ inputs.sha || github.sha }}
   cancel-in-progress: false

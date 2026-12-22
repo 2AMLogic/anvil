@@ -150,7 +150,7 @@ Create each fragment as a new regular file. Leave pending fragments from earlier
 **Builder — when your PR title is a `feat`, `fix`, or `security` conventional commit:**
 
 1. Add `changelog.d/<slug>.<category>.md` in the same PR as the change. `<category>` is one of `added`, `changed`, `deprecated`, `removed`, `fixed`, `security` and selects the Keep-a-Changelog heading. `<slug>` only has to be unique among pending fragments; start it with the issue number, as in `changelog.d/1708-changelog-fragments.changed.md`. The file holds the entry as it should read in the release notes: a markdown bullet, with no heading. A PR that earns two entries adds two files. `changelog.d/README.md` has an example.
-2. Do not edit `CHANGELOG.md`. CI fails a PR that does. An editorial fix to notes that are already in the file is the one exception: put `<!-- anvil:changelog-edit -->` in the PR body or in a commit message.
+2. Do not edit `CHANGELOG.md`. CI fails a PR that does. An editorial fix to notes that are already in the file is the one exception: put `<!-- anvil:changelog-edit -->` in the PR body or in a commit message. Even then `CHANGELOG.md` must stay a regular file, because the post-merge writer commits that path: a PR that turns it into a symlink or a directory fails with or without the marker.
 3. State the claim in the PR body's `## Test Plan` section, next to the `TDD:` line:
 
 ```
@@ -248,7 +248,7 @@ The marker and the `CHANGELOG:` exemption are separate decisions. A refactor und
 | Check | Command | Fails when |
 |---|---|---|
 | version | `./scripts/check-surface-version-bump.sh --base <base sha> --head <head sha>` | the PR's own diff changes the version in any of the four version-bearing files |
-| changelog | `python3 scripts/changelog-fragments.py check --base <base sha> --head <head sha>` | the PR edits `CHANGELOG.md` without the `<!-- anvil:changelog-edit -->` marker, or adds a fragment with a bad name, no content, or a heading |
+| changelog | `python3 scripts/changelog-fragments.py check --base <base sha> --head <head sha>` | the PR edits `CHANGELOG.md` without the `<!-- anvil:changelog-edit -->` marker, turns `CHANGELOG.md` into anything but a regular file (the marker does not lift this), changes a pending fragment, or adds a fragment that is not a regular file or has a bad name, no content, or a heading |
 | sync | `./scripts/version.sh check` | the four version-bearing files disagree |
 
 The first two diff from the merge base of base and head, so they see only the PR's own changes. Neither compares the PR with the base branch's tip, so a sibling that merges first cannot turn a green run red. Exit codes: `0` pass, `1` fail, `2` could not evaluate. On exit `0` the version check also says what the writer will do for this PR: nothing (no surface change), nothing (marker found), or one patch bump after the merge. `--classify` prints that verdict as one word (`none`, `exempt` or `bump`) and is what the writer calls. `--tip` (#1508) is accepted and ignored, so an older caller keeps working. Run the checks locally before pushing:
@@ -261,7 +261,7 @@ python3 scripts/changelog-fragments.py check --base origin/main
 **The post-merge writer** (`scripts/post-merge-release.sh`, run by `.github/workflows/post-merge-release.yml` on every push to `main`) is the only writer of `VERSION` and `CHANGELOG.md`. Each run does three things:
 
 1. **Bump.** It finds the newest commit on `main`'s first-parent history that changed `VERSION` (the *version commit*) and classifies every first-parent commit after it against its own first parent. For a merge commit, that diff is what the PR changed. If any commit classifies as `bump`, the writer bumps the patch version once, in all four files. Two PRs that merge before a run share one bump; a PR that merges after it gets the next one. The marker is read from the merged commits' messages and from the merged PR's body (`gh api repos/<repo>/commits/<sha>/pulls`). A body that cannot be read counts as carrying no marker, because an extra bump costs nothing and a missed one hides a change from every consumer.
-2. **Collate.** It moves every pending `changelog.d/` fragment under its `[Unreleased]` heading and deletes the file.
+2. **Collate.** It moves every pending `changelog.d/` fragment under its `[Unreleased]` heading and deletes the file. It refuses a `CHANGELOG.md` that is not a regular file, and the run then fails with exit `2` and writes nothing: entries written through a link would land in a file the writer's commit does not carry, while that commit removed their fragments.
 3. **Push.** It commits both as one `chore(release): …` commit on the tip it just fetched and pushes without force. If `main` moved first, it discards the commit and rebuilds it on the new tip, so an intervening merge is kept. A push that is refused while `main` has not moved (branch protection, credentials) fails the run with exit `2`.
 
 Everything is derived from `main`'s current state, not from the push that started the run. A retried run, or one that starts after a later merge, therefore does the work exactly once: when the version commit has landed, nothing is pending. A merge that carried its own `VERSION` change (a manual release, or a PR from before #1708) is itself the version commit and is not bumped again.
@@ -271,11 +271,11 @@ The writer pushes with the repository's `GITHUB_TOKEN`, which must be allowed to
 **Tagging.** GitHub starts no `push` workflow for a push made with `GITHUB_TOKEN`, so `.github/workflows/tag-on-version.yml`'s `push` trigger never sees the writer's commit. The writer's workflow dispatches it instead, with the version commit's sha; `workflow_dispatch` is the documented exception to that rule. `tag-on-version.yml` then runs the `pytest` workflow on that exact commit and creates `v<VERSION>` only if it passes. It never moves an existing tag, and a tag already on the commit makes the run a no-op. If the suite fails, the run is red and the version stays untagged. The writer hands the current version commit off again on each later push to `main` until its tag exists. To retry by hand:
 
 ```bash
-gh workflow run post-merge-release.yml --ref main                    # the current version commit
-gh workflow run post-merge-release.yml --ref main -f sha=<commit>    # an older version commit
+gh workflow run post-merge-release.yml --ref main               # the current version commit
+gh workflow run tag-on-version.yml --ref main -f sha=<commit>   # an older version commit
 ```
 
-A backfill SHA must be the commit on the first-parent history of `main` that introduced the version. If a backfill run also writes a new version, it dispatches a separate test and tag run for each commit.
+An older version commit goes straight to `tag-on-version.yml` because the two workflows queue differently. All writer runs share one concurrency group, and GitHub keeps a single waiting run per group: a run that arrives while another waits takes its place. That is safe for the writer, whose runs take no input and all do the same work. A request for one particular commit is not interchangeable, and waiting in that group it would be replaced by the run for the next merge. `tag-on-version.yml` has one group per target commit, so only another request for the same commit can replace it. The `sha` must be the commit on the first-parent history of `main` that introduced the version; the workflow refuses any other.
 
 **Champion's pre-merge check (`--pr`, #1540).** Immediately before Step 2 (the pre-merge comment) and Step 3 (`merge-pr.sh`), Champion runs:
 

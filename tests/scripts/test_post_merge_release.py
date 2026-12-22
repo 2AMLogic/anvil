@@ -618,6 +618,44 @@ def test_merge_that_carried_its_own_bump_is_not_bumped_again(forge: Forge) -> No
     assert out["tag_needed"] == "true"
 
 
+# --- a changelog the writer cannot commit --------------------------------------
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry-run"])
+def test_a_linked_changelog_stops_the_writer_and_keeps_every_entry(
+    forge: Forge, dry_run: bool
+) -> None:
+    """``CHANGELOG.md`` on main is a link to a tracked file under ``docs/``.
+
+    The writer commits the path ``CHANGELOG.md``. Collating through the link
+    would update ``docs/CHANGELOG.md``, which is not in that commit, and the
+    commit would still delete the fragments: the entries would be gone and the
+    run would report success. The run must stop instead, with nothing written.
+    """
+    _git(forge.src, "checkout", "-q", "-b", "relocate", forge.base)
+    (forge.src / "CHANGELOG.md").rename(forge.src / "docs" / "CHANGELOG.md")
+    (forge.src / "CHANGELOG.md").symlink_to("docs/CHANGELOG.md")
+    for relpath, content in {**SURFACE_A, **SURFACE_B}.items():
+        _write(forge.src, relpath, content)
+    _git(forge.src, "add", "-A")
+    _git(forge.src, "commit", "-q", "-m", "fix: critics and memo\n\n<!-- anvil:changelog-edit -->\n")
+    merged = forge.merge("relocate")
+
+    result = forge.write(*(["--dry-run"] if dry_run else []))
+    assert result.returncode == 2, result.stdout
+    assert "CHANGELOG.md must be a regular file" in result.stderr
+    assert _outputs(result) == {}, "a stopped run must not report a commit to tag"
+    assert forge.tip() == merged, "nothing may be pushed: not the bump either"
+    assert forge.versions() == {"0.11.0"}
+    assert forge.show("docs/CHANGELOG.md") == CHANGELOG
+    assert [p for p in forge.tree() if p.startswith("changelog.d/")] == [
+        "changelog.d/1701-critics.fixed.md",
+        "changelog.d/1702-memo.added.md",
+        "changelog.d/README.md",
+    ], "every pending entry must still be pending"
+    assert _out(forge.runner, "status", "--porcelain") == ""
+
+
 # --- what the writer leaves behind -------------------------------------------
 
 
@@ -714,30 +752,28 @@ def test_tag_on_another_commit_is_still_reported_for_tagging(forge: Forge) -> No
     assert out["sha"] == commit and out["tag_needed"] == "true"
 
 
-def test_tag_target_names_an_older_version_commit(forge: Forge) -> None:
-    """Finishing a tag that a failed run left behind, after a newer bump landed."""
+def test_only_the_current_version_is_reported_for_tagging(forge: Forge) -> None:
+    """An older untagged version is not this script's to hand off.
+
+    Its tag is requested from tag-on-version.yml directly. Routed through the
+    writer, the request would wait in the writer's one concurrency group and
+    be replaced by the run for the next push.
+    """
     forge.branch("issue-1701", SURFACE_A, "fix: critics")
     forge.branch("issue-1702", SURFACE_B, "feat: memo")
     forge.merge("issue-1701")
     older = _outputs(forge.write())["commit"]
     forge.merge("issue-1702")
-    result = forge.write("--tag-target", older)
+
+    result = forge.write()
     assert result.returncode == 0, result.stderr
     out = _outputs(result)
-    assert out["bumped"] == "true" and out["version"] == "0.11.2"
-    assert out["sha"] == forge.tip() and out["tag_needed"] == "true"
-    assert out["backfill_sha"] == older and out["backfill_tag_needed"] == "true"
-    assert out["backfill_tag"] == "v0.11.1"
+    assert out["version"] == "0.11.2" and out["sha"] == forge.tip() != older
+    assert not [key for key in out if key.startswith("backfill")]
 
-
-def test_tag_target_off_the_branch_is_refused(forge: Forge) -> None:
-    stray = forge.branch("never-merged", {"docs/README.md": "# stray\n"}, "docs: stray")
-    _git(forge.src, "push", "-q", "origin", f"{stray}:refs/heads/never-merged")
-    _git(forge.runner, "fetch", "-q", "origin", "never-merged")
-
-    result = forge.write("--tag-target", stray)
-    assert result.returncode == 2, result.stdout
-    assert "not on" in result.stderr
+    refused = forge.write("--tag-target", older)
+    assert refused.returncode == 2, refused.stdout
+    assert "unknown argument" in refused.stderr
 
 
 # --- usage --------------------------------------------------------------------
@@ -754,6 +790,6 @@ def test_help_prints_the_header_without_leaking_code() -> None:
         ["bash", str(SCRIPT), "--help"], capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stderr
-    for needle in ("--dry-run", "--tag-target", "--github-output", "Exit codes"):
+    for needle in ("--dry-run", "--repo", "--github-output", "Exit codes"):
         assert needle in result.stdout, f"--help must document {needle!r}"
     assert "set -euo pipefail" not in result.stdout
