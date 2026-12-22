@@ -400,6 +400,7 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
     plain_numbered_ids = set()
     plain_label_without_unit = False
     labelled_unnumbered_bullet = False
+    possible_supporting_bullets = 0
     ambiguous_bare = {}
     content_indent = None
     for start, stop in pairwise([*candidates, len(lines)]):
@@ -428,8 +429,15 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                     plain_label_without_unit |= not _UNIT_RE.match(
                         entry["rest"]
                     )
-            elif _split_text(rest, colon_label=True)[0]:
-                labelled_unnumbered_bullet = True
+            else:
+                label, _ = _split_text(rest, colon_label=True)
+                labelled_unnumbered_bullet |= bool(label)
+                # Prose after a numbered item can be a supporting note even
+                # when its second sentence makes the first look like a label.
+                if not entry and plain_numbered_ids and (
+                    not label or _numbered_sentence_label(rest)
+                ):
+                    possible_supporting_bullets += 1
             continue
 
         entry = _ENTRY_RE.match(lines[start])
@@ -453,17 +461,16 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
         numbered[start] = (entry, after_opening)
         content_indent = None
 
-    # An independently labelled intake bullet weighs against interpreting a
-    # plain decimal as an ID. A list of distinct IDs and sentence labels
-    # can establish numbering without relying on the labels' capitalization.
+    # Distinct sentence-labelled IDs corroborate each other across prose
+    # notes. Unit-shaped labels alone cannot establish numbering.
     consistently_numbered = (
         len(plain_numbered_ids) > 1
-        and len(plain_numbered_ids) == len(bullet_starts)
+        and len(plain_numbered_ids) + possible_supporting_bullets == len(bullet_starts)
         and plain_label_without_unit
     )
-    numbered_inventory = bool(numbered) or marked_bullet or (
-        (plain_numbered_heading or consistently_numbered)
-        and not labelled_unnumbered_bullet
+    numbered_inventory = (
+        bool(numbered) or marked_bullet or consistently_numbered
+        or (plain_numbered_heading and not labelled_unnumbered_bullet)
     )
     if numbered_inventory:
         numbered.update(ambiguous_bare)

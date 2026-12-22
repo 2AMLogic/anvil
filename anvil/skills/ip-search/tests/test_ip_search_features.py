@@ -267,6 +267,37 @@ def test_provisional_numbered_bullets_with_supporting_bullet_keep_ids(heading):
     ]
 
 
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(
+    ("first_label", "last_label", "support"),
+    [
+        (
+            "Isolation slot", "Shield ring",
+            "Clearance is measured at room temperature. The gap is 1 mm.",
+        ),
+        ("ADC input", "DAC output", "Clearance is measured at room temperature."),
+    ],
+)
+def test_plain_numbered_features_keep_ids_across_a_supporting_note(
+    heading, first_label, last_label, support
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.4 {first_label}. Decouples the sensor.\n"
+            f"- {support}\n"
+            f"- 3.7 {last_label}. Protects the bridge.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.4", first_label, f"Decouples the sensor.\n- {support}"),
+        ("3.7", last_label, "Protects the bridge."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.4", "3.7", "union"
+    ]
+
+
 def test_intake_bullet_label_runs_to_the_first_colon():
     feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
     assert feats[0].text == (
