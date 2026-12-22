@@ -477,9 +477,9 @@ def test_versions_mode_matches_critic_siblings_using_filesystem_lookup(
 
 
 @pytest.mark.parametrize("directory", ["acme.2", "acme.2.review"])
-@pytest.mark.parametrize("filename", ["legend.svg", "new-report.html"])
-def test_versions_mode_refuses_out_through_linked_subdirectories(
-    tmp_path: Path, directory: str, filename: str
+@pytest.mark.parametrize("destination", ["linked-figure", "linked-new", "shared-figure"])
+def test_versions_mode_protects_files_in_linked_subdirectories(
+    tmp_path: Path, directory: str, destination: str
 ) -> None:
     thread_dir = _versions_thread(tmp_path)
     shared = tmp_path / "shared-figures"
@@ -491,15 +491,25 @@ def test_versions_mode_refuses_out_through_linked_subdirectories(
         figures.rmdir()
     try:
         figures.symlink_to(shared, target_is_directory=True)
+        (shared / "back").symlink_to(protected, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks not supported on this filesystem")
     before = _snapshot(tmp_path)
     args = ["versions", str(thread_dir), "acme", "--from", "1", "--to", "2", "--no-serve"]
+    out = {
+        "linked-figure": figures / "legend.svg",
+        "linked-new": figures / "new-report.html",
+        "shared-figure": shared / "legend.svg",
+    }[destination]
 
-    result = _run([*args, "--out", str(figures / filename)])
+    result = _run([*args, "--out", str(out)])
 
-    _assert_refused(result, names=protected, root=tmp_path, before=before)
-    assert f"inside {protected} (" in result[2]
+    if destination == "shared-figure":
+        _assert_refused(result, names=figures / "legend.svg", root=tmp_path, before=before)
+        assert f"(file inside {protected})" in result[2]
+    else:
+        _assert_refused(result, names=protected, root=tmp_path, before=before)
+        assert f"inside {protected} (" in result[2]
 
     report = thread_dir / "report.html"
     rc, _, err = _run([*args, "--out", str(report)])

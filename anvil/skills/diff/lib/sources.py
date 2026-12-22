@@ -558,11 +558,24 @@ def _matching_tree_file(out: Path, tree: Path) -> Optional[Path]:
             f"cannot list directory {exc.filename or tree}: {exc.strerror or exc}"
         ) from exc
 
-    # Walk the actual tree without recursing into linked directories.
-    # The identity check follows links on the file entries themselves.
-    for directory, _, filenames in os.walk(tree, onerror=on_error):
+    # Follow linked subdirectories so their files are protected under all
+    # names. Prune directories already visited to break symlink cycles.
+    visited = set()
+    for directory, subdirectories, filenames in os.walk(
+        tree, topdown=True, onerror=on_error, followlinks=True
+    ):
+        directory_path = Path(directory)
+        directory_stat = _stat_if_present(directory_path)
+        if directory_stat is None:
+            subdirectories.clear()
+            continue
+        identity = (directory_stat.st_dev, directory_stat.st_ino)
+        if identity in visited:
+            subdirectories.clear()
+            continue
+        visited.add(identity)
         for filename in filenames:
-            path = Path(directory) / filename
+            path = directory_path / filename
             if _same_path(out, path):
                 return path
     return None
