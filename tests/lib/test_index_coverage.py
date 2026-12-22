@@ -9,9 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_every_lib_module_is_in_lib_readme():
     lib = ROOT / "anvil" / "lib"
     readme = (lib / "README.md").read_text(encoding="utf-8")
-    # Anchor to an index-entry line (two-space indent, name, whitespace) so a
-    # prose mention or a longer name containing this one (render.py inside
-    # latex_render.py) cannot satisfy the guard.
+    # Match the full filename at the start of an index entry so prose mentions
+    # and partial filename matches don't count.
     missing = sorted(
         p.name
         for p in lib.glob("*.py")
