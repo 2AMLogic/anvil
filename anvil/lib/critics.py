@@ -815,10 +815,9 @@ _AUDIT_CLEAN_LINE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _VERDICT_SECTION_BOUNDARY = re.compile(r"(?=^[ ]{0,3}#{1,6}(?:[ \t]|$))", re.MULTILINE)
-# A heading that names the current verdict (``## Verdict``), as opposed to a
-# document title or a ``## Previous verdict`` note.
+_SECTION_HEADING = re.compile(r"^[ ]{0,3}(#{1,6})(?:[ \t]|$)")
 _VERDICT_HEADING = re.compile(
-    r"[ ]{0,3}#{1,6}[ \t]+[*_`]*(?:current[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*$",
+    r"[ ]{0,3}#{1,6}[ \t]+[*_`]*(?:(current)[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -844,11 +843,14 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     machine-readable record and wins (the first block that has it); the
     ``verdict.md`` line is read only when no block does — the memoir
     ``corpus-audit`` sibling records it there alone. A non-bool value in
-    a block falls through the same way. In ``verdict.md``, a section headed
-    ``Verdict`` or ``Current verdict`` that declares the field supplies the
-    verdict; with no such section, the first one that declares it does.
-    Quoted and code excerpts are skipped. If the chosen section declares the
-    field more than once, any ``false`` wins.
+    a block falls through the same way. In ``verdict.md``, prefer a
+    ``Current verdict`` section, then a ``Verdict`` section, outside auxiliary
+    sections such as previous-audit notes. A leading level-one title is
+    treated as the preamble unless it explicitly names the current verdict.
+    Otherwise use the first declaration outside nested auxiliary sections,
+    falling back to nested declarations only if necessary. Quoted and code
+    excerpts are skipped. If the chosen section declares the field more than
+    once, any ``false`` wins.
     """
     for block in _iter_summary_json_blocks(summary_md):
         if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):
@@ -858,13 +860,36 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
         return None
     verdict_md = _FENCED_BLOCK.sub("\n", verdict_path.read_text())
     sections = _VERDICT_SECTION_BOUNDARY.split(verdict_md)
-    # Stable sort: explicit verdict sections first, otherwise document order.
-    sections.sort(key=lambda s: _VERDICT_HEADING.match(s) is None)
-    for section in sections:
+    best_value = None
+    best_priority = 4
+    auxiliary_level = None
+    for index, section in enumerate(sections):
+        priority = 2  # ordinary declaration, including the document preamble
+        heading = _SECTION_HEADING.match(section)
+        if heading:
+            level = len(heading.group(1))
+            if auxiliary_level is not None and level <= auxiliary_level:
+                auxiliary_level = None
+
+            verdict_heading = _VERDICT_HEADING.match(section)
+            is_title = index == 1 and level == 1 and not sections[0].strip()
+            if auxiliary_level is not None:
+                # Keep the parent's context until a sibling or ancestor
+                # heading closes it. A nested "Verdict" in previous-audit
+                # notes cannot compete with the document's own verdict.
+                priority = 3
+            elif verdict_heading and verdict_heading.group(1):
+                priority = 0
+            elif verdict_heading and not is_title:
+                priority = 1
+            elif not is_title:
+                auxiliary_level = level
+
         values = _AUDIT_CLEAN_LINE.findall(section)
-        if values:
-            return all(value.lower() == "true" for value in values)
-    return None
+        if values and priority < best_priority:
+            best_value = all(value.lower() == "true" for value in values)
+            best_priority = priority
+    return best_value
 
 
 def _adapt_unscored_audit(

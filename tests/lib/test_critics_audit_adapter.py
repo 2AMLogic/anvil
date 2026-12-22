@@ -43,6 +43,9 @@ EXAMPLES_ROOT = REPO_ROOT / "anvil" / "skills"
 SPEC_EXAMPLE_DIR = (
     EXAMPLES_ROOT / "spec" / "examples" / "botho-bridge-spec" / "botho-bridge-spec"
 )
+MEMOIR_EXAMPLE_DIR = (
+    EXAMPLES_ROOT / "memoir" / "examples" / "grani-memoir-mini" / "00-introduction"
+)
 
 # The four example audit siblings that record ``audit_clean`` today. The
 # parametrized test collects dynamically so a new example is covered the
@@ -396,6 +399,47 @@ def test_explicit_verdict_heading_outranks_history_in_the_preamble(tmp_path, hea
 
     assert [cf.type for cf in review.critical_flags] == ["audit_not_clean"]
     assert aggregate([review]).verdict == Verdict.BLOCK
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "# Corpus-audit verdict\n\n**audit_clean: {current}.**\n\n"
+        "## Previous audit\n\n### Verdict\n\n**audit_clean: {previous}.**\n",
+        "# Verdict\n\nThe previous audit recorded\n`audit_clean: {previous}`.\n\n"
+        "## Current verdict\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Previous audit\n\n### Current verdict\n\n"
+        "**audit_clean: {previous}.**\n\n## Verdict\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Verdict\n\n**audit_clean: {current}.**\n\n"
+        "### Notes\n\n#### Current verdict\n\n**audit_clean: {previous}.**\n",
+    ],
+    ids=["nested-history", "title-preamble", "earlier-history", "nested-notes"],
+)
+@pytest.mark.parametrize("clean", [False, True], ids=["flagged", "clean"])
+def test_current_audit_verdict_respects_heading_hierarchy(tmp_path, layout, clean):
+    audit_dir = shutil.copytree(
+        MEMOIR_EXAMPLE_DIR / "00-introduction.1.corpus-audit",
+        tmp_path / "00-introduction.1.corpus-audit",
+    )
+    review_dir = shutil.copytree(
+        MEMOIR_EXAMPLE_DIR / "00-introduction.1.review",
+        tmp_path / "00-introduction.1.review",
+    )
+    (audit_dir / "verdict.md").write_text(
+        layout.format(current=json.dumps(clean), previous=json.dumps(not clean)),
+        encoding="utf-8",
+    )
+
+    audit = _load_quietly(audit_dir)
+    review = _load_quietly(review_dir)
+    agg = aggregate([audit, review])
+
+    assert [cf.type for cf in audit.critical_flags] == (
+        [] if clean else ["audit_not_clean"]
+    )
+    assert agg.verdict == (Verdict.ADVANCE if clean else Verdict.BLOCK)
+    assert agg.scores == aggregate([review]).scores
+    assert agg.total == aggregate([review]).total
 
 
 @pytest.mark.parametrize(
