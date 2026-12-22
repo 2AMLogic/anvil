@@ -19,8 +19,11 @@ Covers:
 - ``compute_verdict`` boundary cases: at threshold, just below, just
   above, with critical flag (top-level and per-dim).
 - Legacy adapter for the memo prose triple, including the stated advance
-  threshold a ``verdict.md`` carries (issue #1630).
+  threshold a ``verdict.md`` carries (issue #1630) and the review's own
+  ``_meta.json`` stamp behind it (issue #1726).
 - Legacy adapter for the ip-uspto hybrid.
+- Threshold selection in ``aggregate``: scoring reviews before unscored
+  ones, caller order within each (issue #1726).
 """
 
 from __future__ import annotations
@@ -678,8 +681,14 @@ def test_legacy_memo_adapter_advance_hint_used_when_total_missing(tmp_path):
     assert review.threshold is None
 
 
-def _load_memo_legacy_verdict(review_dir: Path, verdict_md: str) -> Review:
-    """Write a memo prose triple carrying ``verdict_md`` and load it."""
+def _load_memo_legacy_verdict(
+    review_dir: Path, verdict_md: str, meta: object = None
+) -> Review:
+    """Write a memo prose triple carrying ``verdict_md`` and load it.
+
+    ``meta`` is the sibling's ``_meta.json``: ``None`` writes no file, a
+    string is written verbatim, anything else as JSON.
+    """
     review_dir.mkdir()
     (review_dir / "verdict.md").write_text(verdict_md)
     (review_dir / "scoring.md").write_text(
@@ -687,6 +696,10 @@ def _load_memo_legacy_verdict(review_dir: Path, verdict_md: str) -> Review:
         "| 1 | dim1 | 5 | 5 | Good. |\n"
     )
     (review_dir / "comments.md").write_text("")
+    if meta is not None:
+        (review_dir / "_meta.json").write_text(
+            meta if isinstance(meta, str) else json.dumps(meta)
+        )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         return load_review(review_dir)
@@ -774,6 +787,100 @@ def test_legacy_memo_adapter_unclear_cutoff_falls_back_to_pool(
     tmp_path, verdict_md
 ):
     review = _load_memo_legacy_verdict(tmp_path / "acme.1.review", verdict_md)
+    assert review.threshold == 44
+    assert review.verdict == Verdict.REVISE
+
+
+# The review's own ``_meta.json`` ``advance_threshold`` stands between a
+# cutoff its verdict states and the point pool (issue #1726).
+@pytest.mark.parametrize(
+    "total, stamp, verdict",
+    [(38, 35, Verdict.REVISE), (40, 42, Verdict.ADVANCE)],
+    ids=["stamp-lower", "stamp-higher"],
+)
+def test_legacy_memo_adapter_stated_cutoff_outranks_own_stamp(
+    tmp_path, total, stamp, verdict
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        f"**Total**: {total} / 44 (threshold ≥39)\n",
+        meta={"advance_threshold": stamp},
+    )
+    assert review.threshold == 39
+    assert review.verdict == verdict
+
+
+def test_legacy_memo_adapter_uses_own_stamp_when_no_cutoff_is_stated(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total: 41/44. Advance: true.**\n",
+        meta={"rubric_total": 44, "advance_threshold": 39},
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.ADVANCE
+
+
+@pytest.mark.parametrize(
+    "verdict_md",
+    [
+        (
+            "**Total**: 40 / 44 (threshold ≥39, customer-facing tier; the "
+            "general-work threshold ≥35 does not apply)\n"
+        ),
+        "**Total**: 40 / 44 (threshold ≥80)\n",
+        "**Total**: 40 / 44 (threshold ≥5 for each dimension)\n",
+    ],
+    ids=["two-cutoffs", "above-pool", "per-dimension-bar"],
+)
+def test_legacy_memo_adapter_unclear_cutoff_falls_back_to_own_stamp(
+    tmp_path, verdict_md
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review", verdict_md, meta={"advance_threshold": 39}
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.ADVANCE
+
+
+def test_legacy_memo_adapter_own_stamp_needs_no_declared_pool(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Decision**: advance: true\n",
+        meta={"advance_threshold": 39},
+    )
+    assert review.total is None
+    assert review.threshold == 39
+    assert review.verdict == Verdict.ADVANCE
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        None,
+        {"critic": "review", "rubric_total": 44},
+        {"advance_threshold": None},
+        {"advance_threshold": 80},
+        {"advance_threshold": 5},
+        {"advance_threshold": 0},
+        {"advance_threshold": "39"},
+        {"advance_threshold": 39.5},
+        {"advance_threshold": True},
+        [39],
+        "{not json",
+    ],
+    ids=[
+        "no-meta-file", "no-stamp", "null", "above-pool", "heaviest-weight",
+        "zero", "string", "fraction", "bool", "non-object", "unreadable",
+    ],
+)
+def test_legacy_memo_adapter_unusable_own_stamp_falls_back_to_pool(
+    tmp_path, meta
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 40 / 44\n**Decision**: advance: true\n",
+        meta=meta,
+    )
     assert review.threshold == 44
     assert review.verdict == Verdict.REVISE
 
@@ -965,12 +1072,22 @@ def _assert_legacy_threshold_aggregate(
     example=_DATASHEET_EXAMPLE,
     total=40,
     scoring_md=None,
+    stamp=None,
 ):
     review_dir = tmp_path / "ax101.1.review"
     shutil.copytree(_REPO_ROOT / example, review_dir)
     (review_dir / "verdict.md").write_text(verdict_md)
     if scoring_md is not None:
         (review_dir / "scoring.md").write_text(scoring_md)
+    # Both shipped fixtures carry an ``advance_threshold`` stamp, which the
+    # adapter reads when the prose states no usable cutoff (issue #1726).
+    # Drop it unless a case asks for one, so the prose is all that is read.
+    meta_path = review_dir / "_meta.json"
+    meta = json.loads(meta_path.read_text())
+    del meta["advance_threshold"]
+    if stamp is not None:
+        meta["advance_threshold"] = stamp
+    meta_path.write_text(json.dumps(meta))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         review = load_review(review_dir)
@@ -1099,6 +1216,78 @@ def test_legacy_stated_cutoff_above_heaviest_weight_is_kept(tmp_path):
     _assert_legacy_threshold_aggregate(
         tmp_path, "**Total: 40 / 44** (threshold ≥7)", 7, Verdict.ADVANCE
     )
+
+
+# The same fixture with its stamp in place (issue #1726): prose that
+# states no usable cutoff is held to the stamp, not to the point pool.
+@pytest.mark.parametrize(
+    "field",
+    [
+        "Quorum threshold ≥4 of 9.",
+        "Advance threshold: 35 (general) / 39 (customer-facing).",
+        "Advance threshold: 35–39 points depending on tier.",
+        "(threshold ≥80)",
+    ],
+    ids=["no-cutoff", "two-tiers", "range", "above-pool"],
+)
+def test_legacy_unstated_cutoff_uses_the_reviews_own_stamp(tmp_path, field):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, f"**Total: 40 / 44**\n{field}", 39, Verdict.ADVANCE, stamp=39
+    )
+
+
+def test_legacy_per_dimension_bar_falls_back_to_the_reviews_own_stamp(tmp_path):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        _PER_DIMENSION_BAR_ANNOTATIONS[0],
+        39,
+        Verdict.REVISE,
+        total=20,
+        scoring_md=_TWENTY_OF_FORTY_FOUR_SCORING_MD,
+        stamp=39,
+    )
+
+
+@pytest.mark.parametrize(
+    "stated, stamp, verdict",
+    [(41, 39, Verdict.REVISE), (39, 43, Verdict.ADVANCE)],
+    ids=["stamp-lower", "stamp-higher"],
+)
+def test_legacy_stated_cutoff_outranks_the_reviews_own_stamp(
+    tmp_path, stated, stamp, verdict
+):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        f"**Total: 40 / 44**\nAdvance threshold: ≥{stated}",
+        stated,
+        verdict,
+        stamp=stamp,
+    )
+
+
+@pytest.mark.parametrize("stamp", [45, 6], ids=["above-pool", "heaviest-weight"])
+def test_legacy_unusable_own_stamp_falls_back_to_pool(tmp_path, stamp):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, "**Total: 40 / 44**", 44, Verdict.REVISE, stamp=stamp
+    )
+
+
+_MEMOIR_EXAMPLE = (
+    "anvil/skills/memoir/examples/grani-memoir-mini/00-introduction/"
+    "00-introduction.1.review"
+)
+
+
+def test_shipped_memoir_review_advances_on_its_own_stamp():
+    """Its verdict states no cutoff, so the 39 it stamped is the gate."""
+    review_dir = _REPO_ROOT / _MEMOIR_EXAMPLE
+    assert parse_memo_verdict_threshold((review_dir / "verdict.md").read_text()) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        review = load_review(review_dir)
+    agg = aggregate([review])
+    assert (review.total, review.threshold, review.verdict) == (41, 39, Verdict.ADVANCE)
+    assert (agg.total, agg.threshold, agg.verdict) == (41, 39, Verdict.ADVANCE)
 
 
 def test_legacy_memo_adapter_null_scores(tmp_path):
@@ -1550,6 +1739,77 @@ def test_aggregate_default_threshold_when_none():
     # → REVISE.
     assert agg.threshold == 5
     assert agg.verdict == Verdict.REVISE
+
+
+# A sibling that owns no rubric dimension does not set the bar for one that
+# does, wherever it sits in the list (issue #1726).
+def _make_unscored_review(
+    *, critic_id: str = "audit", threshold: int | None = None
+) -> Review:
+    return Review(
+        version_dir="thread.1",
+        critic_id=critic_id,
+        scores=[],
+        unscored=True,
+        threshold=threshold,
+    )
+
+
+@pytest.mark.parametrize(
+    "score, audit_threshold, verdict",
+    [(3, 2, Verdict.REVISE), (4, 5, Verdict.ADVANCE)],
+    ids=["audit-lower", "audit-higher"],
+)
+@pytest.mark.parametrize(
+    "audit_first", [True, False], ids=["audit-first", "review-first"]
+)
+def test_aggregate_scoring_threshold_outranks_unscored(
+    score, audit_threshold, verdict, audit_first
+):
+    review = _make_review(
+        scores=[Score(dimension="d", score=score, max=5)], threshold=4
+    )
+    audit = _make_unscored_review(threshold=audit_threshold)
+
+    agg = aggregate([audit, review] if audit_first else [review, audit])
+
+    assert agg.threshold == 4
+    assert agg.verdict == verdict
+
+
+@pytest.mark.parametrize(
+    "audit_first", [True, False], ids=["audit-first", "review-first"]
+)
+def test_aggregate_unscored_threshold_fills_in_for_scoring_reviews_without_one(
+    audit_first,
+):
+    review = _make_review(threshold=None)
+    audit = _make_unscored_review(threshold=3)
+
+    agg = aggregate([audit, review] if audit_first else [review, audit])
+
+    assert agg.threshold == 3
+    assert agg.verdict == Verdict.ADVANCE
+
+
+def test_aggregate_all_null_thresholds_fall_back_to_dimension_maxima():
+    agg = aggregate([_make_unscored_review(), _make_review(threshold=None)])
+
+    assert agg.threshold == 5
+    assert agg.verdict == Verdict.REVISE
+
+
+def test_aggregate_keeps_caller_order_within_scoring_and_unscored_groups():
+    audit = _make_unscored_review(critic_id="audit", threshold=2)
+    corpus_audit = _make_unscored_review(critic_id="corpus-audit", threshold=3)
+    silent = _make_review(critic_id="a", threshold=None)
+    b = _make_review(critic_id="b", threshold=4)
+    c = _make_review(critic_id="c", threshold=5)
+
+    assert aggregate([audit, corpus_audit, silent, b, c]).threshold == 4
+    assert aggregate([corpus_audit, c, audit, b]).threshold == 5
+    assert aggregate([audit, silent, corpus_audit]).threshold == 2
+    assert aggregate([silent, corpus_audit, audit]).threshold == 3
 
 
 def test_aggregate_all_null_dim_contributes_zero():

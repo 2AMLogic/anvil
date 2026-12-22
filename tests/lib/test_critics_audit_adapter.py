@@ -22,6 +22,10 @@ Covers:
   with neither is still rejected exactly as before.
 - ``python -m anvil.lib.critics`` no longer reports the audit sibling as
   unparsable.
+- A scoring review's cutoff gates the composite whichever sibling loads
+  first and whether the audit's stamp is lower or higher (#1726), with
+  the aggregate CLI's result pinned for the shipped spec, primer and
+  memoir examples.
 """
 
 from __future__ import annotations
@@ -47,6 +51,9 @@ SPEC_EXAMPLE_DIR = (
 )
 MEMOIR_EXAMPLE_DIR = (
     EXAMPLES_ROOT / "memoir" / "examples" / "grani-memoir-mini" / "00-introduction"
+)
+PRIMER_EXAMPLE_DIR = (
+    EXAMPLES_ROOT / "primer" / "examples" / "botho" / "botho-from-the-basics"
 )
 
 # The four example audit siblings that record ``audit_clean`` today. The
@@ -174,13 +181,30 @@ def test_primer_example_audit_carries_its_findings():
     assert review.threshold == 35
 
 
+def _restamp(critic_dir: Path, advance_threshold: int | None) -> None:
+    """Rewrite a copied sibling's ``advance_threshold``; ``None`` removes it."""
+    meta_path = critic_dir / "_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    del meta["advance_threshold"]
+    if advance_threshold is not None:
+        meta["advance_threshold"] = advance_threshold
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+
+# The memoir review states no cutoff in its verdict. Its own stamp is its
+# gate; with the stamp removed too, the point pool is (issue #1726).
+@pytest.mark.parametrize(
+    "review_stamped, cutoff, review_verdict",
+    [(True, 39, Verdict.ADVANCE), (False, 44, Verdict.REVISE)],
+    ids=["review-stamped", "review-unstamped"],
+)
 @pytest.mark.parametrize(
     "clean, expected",
     [(True, Verdict.REVISE), (False, Verdict.BLOCK)],
     ids=["clean", "flagged"],
 )
 def test_audit_without_threshold_awaits_a_scoring_review(
-    tmp_path, capsys, clean, expected
+    tmp_path, capsys, clean, expected, review_stamped, cutoff, review_verdict
 ):
     version_dir = tmp_path / "00-introduction.1"
     version_dir.mkdir()
@@ -188,10 +212,7 @@ def test_audit_without_threshold_awaits_a_scoring_review(
         MEMOIR_EXAMPLE_DIR / "00-introduction.1.audit",
         tmp_path / "00-introduction.1.audit",
     )
-    meta_path = audit_dir / "_meta.json"
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    del meta["advance_threshold"]
-    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    _restamp(audit_dir, None)
     if not clean:
         for filename, field in (
             ("_summary.md", '"audit_clean":'),
@@ -227,20 +248,108 @@ def test_audit_without_threshold_awaits_a_scoring_review(
         MEMOIR_EXAMPLE_DIR / "00-introduction.1.review",
         tmp_path / "00-introduction.1.review",
     )
+    if not review_stamped:
+        _restamp(review_dir, None)
     review = _load_quietly(review_dir)
     scored = aggregate([review])
     with_audit = aggregate([audit, review])
     assert with_audit.scores == scored.scores
     assert with_audit.total == scored.total == 41
-    assert with_audit.threshold == scored.threshold == 44
+    assert with_audit.threshold == scored.threshold == cutoff
+    assert scored.verdict is review_verdict
     expected_with_review = scored.verdict if clean else Verdict.BLOCK
     assert with_audit.verdict is expected_with_review
     with pytest.warns(DeprecationWarning):
         assert main([str(version_dir)]) == 0
     captured = capsys.readouterr()
     assert "critics found: audit, review" in captured.out
-    assert "advance threshold: 44" in captured.out
+    assert f"advance threshold: {cutoff}" in captured.out
     assert f"verdict (aggregate()): {expected_with_review.value}" in captured.out
+
+
+# ---------------------------------------------------------------------------
+# Which sibling's threshold gates the composite (issue #1726)
+# ---------------------------------------------------------------------------
+
+
+def _score_spec_review_first_dimension(tmp_path: Path, score: int) -> None:
+    scoring_path = tmp_path / "botho-bridge-spec.2.review" / "scoring.md"
+    scoring = scoring_path.read_text(encoding="utf-8")
+    row = "| 1 | Normative correctness | 7 | 7 |"
+    assert row in scoring, "example no longer scores dimension 1 at 7/7"
+    scoring_path.write_text(
+        scoring.replace(row, f"| 1 | Normative correctness | 7 | {score} |"),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    "first_dimension, audit_stamp, verdict",
+    [(1, 35, Verdict.REVISE), (3, 42, Verdict.ADVANCE)],
+    ids=["audit-stamp-lower", "audit-stamp-higher"],
+)
+def test_scoring_review_cutoff_gates_the_composite_in_either_order(
+    tmp_path, capsys, first_dimension, audit_stamp, verdict
+):
+    version_dir = _copy_spec_example(tmp_path, audit_clean=True)
+    _score_spec_review_first_dimension(tmp_path, first_dimension)
+    _restamp(tmp_path / "botho-bridge-spec.2.audit", audit_stamp)
+
+    audit = _load_quietly(tmp_path / "botho-bridge-spec.2.audit")
+    review = _load_quietly(tmp_path / "botho-bridge-spec.2.review")
+    total = 37 + first_dimension
+
+    assert audit.threshold == audit_stamp
+    assert review.threshold == 39
+    for reviews in ([review], [audit, review], [review, audit]):
+        agg = aggregate(reviews)
+        assert (agg.total, agg.threshold, agg.verdict) == (total, 39, verdict)
+
+    with pytest.warns(DeprecationWarning):
+        assert main([str(version_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "critics found: audit, review" in captured.out
+    assert f"the rubric.md rule): {total} / 44" in captured.out
+    assert "advance threshold: 39" in captured.out
+    assert f"verdict (aggregate()): {verdict.value}" in captured.out
+
+
+@pytest.mark.parametrize(
+    "clean, expected",
+    [(True, Verdict.REVISE), (False, Verdict.BLOCK)],
+    ids=["clean", "flagged"],
+)
+def test_stamped_audit_alone_does_not_advance(tmp_path, clean, expected):
+    _copy_spec_example(tmp_path, audit_clean=clean)
+
+    agg = aggregate([_load_quietly(tmp_path / "botho-bridge-spec.2.audit")])
+
+    assert agg.scores == []
+    assert agg.threshold == 39
+    assert agg.verdict is expected
+
+
+@pytest.mark.parametrize(
+    "thread_dir, version, score, cutoff",
+    [
+        (SPEC_EXAMPLE_DIR, "botho-bridge-spec.2", "44 / 44", 39),
+        (PRIMER_EXAMPLE_DIR, "botho-from-the-basics.3", "44 / 44", 35),
+        (MEMOIR_EXAMPLE_DIR, "00-introduction.1", "41 / 41", 39),
+    ],
+    ids=["spec", "primer", "memoir"],
+)
+def test_shipped_example_gate_is_the_same_with_and_without_its_audits(
+    capsys, thread_dir, version, score, cutoff
+):
+    with pytest.warns(DeprecationWarning):
+        assert main([str(thread_dir / version)]) == 0
+    captured = capsys.readouterr()
+    assert f"the rubric.md rule): {score}" in captured.out
+    assert f"advance threshold: {cutoff}" in captured.out
+    assert "verdict (aggregate()): ADVANCE" in captured.out
+
+    alone = aggregate([_load_quietly(thread_dir / f"{version}.review")])
+    assert (alone.threshold, alone.verdict) == (cutoff, Verdict.ADVANCE)
 
 
 # ---------------------------------------------------------------------------
