@@ -419,6 +419,56 @@ def test_bold_unit_repeating_a_feature_id_stays_with_that_feature(
 
 
 @pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("marker", ["", "- "], ids=["bare", "bullet"])
+@pytest.mark.parametrize(
+    ("label", "body"),
+    [
+        ("", "A/D converter digitizes the feedback signal."),
+        ("", "V/F converter sets the pulse rate."),
+        ("", "S/H amplifier samples the input."),
+        ("", "S/H stage samples the input."),
+        ("RPM governor", "limits speed under load."),
+        ("VDC isolation switch", "disconnects the sensor."),
+    ],
+)
+def test_plain_numbered_technical_feature_keeps_its_query(heading, marker, label, body):
+    entry = f"{label} — {body}" if label else body
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"{marker}3.1 Optical encoder. Measures spindle speed.\n\n"
+            f"{marker}3.4 {entry}\n\n"
+            f"{marker}3.7 Bearing mount. Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.1", "3.4", "3.7", "union"]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Optical encoder", "Measures spindle speed."),
+        (label, body),
+        ("Bearing mount", "Damps vibration."),
+    ]
+
+
+@pytest.mark.parametrize("measurement", [
+    "3.5 V/V is the minimum gain.",
+    "3.5 V/µs limits the slew rate.",
+    "3.5 S/H is the measured ratio.",
+    "3.5 RPM — measured under load.",
+    "3.5 RPM is the minimum speed — measured under load.",
+])
+def test_unit_in_a_bare_measurement_stays_in_the_encoder_body(measurement):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 Optical encoder. Measures spindle speed.\n"
+            f"{measurement}\n"
+            "3.7 Bearing mount. Damps vibration.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.1", "3.7", "union"]
+    assert feats[0].text == f"Measures spindle speed.\n{measurement}"
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
 @pytest.mark.parametrize("wrap", ["\n", " "])
 def test_unit_led_feature_name_keeps_its_id_when_its_description_wraps(
     heading, wrap

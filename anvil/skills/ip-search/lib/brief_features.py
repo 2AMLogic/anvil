@@ -165,6 +165,11 @@ _BULLET_RE = re.compile(
     r"(?P<rest>\S.*)$"
 )
 _LABEL_COLON_RE = re.compile(r":(?=\s|$)")
+_SENTENCE_END_RE = re.compile(r"\. ")
+_NUMBERED_LABEL_END_RE = re.compile(r"\. |(?<=\s)—(?=\s)")
+_BULLET_LABEL_END_RE = re.compile(
+    rf"{_NUMBERED_LABEL_END_RE.pattern}|{_LABEL_COLON_RE.pattern}"
+)
 # Common unit symbols in decimal-leading labels ("3.3 V", "3.5 GHz").
 _UNIT_RE = re.compile(
     r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V(?:AC|DC)?|A|W|F|H|N|J|K|C|S|T|"
@@ -208,6 +213,10 @@ _UNIT_QUALIFIER_RE = re.compile(r"(?:DC|AC|RMS|dc|ac|rms|pk|pp|peak)")
 _UNIT_JOIN_RE = re.compile(r"[/\u00b7\u22c5]")
 _UNIT_AFFIX_RE = re.compile(
     r"^(?:\u221a|rt(?=[A-Z]))|(?:\^-?\d|\u207b?[\u00b9\u00b2\u00b3])$"
+)
+# In names of electronic components both initials can double as unit symbols.
+_SLASH_COMPONENT_RE = re.compile(
+    r"[A-Z]/[A-Z]\s+(?i:converter|amplifier|circuit|stage)\b"
 )
 _MAX_LABEL_LEN = 90
 
@@ -288,34 +297,23 @@ def rank_terms(
 # ---------------------------------------------------------------------------
 
 
-def _split_text(rest: str, colon_label: bool = False) -> tuple:
-    """Split an entry's text into ``(label, body)``.
-
-    A bolded label wins. Otherwise, for a bullet (``colon_label``), the
-    text up to the first colon followed by a space is the label when no
-    sentence ends before it (a ratio such as ``2:1`` does not end one).
-    Failing that the leading sentence is the label when it is short
-    enough; a longer opening sentence leaves the entry unlabelled.
-    """
-
+def _split_text(rest: str, separator: re.Pattern) -> tuple:
+    """Read a bold label or the short text before the first label separator."""
     bold = _BOLD_LABEL_RE.match(rest)
     if bold:
         label = bold.group("label").strip().rstrip(".")
         return label, bold.group("body").strip()
 
-    if colon_label:
-        colon = _LABEL_COLON_RE.search(rest)
-        sentence_end = rest.find(". ")
-        if (
-            colon
-            and colon.start() <= _MAX_LABEL_LEN
-            and (sentence_end < 0 or colon.start() < sentence_end)
-        ):
-            return rest[: colon.start()].strip(), rest[colon.end() :].strip()
-
-    head, sep, tail = rest.partition(". ")
-    if sep and len(head) <= _MAX_LABEL_LEN:
-        return head.strip(), tail.strip()
+    end = separator.search(rest)
+    if end and end.start() <= _MAX_LABEL_LEN:
+        label = rest[:end.start()].strip()
+        if end[0] == "—":
+            # "RPM — measured under load" and "RPM is the minimum speed —
+            # measured under load" both describe the quantity.
+            subject = re.split(r"\s+(?:is|are|was|were)\b", label, maxsplit=1)[0]
+            if _unit_phrase(subject):
+                return "", rest
+        return label, rest[end.end():].strip()
     return "", rest
 
 
@@ -324,6 +322,7 @@ def _read_entries(
     starts: dict[int, tuple[re.Match, int]],
     *,
     numbered: bool,
+    separator: re.Pattern = _SENTENCE_END_RE,
 ) -> List[tuple]:
     """Append the lines after each opening up to the next selected start."""
     entries = []
@@ -331,9 +330,7 @@ def _read_entries(
     for ordinal, (start, stop) in enumerate(pairwise(boundaries), 1):
         match, after_opening = starts[start]
         ident = match["ident"] if numbered else f"3.{ordinal}"
-        label, body = _split_text(
-            match["rest"].strip(), colon_label=not numbered
-        )
+        label, body = _split_text(match["rest"].strip(), separator)
         text = "\n".join([body, *lines[after_opening:stop]]).strip()
         entries.append((ident, label, text))
     return entries
@@ -364,11 +361,13 @@ def _opening_paragraph(
     return " ".join(parts), index
 
 
-def _numbered_sentence_label(rest: str) -> bool:
-    """A plain 'Label. Body' heading can corroborate a neighbouring ID."""
+def _numbered_sentence_label(
+    rest: str, separator: re.Pattern = _SENTENCE_END_RE
+) -> bool:
+    """Check for a plain label and a description at the given boundary."""
     if rest.startswith("**"):
         return False
-    label, _ = _split_text(rest)
+    label, _ = _split_text(rest, separator)
     return bool(label and not _LABEL_COLON_RE.search(label))
 
 
@@ -384,7 +383,7 @@ def _label_led(text: str) -> bool:
     text = text.lstrip("*")
     return (
         text[:1].isupper()
-        and not _UNIT_RE.match(text)
+        and not _plain_unit_match(_UNIT_RE, text)
         and not _capital_unit_led(text)
     )
 
@@ -432,9 +431,23 @@ def _unit_opening(rest: str) -> bool:
     return not rest.startswith(("**", "A ")) and _capital_unit_led(rest)
 
 
+def _plain_unit_match(pattern: re.Pattern, text: str) -> Optional[re.Match]:
+    """Check the whole slash expression before treating its prefix as a unit."""
+    unit = pattern.match(text)
+    if unit and text.startswith("/", unit.end()):
+        word = text.split(maxsplit=1)[0]
+        if not _unit_word(word.rstrip(".,:;")):
+            return None
+        # Both initials can be unit symbols. In "V/F converter" or "S/H
+        # amplifier" the component noun supplies the rest of the name.
+        if _SLASH_COMPONENT_RE.match(text):
+            return None
+    return unit
+
+
 def _capital_unit_led(text: str) -> bool:
     """Recognise a unit or qualified unit, allowing shapes like "T-slot"."""
-    unit = _CAPITAL_UNIT_RE.match(text.lstrip("*"))
+    unit = _plain_unit_match(_CAPITAL_UNIT_RE, text.lstrip("*"))
     return bool(unit) and (
         not unit["modifier"] or unit.start("modifier") > 1
     )
@@ -460,18 +473,18 @@ def _explicit_intake_number(
     if not bold:
         # An established inventory can use unit-shaped labels such as
         # "pH compensation". Require a complete label before taking that ID.
-        if numbered_inventory and _numbered_sentence_label(rest):
+        if numbered_inventory and _numbered_sentence_label(rest, _NUMBERED_LABEL_END_RE):
             return True
         word = rest.split(maxsplit=1)[0]
         # A can open a numbered label ("A shield ring") or denote amperes.
-        if word != "A" and _UNIT_RE.match(rest):
+        if word != "A" and _plain_unit_match(_UNIT_RE, rest):
             return False
         if word != "A" and _capital_unit_led(rest):
             # "RPM governor: ..." can name a feature in a numbered list,
             # and so can "RPM governor." over its description. A lone
             # unit-led sentence ("RPM is the minimum speed.") is a note.
             return numbered_inventory and (
-                described or bool(_split_text(rest, colon_label=True)[0])
+                described or bool(_split_text(rest, _BULLET_LABEL_END_RE)[0])
             )
         if not rest[0].isupper():
             return False
@@ -561,10 +574,10 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                     plain_numbered_heading |= _explicit_intake_number(
                         entry, mixed=False
                     )
-                    plain_label_without_unit |= not _UNIT_RE.match(
-                        entry["rest"]
+                    plain_label_without_unit |= not _plain_unit_match(
+                        _UNIT_RE, entry["rest"]
                     )
-            elif _split_text(rest, colon_label=True)[0]:
+            elif _split_text(rest, _BULLET_LABEL_END_RE)[0]:
                 labelled_unnumbered_bullet = True
             continue
 
@@ -676,7 +689,7 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             if start not in bullet_starts:
                 stop = entry_starts[entry_starts.index(start) + 1]
             if entry["ident"] in named_ids or not (
-                _split_text(opening["rest"], colon_label=True)[0]
+                _split_text(opening["rest"], _BULLET_LABEL_END_RE)[0]
                 or any(line.strip() for line in lines[end:stop])
             ):
                 del numbered[start]
@@ -685,8 +698,12 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                 named_ids.add(entry["ident"])
 
     if numbered:
-        return _read_entries(lines, numbered, numbered=True)
-    return _read_entries(lines, bullets, numbered=False)
+        return _read_entries(
+            lines, numbered, numbered=True, separator=_NUMBERED_LABEL_END_RE
+        )
+    return _read_entries(
+        lines, bullets, numbered=False, separator=_BULLET_LABEL_END_RE
+    )
 
 
 def parse_features(
