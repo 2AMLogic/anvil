@@ -814,7 +814,14 @@ _AUDIT_CLEAN_LINE = re.compile(
     r"[*_`]*(?:\.[*_`]*)?(?:[ \t]+#+)?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
-_SECTION_HEADING = re.compile(r"^[ ]{0,3}(#{1,6})(?:[ \t]+([^\n]*))?$", re.MULTILINE)
+_SECTION_HEADING = re.compile(r"[ ]{0,3}(#{1,6})(?:[ \t]+([^\n]*))?")
+_SETEXT_UNDERLINE = re.compile(r"[ ]{0,3}(=+|-+)[ \t]*")
+# The paragraph above a Setext underline supplies the title. Exclude lines
+# that begin a quote, list, rule or fence, as well as indented code.
+_SETEXT_TITLE_LINE = re.compile(
+    rf"[ ]{{0,3}}(?!(?:>|{_MARKDOWN_LIST_MARKER}|(?:[-*_][ \t]*){{3,}}$|`{{3,}}|~{{3,}}))"
+    r"\S[^\n]*"
+)
 _VERDICT_HEADING = re.compile(
     r"[*_`]*(?:(current)[ \t]+)?verdict[*_`]*[ \t]*:?[ \t]*#*[ \t]*",
     re.IGNORECASE,
@@ -840,6 +847,32 @@ _FENCED_BLOCK = re.compile(
 AUDIT_NOT_CLEAN_FLAG_TYPE = "audit_not_clean"
 
 
+def _audit_section_headings(verdict_md: str) -> Iterator[tuple[int, int, str]]:
+    """Yield the offset, level and title of each ATX or Setext heading."""
+    offset = 0
+    paragraph_start = 0
+    paragraph: list[str] = []
+    for line in verdict_md.splitlines(keepends=True):
+        text = line.rstrip("\n")
+        atx = _SECTION_HEADING.fullmatch(text)
+        underline = _SETEXT_UNDERLINE.fullmatch(text)
+        if atx:
+            yield offset, len(atx.group(1)), atx.group(2) or ""
+            paragraph.clear()
+        elif underline:
+            if paragraph:
+                level = 1 if underline.group(1).startswith("=") else 2
+                yield paragraph_start, level, " ".join(paragraph)
+            paragraph.clear()
+        elif _SETEXT_TITLE_LINE.fullmatch(text):
+            if not paragraph:
+                paragraph_start = offset
+            paragraph.append(text.strip())
+        else:
+            paragraph.clear()
+        offset += len(line)
+
+
 def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
     """Yield nonhistorical sections with their inherited verdict priority."""
     historical, auxiliary, ordinary, verdict, current_verdict = range(5)
@@ -847,13 +880,13 @@ def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
     parents: list[tuple[int, int]] = []
     start = 0
     priority = ordinary
-    for index, heading in enumerate(_SECTION_HEADING.finditer(verdict_md)):
-        section = verdict_md[start:heading.start()]
+    for index, (heading_start, level, title) in enumerate(
+        _audit_section_headings(verdict_md)
+    ):
+        section = verdict_md[start:heading_start]
         if priority != historical:
             yield priority, section
-        start = heading.start()
-        level = len(heading.group(1))
-        title = heading.group(2) or ""
+        start = heading_start
         is_title = index == 0 and level == 1 and not section.strip()
         while parents and parents[-1][0] >= level:
             parents.pop()

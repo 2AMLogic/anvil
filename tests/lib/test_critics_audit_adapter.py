@@ -264,6 +264,37 @@ def test_cli_no_longer_skips_the_example_audit_sibling(capsys):
     assert "critics found: audit, review" in captured.out
 
 
+@pytest.mark.parametrize(
+    "headings",
+    [
+        ("## Previous audit", "## Current verdict"),
+        ("## Previous audit", "Current verdict\n---------------"),
+        ("Previous audit\n==============", "Current verdict\n==============="),
+        ("Previous audit\n--------------", "## Current verdict"),
+        ("## Previous audit", "Current\nverdict\n---------------"),
+    ],
+    ids=["atx", "setext-level-two", "setext-level-one", "mixed", "wrapped-setext"],
+)
+@pytest.mark.parametrize("clean", [False, True], ids=["flagged", "clean"])
+def test_cli_current_verdict_after_history(tmp_path, capsys, headings, clean):
+    chapter = tmp_path / MEMOIR_EXAMPLE_DIR.name
+    shutil.copytree(MEMOIR_EXAMPLE_DIR, chapter, symlinks=True)
+    audit_dir = chapter / "00-introduction.1.corpus-audit"
+    previous, current = headings
+    (audit_dir / "verdict.md").write_text(
+        f"{previous}\n\n**audit_clean: {json.dumps(not clean)}.**\n\n"
+        f"{current}\n\n**audit_clean: {json.dumps(clean)}.**\n",
+        encoding="utf-8",
+    )
+
+    assert main([str(chapter / "00-introduction.1")]) == 0
+    captured = capsys.readouterr()
+    assert "skipping unparsable critic dir" not in captured.err
+    assert "critics found: audit, corpus-audit, review" in captured.out
+    assert "41 / 41" in captured.out
+    assert f"verdict (aggregate()): {'ADVANCE' if clean else 'BLOCK'}" in captured.out
+
+
 # ---------------------------------------------------------------------------
 # Prose spellings and read order
 # ---------------------------------------------------------------------------
@@ -394,8 +425,18 @@ def test_later_sections_do_not_override_the_current_verdict(tmp_path):
         "## Current verdict\nPending verification.\n\n## Previous audit",
         "# Previous audit\n\n## Current verdict",
         "## Notes\n\n### Audit history\n\n#### Verdict",
+        "Previous audit\n==============\n\n## Current verdict",
+        "Current verdict\n---------------\nPending verification.\n\n"
+        "Previous audit\n--------------",
+        "## Previous audit\n\n---",
+        "## Previous audit\n\n> Current verdict\n---------------",
+        "## Previous audit\n\n```markdown\nCurrent verdict\n---------------\n```",
     ],
-    ids=["pending-with-history", "historical-document", "history-inside-notes"],
+    ids=[
+        "pending-with-history", "historical-document", "history-inside-notes",
+        "setext-historical-document", "setext-pending-with-history",
+        "standalone-rule", "quoted-heading", "fenced-heading",
+    ],
 )
 def test_history_alone_is_a_missing_audit_verdict(tmp_path, headings, previous):
     critic_dir = _write_audit_dir(
