@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import re
 import os
+import stat
 import sys
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -217,6 +218,34 @@ class TexInclude:
     key: Tuple[Path, ...]
 
 
+def _resolve_child(target: str, parent: TexInclude, job_dir: Path) -> Optional[TexInclude]:
+    """Locate one include, keeping its written path independent of its display name."""
+    directory = parent.file.parent
+    candidates = _candidate_paths(target, directory, job_dir)
+    for path in candidates:
+        try:
+            if stat.S_ISREG(path.stat().st_mode):
+                break
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    else:
+        return None
+
+    real = path.resolve()
+    if path == candidates[0]:
+        return TexInclude(_simplify_path(path), real, (path,))
+
+    # Found beside the including file: project the name beside the includer's
+    # name, but simplify ".." only against the directory actually traversed.
+    relative = path.relative_to(directory)
+    name = (
+        _simplify_path(path)
+        if parent.name.parent == directory
+        else parent.name.parent / _simplify_path(relative, directory)
+    )
+    return TexInclude(name, real, (*parent.key, relative))
+
+
 def _name_includes(reached: List[TexInclude]) -> List[Tuple[Path, Path]]:
     """Return ``(name, real)`` pairs, telling apart files that share a name.
 
@@ -251,10 +280,9 @@ class ResolvedTex:
             children, recursively). Every entry is an existing file on
             disk. De-duplicated: a file included twice appears once, at its
             first-seen position (the cycle/repeat guard).
-        missing: ``(target, including_file)`` pairs for every
-            ``\input``/``\include`` whose resolved path does not exist on
-            disk — surfaced, never raised. A non-empty ``missing`` list is
-            useful reviewer signal (a dangling include is a broken document).
+        missing: ``(target, including_file)`` pairs for includes that could
+            not be located or read. The target is spelled as written in
+            the including file.
         body: The concatenated text of every file in ``files``, in order,
             joined by a single newline. This is the reviewable document —
             the master PLUS its resolved children — for scoring,
@@ -321,59 +349,44 @@ def resolve_tex_inputs(
     ancestors: set = set()  # real files on the current include chain
     reached: Dict[Tuple[Path, ...], TexInclude] = {}
 
-    def walk(path: Path, name: Path, key: Tuple[Path, ...]) -> None:
-        # ``path`` is where the file is read from and ``real`` identifies it;
-        # ``name`` is the include path it was reached under.
-        real = path.resolve()
-        if key in expanded:
-            return
+    def walk(include: TexInclude) -> bool:
+        """Walk a reached include. Return False when its file cannot be read."""
+        if include.key in expanded:
+            return True
+        real = include.file
         first = real not in texts
         if first:
             try:
                 texts[real] = real.read_text(encoding=encoding, errors=errors)
             except OSError:
-                # Unreadable file that nonetheless exists — treat like a
-                # missing target for robustness (never crash the resolver).
                 texts[real] = None
-                result.missing.append((str(real), str(path)))
-                return
-            result.files.append(real)
+            else:
+                result.files.append(real)
         if texts[real] is None:
-            return
-        reached.setdefault(key, TexInclude(name, real, key))
+            return False
+        reached.setdefault(include.key, include)
         if real in ancestors:
             # Cycle guard: two files \input-ing each other stop here.
-            return
-        expanded.add(key)
+            return True
+        expanded.add(include.key)
         ancestors.add(real)
         # Reuse the cached text while walking each include relationship:
         # two aliases of the same file can give its children distinct keys.
         for target in _extract_targets(texts[real]):
-            candidates = _candidate_paths(target, real.parent, job_dir)
-            hit = next((c for c in candidates if c.is_file()), None)
-            if hit is None:
-                if first:
-                    result.missing.append((target, str(real)))
+            try:
+                child = _resolve_child(target, include, job_dir)
+            except OSError:
+                child = None
+            if child is not None and walk(child):
                 continue
-            if hit == candidates[0]:
-                child_name = _simplify_path(hit)
-                walk(hit, child_name, (child_name,))
-                continue
-            # Found beside the including file: name it beside that file's
-            # include path, not its backing directory.
-            relative = hit.relative_to(real.parent)
-            beside = _simplify_path(relative, real.parent)
-            child_name = (
-                _simplify_path(hit)
-                if name.parent == real.parent
-                else name.parent / beside
-            )
-            # Keep the target spelling in the key: retargeting an include
-            # can change which of its dot-dot segments may be simplified.
-            walk(hit, child_name, (*key, relative))
+            if first:
+                result.missing.append((target, str(real)))
         ancestors.discard(real)
+        return True
 
-    walk(master, master, (master,))
+    root = TexInclude(master, master.resolve(), (master,))
+    if not walk(root):
+        result.missing.append((str(root.file), str(master)))
     result.include_sources = list(reached.values())
     result.includes = _name_includes(result.include_sources)
     result.body = "\n".join(texts[f] for f in result.files)

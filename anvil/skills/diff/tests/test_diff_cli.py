@@ -872,6 +872,20 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
         self.assertRegex(block, r"<del>[^<]*provisional")
         self.assertRegex(block, r"<ins>[^<]*confirmed")
 
+    def test_job_relative_include_stays_paired_when_directory_becomes_link(self) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            for n in (1, 2):
+                version = thread / f"acme.{n}"
+                _write_tex(version / "main.tex", "\\input{sections/tables/../results}\n")
+                _write_tex(version / "sections/results.tex", "Same results.\n")
+            (thread / "acme.1/sections/tables").mkdir()
+            (thread / "acme.2/sections/data").mkdir()
+            (thread / "acme.2/sections/tables").symlink_to("data", target_is_directory=True)
+            page = self._page(thread)
+
+        self.assertIn(f"{self.IDENTICAL} · 2 files compared", page)
+
     def test_swapped_section_directories_pair_their_children_by_include_path(
         self,
     ) -> None:
@@ -1248,6 +1262,38 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
         before = page.split("Sources not compared (before)")[1].split("</div>")[0]
         self.assertIn("sections/results", before)
         self.assertIn("main.tex", before)
+
+    def test_inaccessible_include_reports_its_site_and_compares_readable_sections(self) -> None:
+        from unittest import mock
+
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            self._versions(thread)
+            for n in (1, 2):
+                version = thread / f"acme.{n}"
+                _write_tex(
+                    version / "main.tex",
+                    "\\input{private/detail}\n\\input{sections/results}\n",
+                )
+                _write_tex(version / "private/detail.tex", "Other detail.\n")
+            child = thread / "acme.1/private/detail.tex"
+            for method in ("stat", "open"):
+                original = getattr(Path, method)
+
+                def deny_child(path, *args, **kwargs):
+                    if path == child:
+                        raise PermissionError(str(child))
+                    return original(path, *args, **kwargs)
+
+                with self.subTest(method=method), mock.patch.object(Path, method, deny_child):
+                    page = self._page(thread)
+                    before = page.split("Sources not compared (before)")[1].split("</div>")[0]
+                    self.assertIn("private/detail — included from main.tex", before)
+                    self.assertNotIn("Sources not compared (after)", page)
+                    self.assertIn("comparison incomplete", page)
+                    block = self._file_block(page, "sections/results.tex")
+                    self.assertIn("<del>provisional.</del>", block)
+                    self.assertIn("<ins>confirmed.</ins>", block)
 
     def test_section_only_the_newer_version_reaches_is_marked_added(self) -> None:
         with TemporaryDirectory() as td:

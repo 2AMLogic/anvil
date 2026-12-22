@@ -102,11 +102,10 @@ that changed (issue #1663). So when both version dirs resolve to a
   line numbers — an edit appears under the name of the section it was
   made in, at that section's line. The verdict line counts the files:
   `word-level diff (side-by-side) · 4 files compared, 1 changed`.
-- An `\input` with no file behind it is listed at the top of the page
-  under its own side ("Sources not compared (before)") and the verdict
-  ends `— comparison incomplete`: the missing section was never
-  compared, so the page cannot call the papers identical — not even
-  when every file it could read matches.
+- When a section is missing or unreadable, the page lists the written
+  `\input` target and its including file under the affected side
+  ("Sources not compared (before)" or "(after)"). The readable sections
+  are compared and the verdict ends `— comparison incomplete`.
 - A single-file paper (no includes) gets the ordinary one-file page and
   verdict.
 

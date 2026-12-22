@@ -378,7 +378,7 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
     unresolved = tuple(
         f"{target} — included from "
         f"{_version_relative(names.get(Path(including), Path(including)), version_dir)} — "
-        "not found on this side, not compared"
+        "unavailable on this side, not compared"
         for target, including in resolved.missing
     )
     return TexTree(sources=sources, unresolved=unresolved)

@@ -89,8 +89,8 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   by their include relationships on both sides
   (`sections/primary.tex > results.tex`). A file reached
   on one side only is kept, against nothing; a `.tex` file the master
-  does not reach is not compared. An `\input` with no file behind it is
-  recorded on that side.
+  does not reach is not compared. If an include cannot be located or
+  read, record its written target and the including file on that side.
 
 ### 2. Read + diff
 
@@ -176,11 +176,10 @@ than dropped (#1651). Then:
   overlay for that critic sibling is simply omitted (see step 3).
 - **Zero rhetoric-lint findings** — the lint overlay section is simply
   absent from the rendered page; not an error.
-- **Unresolved `\input` in a TeX thread** — not an error either: the page
-  is written (exit `0`) with the missing include listed at the top under
-  its side, "Sources not compared (before)" or "(after)", and the verdict
-  line ends `— comparison incomplete` rather than calling the papers
-  identical. A master that cannot be read at all is a clean
+- **Unresolved `\input` in a TeX thread** — the page compares the
+  readable files (exit `0`) and lists each missing or unreadable include
+  under "Sources not compared (before)" or "(after)". The verdict ends
+  `— comparison incomplete`. A master that cannot be read at all is a clean
   `VersionPairError` (exit 1), like a missing body file. Invalid UTF-8
   bytes in a master or section are replaced with U+FFFD during both
   include resolution and comparison, so the remaining text is still diffed.
