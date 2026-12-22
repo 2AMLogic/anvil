@@ -469,11 +469,13 @@ _MEMO_FLAG_NOT_RAISED = re.compile(
 # field's value. A period after a whole number can end a sentence.
 _MEMO_THRESHOLD_GAP = r"[\s`*_]*"
 _MEMO_THRESHOLD_POINTS = rf"(?P<value>\d+)(?!\d|\.\d|{_MEMO_THRESHOLD_GAP}%)"
-# ``is`` needs an operator or a fraction after it: a bare number there is
-# too often ordinary prose.
+# ``is`` accepts a comparison, a fraction, or a value with a points unit.
+_MEMO_THRESHOLD_UNIT_VALUE = (
+    rf"\d+\b{_MEMO_THRESHOLD_GAP}(?:/{_MEMO_THRESHOLD_GAP}\d|points?\b)"
+)
 _MEMO_THRESHOLD_SEPARATOR = (
     rf"(?::(?:{_MEMO_THRESHOLD_GAP}(?:≥|>=))?|≥|>="
-    rf"|is\b{_MEMO_THRESHOLD_GAP}(?:≥|>=|(?=\d+{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d)))"
+    rf"|is\b{_MEMO_THRESHOLD_GAP}(?:≥|>=|(?={_MEMO_THRESHOLD_UNIT_VALUE})))"
 )
 _MEMO_THRESHOLD_LABEL_FIRST = re.compile(
     r"(?<!\w)[*_`]*(?:advance|audit[-\s]?grade|general-work|customer-facing)\s+threshold"
@@ -490,11 +492,15 @@ _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
     rf"(?!{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}\d)",
     re.IGNORECASE,
 )
-# A second tier sharing one label: ``≥35 for general work or ≥39 for ...``.
-_MEMO_THRESHOLD_ALTERNATIVE = re.compile(
-    rf"(?:(?:\bor\b{_MEMO_THRESHOLD_GAP}(?:(?:≥|>=){_MEMO_THRESHOLD_GAP})?)"
-    rf"|(?:(?:\band\b|\bvs\b\.?|[,;/]){_MEMO_THRESHOLD_GAP}(?:≥|>=){_MEMO_THRESHOLD_GAP}))"
-    rf"{_MEMO_THRESHOLD_POINTS}",
+# An alternative shares the original label until the field ends. Match
+# alternatives before boundaries so ``; ≥39`` can continue a tier list.
+_MEMO_THRESHOLD_FIELD_TOKEN = re.compile(
+    rf"(?:(?:\bor\b|\band\b|\bvs\b\.?|[,;/]){_MEMO_THRESHOLD_GAP}(?:≥|>=){_MEMO_THRESHOLD_GAP}"
+    # A plain ``or 39`` can end the field or carry a tier qualifier or a unit.
+    rf"|\bor\b{_MEMO_THRESHOLD_GAP}(?=\d+{_MEMO_THRESHOLD_GAP}"
+    rf"(?:(?:points?|for|to)\b|[/(),;|.!?·—]|$)))"
+    rf"{_MEMO_THRESHOLD_POINTS}"
+    r"|[();|·—]|[.!?](?=[`*_]*(?:\s|$))",
     re.IGNORECASE,
 )
 # A bare threshold can annotate a complete field, as in AX101's
@@ -581,6 +587,22 @@ def parse_memo_verdict_total(text: str) -> Tuple[Optional[int], Optional[int]]:
     return int(m.group(1)), int(m.group(2))
 
 
+def _memo_threshold_field_values(line: str, match: re.Match[str]) -> Iterable[int]:
+    """Yield a cutoff and any alternatives within the same prose field."""
+    yield int(match["value"])
+    depth = 0
+    for token in _MEMO_THRESHOLD_FIELD_TOKEN.finditer(line, match.end()):
+        if token[0] == "(":
+            # A tier can have a parenthetical qualifier before the next tier.
+            depth += 1
+        elif token[0] == ")" and depth:
+            depth -= 1
+        elif depth == 0:
+            if token["value"] is None:
+                break
+            yield int(token["value"])
+
+
 def parse_memo_verdict_threshold(text: str) -> Optional[int]:
     """Parse an explicitly stated numeric advance threshold from verdict.md.
 
@@ -605,17 +627,11 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
         annotation_starts.extend(m.end() for m in _MEMO_SCORE_FIELD.finditer(line))
         for pattern in (_MEMO_THRESHOLD_LABEL_FIRST, _MEMO_THRESHOLD_NUMBER_FIRST):
             for match in pattern.finditer(line):
-                values.add(int(match.group("value")))
+                values.update(_memo_threshold_field_values(line, match))
                 annotation_starts.append(match.end())
-                values.update(
-                    int(other.group("value"))
-                    for other in _MEMO_THRESHOLD_ALTERNATIVE.finditer(
-                        line, match.end()
-                    )
-                )
         for start in annotation_starts:
             while match := _MEMO_BARE_THRESHOLD.match(line, start):
-                values.add(int(match.group("value")))
+                values.update(_memo_threshold_field_values(line, match))
                 start = match.end()
     if len(values) != 1:
         return None

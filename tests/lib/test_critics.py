@@ -846,13 +846,44 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
             Verdict.REVISE,
         ),
         (
+            "**Total: 40 / 44** (threshold ≥35 for general work or ≥39 for customer-facing work).",
+            44,
+            Verdict.REVISE,
+        ),
+        ("**Total: 40 / 44** (threshold ≥35 or 39).", 44, Verdict.REVISE),
+        (
             "**Total: 40 / 44**\nAdvance threshold: ≥35 (general), ≥39 (customer-facing).",
             44,
             Verdict.REVISE,
         ),
+        (
+            "**Total: 40 / 44**. Advance threshold: ≥39. A quorum of 4 or 5 reviewers is required.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44** (threshold ≥39, with a quorum of 4 or 5 reviewers).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44** (advance threshold ≥39), with a quorum of 4 or 5 reviewers.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44**. Advance threshold: ≥39 (a quorum of 4 or 5 reviewers also applies).",
+            39,
+            Verdict.ADVANCE,
+        ),
         ("**Total: 40 / 44**\n(≥ 39/44 advance threshold)", 39, Verdict.ADVANCE),
         (
             "**Total: 40 / 44**\nThe advance threshold is **≥39/44** (customer-facing tier).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44**. The advance threshold is 39 points.",
             39,
             Verdict.ADVANCE,
         ),
@@ -868,7 +899,10 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
     ],
     ids=[
         "quorum", "same-line-quorum", "score-and-quorum", "conflicting-annotations",
-        "dimension-score", "tiers-or", "tiers-comma", "number-first-fraction", "is-fraction",
+        "dimension-score", "tiers-or", "bare-tiers-or", "bare-tiers-with-one-operator", "tiers-comma",
+        "quorum-in-next-sentence", "quorum-in-annotation", "quorum-after-annotation",
+        "quorum-in-qualifier",
+        "number-first-fraction", "is-fraction", "is-points",
         "colon-unicode", "colon-ascii", "adjacent-lines", "same-line-fields", "sentence-period",
     ],
 )
@@ -1573,6 +1607,8 @@ def test_parse_memo_verdict_threshold_number_first():
         # Only whole points count as a cutoff.
         "advance threshold ≥80%",
         "advance threshold: 39.5.",
+        "advance threshold is 39.5 points",
+        "advance threshold is 39",
         "39.5 advance threshold",
     ],
 )
