@@ -76,7 +76,7 @@ anvil/lib/
   project_brief/               Typed parser package for project-level BRIEF.md (#285, #1124).
   project_detect.py            Project shape detection (#297, #407).
   project_discovery.py         Project-as-thread-root discovery (#284, #295).
-  prose_diff.py                Word-level prose diff engine + HTML renderer (#925).
+  prose_diff.py                Word-level prose diff engine + HTML renderer (#925), single- or multi-file (#1663).
   provenance_anchor.py         Deterministic provenance.md anchor-drift advisory (#868).
   render_gate/                 Deterministic render-gate for paginated artifacts (#1129).
   revise_consistency.py        Deterministic stale-token sweep for `*-revise`.

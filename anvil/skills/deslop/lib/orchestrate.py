@@ -99,6 +99,11 @@ DEFAULT_CRITIC_TAG = "critic"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
+# A suffixed thread name must leave room, within the usual 255-byte filename
+# limit, for the longest name derived from it: ``<name>.<n>.critic``. Slugs
+# are ASCII, so characters and bytes are the same count.
+_MAX_SUFFIXED_NAME = 255 - len(f".999.{DEFAULT_CRITIC_TAG}")
+
 
 def slugify(label: str) -> str:
     """Derive a filesystem-safe thread slug from an ingested item's label."""
@@ -108,10 +113,28 @@ def slugify(label: str) -> str:
 
 
 def init_thread(scratch_root: Union[str, Path], slug: str) -> Path:
-    """Create (or reuse) the scratchpad thread directory ``<scratch_root>/<slug>/``."""
-    thread_dir = Path(scratch_root) / slug
-    thread_dir.mkdir(parents=True, exist_ok=True)
-    return thread_dir
+    """Create a scratchpad thread directory no earlier item has used.
+
+    The first thread for a slug is ``<scratch_root>/<slug>/``. When that
+    path already exists — an earlier item in a multi-input run derived the
+    same basename slug, or a kept ``--scratch`` root holds an earlier run —
+    the next free name is taken instead (``<slug>-2``, ``<slug>-3``, ...),
+    so two inputs never share a thread and overwrite each other's
+    ``emit/`` deliverables (issue #1674). A long slug is shortened to fit
+    the suffix, so use the returned path's name rather than ``slug``.
+    """
+    root = Path(scratch_root)
+    root.mkdir(parents=True, exist_ok=True)
+    thread_dir = root / slug
+    suffix = 2
+    while True:
+        try:
+            thread_dir.mkdir()
+            return thread_dir
+        except FileExistsError:
+            tail = f"-{suffix}"
+            thread_dir = root / f"{slug[:_MAX_SUFFIXED_NAME - len(tail)]}{tail}"
+            suffix += 1
 
 
 def version_dir_name(thread_dir: Path, n: int) -> str:
