@@ -954,6 +954,10 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
     ],
 )
 def test_legacy_threshold_fields_feed_aggregate(tmp_path, verdict_md, cutoff, verdict):
+    _assert_legacy_threshold_aggregate(tmp_path, verdict_md, cutoff, verdict)
+
+
+def _assert_legacy_threshold_aggregate(tmp_path, verdict_md, cutoff, verdict):
     review_dir = tmp_path / "ax101.1.review"
     shutil.copytree(_REPO_ROOT / _DATASHEET_EXAMPLE, review_dir)
     (review_dir / "verdict.md").write_text(verdict_md)
@@ -963,6 +967,58 @@ def test_legacy_threshold_fields_feed_aggregate(tmp_path, verdict_md, cutoff, ve
     result = aggregate([review])
     assert (review.total, review.threshold, review.verdict) == (40, cutoff, verdict)
     assert (result.total, result.threshold, result.verdict) == (40, cutoff, verdict)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "Advance threshold: 3 of 9 reviewers.",
+        "Decision: advance: false (threshold ≥3 of 5 reviewers).",
+        "Advance threshold: 35 percent.",
+        "Advance threshold: 35 (general) / 39 (customer-facing).",
+        "Advance threshold: 35 for general; 39 for customer-facing.",
+        "Advance threshold: 35–39 points depending on tier.",
+        # Unit validation applies to every separator and to fractions.
+        "Advance threshold ≥3 reviewers.",
+        "Advance threshold is ≥35 percent.",
+        "Advance threshold: 3/9 reviewers.",
+        "Advance threshold: **35** percent.",
+        "Decision: advance: false (threshold >=35 percent).",
+        "Advance threshold: 35-39 points.",
+        "Advance threshold is 35 to 39 points.",
+        "Advance threshold: 35 (general); ≥39 (customer-facing).",
+        "(35–39 advance threshold)",
+        "(35; 39 advance threshold)",
+        "(35—39 advance threshold)",
+        "Advance threshold: 35–39 percent.",
+        "Advance threshold: 35–39.5 points.",
+        "Advance threshold: 3 (reviewers).",
+        "Advance threshold: 35 (percent).",
+        "(3 of 9 advance threshold)",
+    ],
+)
+def test_legacy_threshold_non_point_or_ambiguous_fields_fall_back(tmp_path, field):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, f"**Total: 40 / 44**\n{field}", 44, Verdict.REVISE
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "Advance threshold: 39/44.",
+        "Decision: advance: true (threshold ≥39/44).",
+        "Advance threshold is 39 points; 4 (quorum of reviewers).",
+        "Advance threshold: **39** points, 4 reviewers required.",
+        "4 reviewers; ≥39 advance threshold.",
+        "Advance threshold: 39, 4 (reviewers needed).",
+        "Advance threshold: 39/44 points.",
+    ],
+)
+def test_legacy_threshold_point_fields_with_other_numbers(tmp_path, field):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, f"**Total: 40 / 44**\n{field}", 39, Verdict.ADVANCE
+    )
 
 
 def test_legacy_memo_adapter_null_scores(tmp_path):

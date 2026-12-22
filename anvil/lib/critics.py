@@ -468,29 +468,34 @@ _MEMO_FLAG_NOT_RAISED = re.compile(
 # Match within one Markdown line, so a label cannot borrow the previous
 # field's value. A period after a whole number can end a sentence.
 _MEMO_THRESHOLD_GAP = r"[\s`*_]*"
-_MEMO_THRESHOLD_POINTS = rf"(?P<value>\d+)(?!\d|\.\d|{_MEMO_THRESHOLD_GAP}%)"
-# ``is`` accepts a comparison, a fraction, a value with a points unit, or a
-# whole value that ends the clause or is qualified by ``for``.
-_MEMO_THRESHOLD_UNIT_VALUE = (
-    rf"\d+\b{_MEMO_THRESHOLD_GAP}(?:/{_MEMO_THRESHOLD_GAP}\d|points?\b)"
+# Consume a whole numerator and its optional point-pool denominator together.
+# The trailing guard prevents backtracking into an invalid fraction.
+_MEMO_THRESHOLD_POINTS = (
+    r"(?P<value>\d+)(?!\d|\.\d)"
+    rf"(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+(?!\d|\.\d))?"
+    rf"(?!{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d)"
 )
-_MEMO_THRESHOLD_CLAUSE_VALUE = (
-    r"\d+(?=[`*_]*(?:[.!?][`*_]*(?:\s|$)|\s*[(),;|]|\s+for\b|\s*$))"
+# After a point value, accept only field punctuation, a points unit or a
+# tier qualifier. This excludes counts ("3 of 9 reviewers"), percentages
+# and other units consistently for every label-first spelling.
+_MEMO_THRESHOLD_POINT_END = (
+    rf"(?!{_MEMO_THRESHOLD_GAP}\(\s*(?:%|percent\b|reviewers?\b|votes?\b|of\s+\d))"
+    rf"(?={_MEMO_THRESHOLD_GAP}(?:$|[(),;/|.!?·–—-]"
+    r"|(?:points?|for|or|and|vs|to|customer-facing|general(?:-work)?|audit[-\s]?grade)\b"
+    r"|does\s+not\s+apply\b))"
 )
 _MEMO_THRESHOLD_SEPARATOR = (
-    rf"(?::(?:{_MEMO_THRESHOLD_GAP}(?:≥|>=))?|≥|>="
-    rf"|is\b{_MEMO_THRESHOLD_GAP}(?:≥|>=|(?={_MEMO_THRESHOLD_UNIT_VALUE})"
-    rf"|(?={_MEMO_THRESHOLD_CLAUSE_VALUE})))"
+    rf"(?:(?::|is\b){_MEMO_THRESHOLD_GAP}(?:≥|>=)?|≥|>=)"
 )
 _MEMO_THRESHOLD_LABEL_FIRST = re.compile(
     r"(?<!\w)[*_`]*(?:advance|audit[-\s]?grade|general-work|customer-facing)\s+threshold"
-    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
+    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}"
+    rf"{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}",
     re.IGNORECASE,
 )
 _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
     # In ``39/44`` the cutoff is the numerator; never start after the slash.
-    rf"(?<![\w./])(?<!/ ){_MEMO_THRESHOLD_POINTS}"
-    rf"(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?{_MEMO_THRESHOLD_GAP}"
+    rf"(?<![\w./])(?<!/ ){_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_GAP}"
     # A preceding comparison can describe a cutoff (``< 35 advance threshold``).
     # A comparison after the number would instead compare a score to the cutoff.
     r"(?:advance|audit[-\s]?grade)\s+threshold_{0,2}\b"
@@ -499,24 +504,32 @@ _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
     re.IGNORECASE,
 )
 # An alternative shares the original label until the field ends. Match
-# alternatives before boundaries so ``; ≥39`` can continue a tier list.
+# alternatives before boundaries so semicolons and slashes can continue a
+# tier list. A numeric fraction has already been consumed as one value.
+_MEMO_THRESHOLD_JOINER = r"\bor\b|\band\b|\bvs\b\.?|\bto\b|[,;/–—-]"
+_MEMO_THRESHOLD_RANGE_TAIL = re.compile(
+    rf"{_MEMO_THRESHOLD_GAP}(?:[-–]|to\b){_MEMO_THRESHOLD_GAP}\d",
+    re.IGNORECASE,
+)
 _MEMO_THRESHOLD_FIELD_TOKEN = re.compile(
-    rf"(?:(?:\bor\b|\band\b|\bvs\b\.?|[,;/]){_MEMO_THRESHOLD_GAP}(?:≥|>=){_MEMO_THRESHOLD_GAP}"
-    # Plain numbers in a tier list can end the field or carry a qualifier or unit.
-    # A slash can be part of a fraction and a semicolon can end the field.
-    rf"|(?:\bor\b|\band\b|\bvs\b\.?|,){_MEMO_THRESHOLD_GAP}(?=\d+{_MEMO_THRESHOLD_GAP}"
-    rf"(?:(?:points?|for|to)\b|[/(),;|.!?·—]|$)))"
-    rf"{_MEMO_THRESHOLD_POINTS}"
+    rf"(?:{_MEMO_THRESHOLD_JOINER}){_MEMO_THRESHOLD_GAP}(?:≥|>=)?{_MEMO_THRESHOLD_GAP}"
+    rf"{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}"
+    # A new count field such as "; 4 (quorum of reviewers)" is independent.
+    rf"(?!{_MEMO_THRESHOLD_GAP}\(\s*(?:a\s+)?quorum\b)"
     r"|[();|·—]|[.!?](?=[`*_]*(?:\s|$))",
     re.IGNORECASE,
+)
+# A number-first match must not consume the second number in a count.
+_MEMO_THRESHOLD_COUNT_PREFIX = re.compile(
+    rf"\d+{_MEMO_THRESHOLD_GAP}of{_MEMO_THRESHOLD_GAP}$", re.IGNORECASE
 )
 # A number-first label (``≥35 or ≥39 advance threshold``) can follow the
 # first of its alternatives, which a scan from the label would not see.
 _MEMO_THRESHOLD_PRECEDING = re.compile(
     rf"(?<![\w./])(?<!/ )(?P<marker>(?:≥|>=|[(\[]){_MEMO_THRESHOLD_GAP})?"
-    rf"(?P<value>\d+)(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?"
-    r"[^();|,\d.!?·—]*(?:\([^()]*\)\s*)?"
-    rf"(?P<joiner>\bor\b|\band\b|\bvs\b\.?|[,/]){_MEMO_THRESHOLD_GAP}"
+    rf"{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}"
+    r"[^();|,\d.!?·–—]*(?:\([^()]*\)\s*)?"
+    rf"(?P<joiner>{_MEMO_THRESHOLD_JOINER}){_MEMO_THRESHOLD_GAP}"
     rf"(?:(?:≥|>=){_MEMO_THRESHOLD_GAP})?$",
     re.IGNORECASE,
 )
@@ -533,7 +546,7 @@ _MEMO_SCORE_FIELD = re.compile(
 _MEMO_BARE_THRESHOLD = re.compile(
     r"(?:^|[\s`*_)]*[(,;|])"
     rf"{_MEMO_THRESHOLD_GAP}threshold{_MEMO_THRESHOLD_GAP}(?:≥|>=)"
-    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
+    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}",
     re.IGNORECASE,
 )
 
@@ -604,8 +617,11 @@ def parse_memo_verdict_total(text: str) -> Tuple[Optional[int], Optional[int]]:
     return int(m.group(1)), int(m.group(2))
 
 
-def _memo_threshold_field_values(line: str, match: re.Match[str]) -> Iterable[int]:
-    """Yield a cutoff and any alternatives within the same prose field."""
+def _memo_threshold_field_values(line: str, match: re.Match[str]) -> Iterable[Optional[int]]:
+    """Yield point cutoffs, or None for a range without a selected cutoff."""
+    if _MEMO_THRESHOLD_RANGE_TAIL.match(line, match.end()):
+        yield None
+        return
     yield int(match["value"])
     depth = 0
     opened_at = 0
@@ -638,10 +654,10 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
     Returns ``None`` when no cutoff is stated, and when the text states two
     different ones — which applies is not decided here, so the caller keeps
     its fallback. Prose that merely uses the word ``threshold`` (another
-    kind of threshold, an identifier, a heading), a decimal and a
-    percentage all read as "not stated".
+    kind of threshold, an identifier, a heading), ranges, decimals,
+    percentages and reviewer counts all read as "not stated".
     """
-    values: set[int] = set()
+    values: set[Optional[int]] = set()
     for line in text.splitlines():
         line = line.lstrip()
         # Try bare annotations only at the start or directly after a known
@@ -653,6 +669,11 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
             for match in pattern.finditer(line):
                 # Skip cutoff matches that consume a number from a score field.
                 if any(field.start() <= match.start() < field.end() for field in score_fields):
+                    continue
+                if (
+                    pattern is _MEMO_THRESHOLD_NUMBER_FIRST
+                    and _MEMO_THRESHOLD_COUNT_PREFIX.search(line[: match.start("value")])
+                ):
                     continue
                 values.update(_memo_threshold_field_values(line, match))
                 annotation_starts.append(match.end())
