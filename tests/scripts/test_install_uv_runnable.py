@@ -206,7 +206,7 @@ def test_install_produces_consumer_pyproject_toml(tmp_path: Path) -> None:
         )
     # Extras the installer mirrors must carry the same pins as source (#1461).
     # Only extras present on both sides are compared (#947 deliberately omits
-    # image_lint/html/dev); a consumer-only extra is an error.
+    # image_lint and dev); a consumer-only extra is an error.
     source_extras = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"][
         "optional-dependencies"
     ]
