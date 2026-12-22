@@ -181,8 +181,8 @@ usable page with that section simply omitted — never an exception. See
     `--no-review-overlay`), reached by its own name or through a
     `.latest` pin. A directory linked from a protected tree is also
     protected, including when `--out` uses its storage path directly.
-    In TeX comparisons this also protects included files outside the
-    version directories.
+    In TeX comparisons this also protects external includes, even when
+    the viewer cannot read the chapter.
   - `deslop` — the origin file, `emit/cleaned.txt` and
     `emit/rationale.md` (the rationale slot is protected even when the
     run has no rationale).

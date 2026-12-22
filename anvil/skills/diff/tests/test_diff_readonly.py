@@ -264,7 +264,10 @@ def _assert_refused(
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_versions_mode_protects_external_tex_includes(tmp_path: Path, side: str) -> None:
+@pytest.mark.parametrize("readable", [True, False], ids=["readable", "unreadable"])
+def test_versions_mode_protects_external_tex_includes(
+    tmp_path: Path, side: str, readable: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     for number, name in enumerate(("left", "right"), start=1):
         version = tmp_path / f"acme.{number}"
         version.mkdir()
@@ -273,12 +276,46 @@ def test_versions_mode_protects_external_tex_includes(tmp_path: Path, side: str)
 
     args = ["versions", str(tmp_path), "acme", "--no-serve", "--out"]
     section = tmp_path / f"{side}.tex"
+    alias = tmp_path / "chapter-link.html"
+    alias.hardlink_to(section)
+    if not readable:
+        read_text = Path.read_text
+
+        def deny_chapter_read(path, *args, **kwargs):
+            if path == section:
+                raise PermissionError(str(path))
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", deny_chapter_read)
+
     before = _snapshot(tmp_path)
-    _assert_refused(_run([*args, str(section)]), names=section, root=tmp_path, before=before)
+    for destination in (section, alias):
+        _assert_refused(
+            _run([*args, str(destination)]), names=section, root=tmp_path, before=before
+        )
 
     report = tmp_path / "report.html"
     assert _run([*args, str(report)])[0] == 0
-    assert f"../{side}.tex" in report.read_text(encoding="utf-8")
+    html = report.read_text(encoding="utf-8")
+    assert html.startswith("<!DOCTYPE html>")
+    if readable:
+        assert f"../{side}.tex" in html
+    else:
+        assert "comparison incomplete" in html
+        assert f"../{side} — included from main.tex" in html
+
+
+def test_external_include_below_a_regular_file_allows_separate_report(tmp_path: Path) -> None:
+    (tmp_path / "chapters").write_text("Chapter index\n", encoding="utf-8")
+    for number in (1, 2):
+        version = tmp_path / f"acme.{number}"
+        version.mkdir()
+        (version / "main.tex").write_text("\\input{../chapters/results}\n", encoding="utf-8")
+
+    report = tmp_path / "report.html"
+    rc, _, err = _run(["versions", str(tmp_path), "acme", "--no-serve", "--out", str(report)])
+    assert rc == 0, err
+    assert "comparison incomplete" in report.read_text(encoding="utf-8")
 
 
 def _files_pair(root: Path) -> Tuple[Path, Path]:

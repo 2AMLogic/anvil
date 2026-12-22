@@ -323,11 +323,11 @@ def main(argv: Optional[list] = None) -> int:
             left_tree = sources.resolve_tex_tree(left_version, left_file)
             right_tree = sources.resolve_tex_tree(right_version, right_file)
             if args.out:
-                # Includes can live outside both protected version directories.
+                # Even a chapter the resolver couldn't read may be writable.
                 includes = (
                     sources.ProtectedInput(section.file, "included TeX file")
                     for tree in (left_tree, right_tree)
-                    for section in tree.sections
+                    for section in tree.sections + tree.unreached
                 )
                 sources.check_output_path(Path(args.out), includes)
             pairs = sources.pair_tex_trees(left_tree, right_tree)

@@ -439,11 +439,14 @@ def deslop_inputs(thread_dir: Path, origin: Path) -> List[ProtectedInput]:
 
 
 def _stat_if_present(
-    path: Path, *, follow_symlinks: bool = True
+    path: Path,
+    *,
+    follow_symlinks: bool = True,
+    absent_errors: tuple[type[OSError], ...] = (FileNotFoundError,),
 ) -> Optional[os.stat_result]:
     try:
         return path.stat(follow_symlinks=follow_symlinks)
-    except FileNotFoundError:
+    except absent_errors:
         return None
     except OSError as exc:
         raise OutputInspectionError(
@@ -456,7 +459,8 @@ def _same_path(a: Path, b: Path, *, case_probe: Optional[Path] = None) -> bool:
 
     # Inspect both paths so a missing export cannot mask an unreadable input.
     a_stat = _stat_if_present(a)
-    b_stat = _stat_if_present(b)
+    # An unresolved include below a regular file cannot identify an input.
+    b_stat = _stat_if_present(b, absent_errors=(FileNotFoundError, NotADirectoryError))
     if a_stat is not None and b_stat is not None:
         return os.path.samestat(a_stat, b_stat)
 

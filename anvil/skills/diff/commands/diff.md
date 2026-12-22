@@ -184,7 +184,8 @@ than dropped (#1651). Then:
   selected version dir or any of its `<version>.<tag>/` siblings
   (`versions`), including linked subdirectories even when named by their
   storage paths. For TeX comparisons, the check also protects included
-  files outside the version directories. The check runs in every serve mode.
+  files outside the version directories, including unreadable chapters.
+  The check runs in every serve mode.
 
 ## Failure modes
 
