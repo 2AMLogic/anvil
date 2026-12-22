@@ -55,6 +55,9 @@ VERSION = (REPO_ROOT / "VERSION").read_text().strip()
 # the installed tree; activation only requires a version directory to exist.
 SECOND_VERSION = "0.0.1"
 CHANNEL = "stable"
+# The skill `retired_root`'s channel has stopped shipping. `copy_consumer`
+# installs it, so its body carries a recorded as-installed hash.
+RETIRED_SKILL = "memo"
 LAYOUT_VERSION = 4
 DEFAULT_ROOT = "/opt/2amlogic"
 # The six fixed links, as `consumer path -> channel subdirectory`. Both the
@@ -303,6 +306,31 @@ def _strip_recorded_hashes(consumer: Path) -> None:
     manifest.write_text(json.dumps(legacy))
 
 
+def _expected_links_without(root: Path, skill: str) -> dict[str, str]:
+    """The layout of a channel that ships every skill of this checkout but ``skill``."""
+
+    return {
+        rel: target
+        for rel, target in _expected_links(root).items()
+        if not rel.endswith(f"/anvil-{skill}")
+    }
+
+
+def _assert_retired_skill_pruned(consumer: Path, root: Path) -> None:
+    """The consumer is linked to ``root`` and nothing of ``RETIRED_SKILL`` is left in it."""
+
+    assert _links(consumer) == _expected_links_without(root, RETIRED_SKILL)
+    for rel in (
+        f".anvil/skills/{RETIRED_SKILL}",
+        f".claude/skills/anvil-{RETIRED_SKILL}",
+        f".agents/skills/anvil-{RETIRED_SKILL}",
+    ):
+        assert not (consumer / rel).exists() and not (consumer / rel).is_symlink(), rel
+    assert list((consumer / ".claude" / "agents").glob(f"anvil-{RETIRED_SKILL}-*.md")) == []
+    # The skills the channel still ships resolve through the link.
+    assert (consumer / ".anvil" / "skills" / "deck" / "SKILL.md").is_file()
+
+
 # ---------------------------------------------------------------------------
 # Shared installs
 # ---------------------------------------------------------------------------
@@ -325,6 +353,36 @@ def nosync_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     root = tmp_path_factory.mktemp("link-root-nosync")
     assert_ok(_host(root, "--no-sync", "--channel", CHANNEL))
+    return root
+
+
+@pytest.fixture(scope="module")
+def retired_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A link root whose `stable` channel no longer ships ``RETIRED_SKILL``.
+
+    Its own root, because the installed tree is narrowed in place: the skill's
+    body, importable mirror, both registration shims and agent definitions are
+    removed, which is what a release that retired the skill would ship. A
+    ``--no-sync`` tree plus an empty ``.venv`` directory satisfies the channel
+    check (the directory only has to exist to be linked); nothing that uses
+    this root runs uv, so these tests do not need it either.
+    """
+
+    root = tmp_path_factory.mktemp("link-root-retired")
+    assert_ok(_host(root, "--no-sync", "--channel", CHANNEL))
+    tree = _tree(root)
+    (tree / ".venv").mkdir()
+    for rel in (
+        f"skills/{RETIRED_SKILL}",
+        f"anvil/skills/{RETIRED_SKILL}",
+        f"claude-skills/anvil-{RETIRED_SKILL}",
+        f"codex-skills/anvil-{RETIRED_SKILL}",
+    ):
+        shutil.rmtree(tree / rel)
+    agents = list((tree / "agents").glob(f"anvil-{RETIRED_SKILL}-*.md"))
+    assert agents, "the fixture expects the retired skill to ship agent definitions"
+    for agent in agents:
+        agent.unlink()
     return root
 
 
@@ -716,6 +774,82 @@ def test_link_drops_registrations_of_skills_removed_upstream(
     for rel in leftovers:
         assert not (copy_consumer / rel).exists() and not (copy_consumer / rel).is_symlink(), rel
     assert _links(copy_consumer) == _expected_links(link_root)
+
+
+def test_link_refuses_an_edited_body_of_a_skill_the_channel_retired(
+    retired_root: Path, copy_consumer: Path
+) -> None:
+    # The channel no longer ships the skill, so its copied body goes with the
+    # skills/ directory the link replaces. An untouched body is anvil's to
+    # prune; an edited one is the only copy of the consumer's work, so the
+    # recorded as-installed hash is checked before the removal is approved.
+    assert RETIRED_SKILL in _metadata(copy_consumer)["skill_hashes"]
+    body = copy_consumer / ".anvil" / "skills" / RETIRED_SKILL / "SKILL.md"
+    installed = body.read_bytes()
+    body.write_bytes(installed + b"\nconsumer requirement\n")
+    before = _snapshot(copy_consumer)
+
+    for extra in (["--dry-run"], []):
+        result = _link(retired_root, copy_consumer, *extra)
+
+        assert result.returncode != 0, (extra, result.stdout)
+        assert "refusing to link" in result.stderr
+        assert f".anvil/skills/{RETIRED_SKILL} (consumer-modified since install" in result.stderr
+        assert f"channel '{CHANNEL}' no longer ships this skill" in result.stderr
+        # Only the edited body is named: the untouched one the channel still
+        # ships is not an offender.
+        assert ".anvil/skills/deck" not in result.stderr
+        assert _snapshot(copy_consumer) == before, extra
+
+    # The edit was the only obstacle: with the installed body back, the same
+    # link goes through and prunes the retired skill.
+    body.write_bytes(installed)
+    assert_ok(_link(retired_root, copy_consumer))
+    _assert_retired_skill_pruned(copy_consumer, retired_root)
+
+
+def test_link_refuses_a_symlink_to_an_untouched_retired_skill(
+    retired_root: Path, copy_consumer: Path
+) -> None:
+    assert RETIRED_SKILL in _metadata(copy_consumer)["skill_hashes"]
+    rel = f".anvil/skills/{RETIRED_SKILL}"
+    body = copy_consumer / rel
+    saved = body.rename(copy_consumer / "saved-skill")
+    body.symlink_to(saved, target_is_directory=True)
+    before = _snapshot(copy_consumer)
+
+    for extra in (["--dry-run"], []):
+        result = _link(retired_root, copy_consumer, *extra)
+
+        assert result.returncode != 0, (extra, result.stdout)
+        assert f"{rel} (not a skill directory Anvil installed)" in result.stderr
+        assert _snapshot(copy_consumer) == before, extra
+
+
+def test_link_prunes_an_untouched_body_of_a_skill_the_channel_retired(
+    retired_root: Path, copy_consumer: Path
+) -> None:
+    # The same retired skill, recorded hash and all, with its body exactly as
+    # installed: the dry run plans the prune and writes nothing, and the apply
+    # removes the body and every registration of it.
+    assert RETIRED_SKILL in _metadata(copy_consumer)["skill_hashes"]
+    before = _snapshot(copy_consumer)
+
+    result = _link(retired_root, copy_consumer, "--dry-run")
+
+    assert_ok(result)
+    assert "the copied payload is unmodified" in result.stdout
+    assert "replace .anvil/skills ->" in result.stdout
+    for rel in (f".claude/skills/anvil-{RETIRED_SKILL}", f".agents/skills/anvil-{RETIRED_SKILL}"):
+        assert f"remove {rel}/ (flat copy-mode registration" in result.stdout, rel
+    assert (
+        f"remove .claude/agents/anvil-{RETIRED_SKILL}-drafter.md (flat copy-mode registration"
+        in result.stdout
+    )
+    assert _snapshot(copy_consumer) == before
+
+    assert_ok(_link(retired_root, copy_consumer))
+    _assert_retired_skill_pruned(copy_consumer, retired_root)
 
 
 def test_link_leaves_a_consumer_agent_file_alone(link_root: Path, copy_consumer: Path) -> None:
