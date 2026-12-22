@@ -24,10 +24,10 @@ Only what TeX would see counts as a declaration (#1672). A marker counts when
 its ``%`` is the first unescaped ``%`` on its line — both placements above
 qualify, as does a row carrying a literal ``\\%`` before its marker — and
 marker text that sits inside an existing comment (a commented-out marker, or
-prose quoting the marker) is ignored. A live marker's attributes end at an
-unescaped percent that starts the attribute text, follows whitespace, or opens
-another marker. A ``\\newcommand`` that follows an
-unescaped ``%`` on its line is ignored the same way.
+prose quoting the marker) is ignored. A live marker's attributes end at a
+percent that starts the attribute text or follows whitespace, or at another
+marker, even a quoted ``\\% anvil-const:``. A ``\\newcommand`` after its
+line's first unescaped ``%`` is ignored.
 
 ``check_constant_consistency(tex_source)`` parses every live ``% anvil-const:``
 marker (and every live ``\\newcommand`` — see below), groups declarations by
@@ -131,7 +131,11 @@ __all__ = [
 # parser ignores everything before ``%``). Match only at the first unescaped
 # ``%`` of each line (see ``_live_text_and_comment_starts``). Whitespace in the
 # marker cannot include a newline, so every match stays on its own line.
-_MARKER_RE = re.compile(r"%[^\S\n]*anvil-const:[^\S\n]*(?P<attrs>[^\n]*)")
+_MARKER_PREFIX = r"%[^\S\n]*anvil-const:"
+_MARKER_RE = re.compile(rf"{_MARKER_PREFIX}[^\S\n]*(?P<attrs>[^\n]*)")
+# Inside a comment, a later marker is commentary regardless of how its %
+# is escaped. Include its leading backslashes when cutting off the attributes.
+_ATTR_END_RE = re.compile(rf"(?<!\S)%|(?<!\\)\\*{_MARKER_PREFIX}")
 _ATTR_RE = re.compile(r"(?P<key>[A-Za-z_][\w-]*)=(?P<value>\S+)")
 
 # \newcommand{\Name}{body}  /  \renewcommand{\Name}{body} — best-effort,
@@ -317,15 +321,9 @@ def _parse_one(
         found = True
         line_no = tex_source.count("\n", 0, match.start()) + 1
         attr_text = match.group("attrs")
-        # A percent within an attribute value (e.g. unit=%) can be literal.
-        for at in _unescaped_percents(attr_text):
-            if (
-                at == 0
-                or attr_text[at - 1].isspace()
-                or _MARKER_RE.match(attr_text, at)
-            ):
-                attr_text = attr_text[:at]
-                break
+        end = _ATTR_END_RE.search(attr_text)
+        if end is not None:
+            attr_text = attr_text[:end.start()]
         attrs = {
             m.group("key"): m.group("value")
             for m in _ATTR_RE.finditer(attr_text)
