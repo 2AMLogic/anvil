@@ -25,8 +25,9 @@ measurement, or a wrapped sentence — is not an ID, so a list without IDs
 is read from its top-level bullets, numbered ``3.1``/``3.2``/... in
 document order — the ids ``ip-uspto`` itself cites a brief's features
 by. In an intake bullet, a leading measurement is part of the text.
-A capitalised word ("3.4 Isolation slot") or a bold phrase ("3.4
-**eFuse trim**") can open a label. Two such labels establish numbering, and
+A capitalised word ("3.4 Isolation slot") or a bold name ("3.4
+**eFuse trim**", "3.4 **eFuse**") can open a label; a bolded unit ("3.3
+**V DC**") is a measurement. Two such labels establish numbering, and
 neighbouring numbered entries then help distinguish an ID such as "3.4
 pH compensation" from a measurement or a decimal at the beginning of a
 wrapped line. A unit written with a capital ("3.3 MHz-wide", "3.3 RPM",
@@ -191,6 +192,13 @@ _CAPITAL_UNIT_RE = re.compile(
     r"[KMG]SPS)"
     r"(?P<modifier>(?:-[a-z]+)+)?(?![\w-])"
 )
+# Lower-case symbols the patterns above leave out ("ms", "dB", "psi"), and
+# the qualifiers that can follow a unit as a word of their own ("V DC").
+_LOWER_UNIT_RE = re.compile(
+    r"(?:[kmunp\u00b5cd]?(?:s|g|l|bar|mol|rad|dB[mcuVW]?|eV)"
+    r"|psi[ag]?|rpm|pp[mb]|deg|mils?|in|ft|lbs?|oz|hrs?|min|sec)"
+)
+_UNIT_QUALIFIER_RE = re.compile(r"(?:DC|AC|RMS|dc|ac|rms|pk|pp|peak)")
 _MAX_LABEL_LEN = 90
 
 
@@ -357,16 +365,42 @@ def _numbered_sentence_label(rest: str) -> bool:
 def _label_led(text: str) -> bool:
     """Recognise a bold phrase or a capitalised name after a decimal."""
     bold = _BOLD_LABEL_RE.match(text)
-    if bold and len(bold["label"].split()) > 1:
-        # The author marked the whole name, even in "**pH compensation**".
-        # Bolding just a unit ("**mm** clearance") supplies no such evidence.
-        return True
+    if bold:
+        # The author marked the whole name, even in "**pH compensation**"
+        # or the single word "**eFuse**". Bolding just a unit ("**mm**
+        # clearance", "**V DC** powers") supplies no such evidence.
+        return not _unit_phrase(bold["label"])
     text = text.lstrip("*")
     return (
         text[:1].isupper()
         and not _UNIT_RE.match(text)
         and not _capital_unit_led(text)
     )
+
+
+def _unit_phrase(text: str) -> bool:
+    """Every word is a unit or, after the first, a unit's qualifier."""
+    words = text.strip().rstrip(".:").split()
+    return bool(words) and all(
+        _unit_word(word) or (index and _UNIT_QUALIFIER_RE.fullmatch(word))
+        for index, word in enumerate(words)
+    )
+
+
+def _unit_word(word: str) -> bool:
+    unit = _CAPITAL_UNIT_RE.fullmatch(word)
+    if unit:
+        # "T-slot" names a shape, as in _capital_unit_led.
+        return not unit["modifier"] or unit.start("modifier") > 1
+    return bool(_UNIT_RE.fullmatch(word) or _LOWER_UNIT_RE.fullmatch(word))
+
+
+def _unit_opening(rest: str) -> bool:
+    """A unit, plain or bold, follows the decimal ("RPM", "**V DC**")."""
+    bold = _BOLD_LABEL_RE.match(rest)
+    if bold:
+        return _unit_phrase(bold["label"])
+    return not rest.startswith(("**", "A ")) and _capital_unit_led(rest)
 
 
 def _capital_unit_led(text: str) -> bool:
@@ -567,22 +601,32 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
 
     # A quantity can have a second sentence, just like a numbered heading.
     # Where its decimal repeats a named feature's ID, keep the quantity in
-    # the body. Resolve both bare and bullet-marked entries before slicing.
+    # the body, whether or not its unit is bold. Resolve both bare and
+    # bullet-marked entries before slicing.
     unit_openings = {
         start: entry for start, (entry, _) in numbered.items()
-        if not entry["end"] and not entry["rest"].startswith(("**", "A "))
-        and _capital_unit_led(entry["rest"])
+        if not entry["end"] and _unit_opening(entry["rest"])
     }
     if unit_openings:
         named_ids = {
             entry["ident"] for start, (entry, _) in numbered.items()
             if start not in unit_openings
         }
+        boundaries = sorted([*numbered, *bullet_starts, len(lines)])
         for start, entry in unit_openings.items():
+            # A label can end its line and leave the description to the
+            # next one ("3.4 RPM governor.\nLimits speed under load."), so
+            # look for it in the folded opening paragraph.
+            stop = boundaries[boundaries.index(start) + 1]
+            paragraph, _ = _opening_paragraph(lines, start, stop)
+            opening = _ENTRY_RE.match(paragraph) or entry
             if entry["ident"] in named_ids or not _split_text(
-                entry["rest"], colon_label=True
+                opening["rest"], colon_label=True
             )[0]:
                 del numbered[start]
+            else:
+                # A second quantity with this decimal is a note as well.
+                named_ids.add(entry["ident"])
 
     if numbered:
         return _read_entries(lines, numbered, numbered=True)

@@ -332,6 +332,81 @@ def test_bold_technical_names_keep_their_ids_across_a_labelled_note(heading):
 
 @pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
 @pytest.mark.parametrize(
+    ("first", "last"),
+    [("eFuse", "Shield ring"), ("Shield ring", "eFuse"), ("eFuse", "nMOS")],
+)
+def test_one_word_bold_name_keeps_its_id_across_a_labelled_note(
+    heading, first, last
+):
+    note = "- Measurement conditions: test at room temperature."
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.4 **{first}** protects the regulator.\n"
+            f"{note}\n"
+            f"- 3.7 **{last}** diverts leakage.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.4", "3.7", "union"]
+    assert [(f.label, f.text) for f in feats] == [
+        (first, f"protects the regulator.\n{note}"),
+        (last, "diverts leakage."),
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("unit", ["V DC", "V rms", "RPM", "mm", "ms"])
+@pytest.mark.parametrize("note", ["- Voltage is measured under load.", ""])
+def test_bold_unit_repeating_a_feature_id_stays_with_that_feature(
+    heading, unit, note
+):
+    """A bolded unit is a measurement: it never takes a second "3.3"."""
+
+    controller_body = f"Regulates the motor.\n- 3.3 **{unit}** powers the motor."
+    if note:
+        controller_body += f"\n{note}"
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.3 **Spindle controller.** {controller_body}\n"
+            "- 3.7 **Bearing mount.** Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.3", "3.7", "union"]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Spindle controller", controller_body),
+        ("Bearing mount", "Damps vibration."),
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("wrap", ["\n", " "])
+def test_unit_led_feature_name_keeps_its_id_when_its_description_wraps(
+    heading, wrap
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 Spindle controller. Regulates the motor.\n"
+            "\n"
+            f"3.4 RPM governor.{wrap}Limits speed under load.\n"
+            "\n"
+            "3.7 Bearing mount. Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    assert (feats[0].label, feats[0].text) == (
+        "Spindle controller", "Regulates the motor."
+    )
+    assert "governor" in f"{feats[1].label} {feats[1].text}"
+    assert "Limits speed under load." in feats[1].text
+    assert (feats[2].label, feats[2].text) == ("Bearing mount", "Damps vibration.")
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(
     ("first_label", "last_label", "support"),
     [
         (
