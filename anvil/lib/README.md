@@ -40,7 +40,6 @@ anvil/lib/
     voice_grounding.md         Persona docs as drafting/review substrate.
     plain_language.md          Explain before you name (#1042).
   figures/                     palette.py, palette.json, anvil.mplstyle, mermaid-theme.json.
-  latex/                       Shared LaTeX substrate (anvil-doc.cls, anvil-doc.tex.j2).
   marp/config.yml              Canonical Marp renderer pin (#32).
   memo/                        PDF render-chain substrate (styles.css, templates, README.md).
   review_schema.py             Pydantic models for unified `_review.json` (#26).
@@ -66,7 +65,6 @@ anvil/lib/
   hyperlink_resolver.py        Hyperlink resolver critic (#335, #460).
   inventorship_evidence.py     Deterministic git-history inventorship mining (#445).
   latest_resolution.py         Canonical `.latest` resolution for thread version dirs.
-  latex_render.py              Shared XeLaTeX render primitive for Markdown skills.
   marp_lint.py                 Static marp-vscode slide-content-overflow lint.
   numeric_consistency.py       Deterministic numeric-consistency gate (#462).
   operator_feedback.py         `<thread>.{N}.operator/` sibling reopen primitive (#1322).
