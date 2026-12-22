@@ -298,6 +298,86 @@ def test_plain_numbered_features_keep_ids_across_a_supporting_note(
     ]
 
 
+# Notes that carry a label of their own, in each spelling a brief can use.
+_LABELLED_NOTES = (
+    "- Measurement conditions: clearance is measured at room temperature.",
+    "- **Measurement conditions.** Clearance is measured at room temperature.",
+    "- **Measurement conditions:** clearance is measured at room temperature.",
+    "* Measurement conditions: clearance is measured. The gap is 1 mm.",
+    "1. Measurement conditions: clearance is measured at room temperature.",
+    "- 0.5 mm clearance: measured at room temperature.",
+)
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("note", _LABELLED_NOTES)
+@pytest.mark.parametrize(
+    ("first_label", "last_label"),
+    [("Isolation slot", "Shield ring"), ("ADC input", "DAC output")],
+)
+def test_labelled_supporting_note_stays_in_its_numbered_feature(
+    heading, note, first_label, last_label
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.4 {first_label}. Decouples the sensor.\n"
+            f"{note}\n"
+            f"- 3.7 {last_label}. Protects the bridge.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.4", first_label, f"Decouples the sensor.\n{note}"),
+        ("3.7", last_label, "Protects the bridge."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.4", "3.7", "union"
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+def test_labelled_bullet_ahead_of_the_numbered_features_keeps_their_ids(
+    heading,
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Scope: the features below are listed in priority order.\n"
+            "- 3.4 Isolation slot. Decouples the sensor.\n"
+            "- 3.7 Shield ring. Protects the bridge.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.4", "Isolation slot", "Decouples the sensor."),
+        ("3.7", "Shield ring", "Protects the bridge."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.4", "3.7", "union"
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+def test_labelled_bullet_between_measurement_labels_stays_a_feature(heading):
+    """Unit-shaped labels do not turn a labelled neighbour into a note."""
+
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- 3.3 VDC isolation switch. Disconnects the sensor.\n"
+            "- Shield ring: diverts leakage.\n"
+            "- 3.7 mm clearance. Limits travel.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.1", "3.3 VDC isolation switch", "Disconnects the sensor."),
+        ("3.2", "Shield ring", "diverts leakage."),
+        ("3.3", "3.7 mm clearance", "Limits travel."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
 def test_intake_bullet_label_runs_to_the_first_colon():
     feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
     assert feats[0].text == (

@@ -400,7 +400,7 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
     plain_numbered_ids = set()
     plain_label_without_unit = False
     labelled_unnumbered_bullet = False
-    possible_supporting_bullets = 0
+    unnumbered_bullets = 0
     ambiguous_bare = {}
     content_indent = None
     for start, stop in pairwise([*candidates, len(lines)]):
@@ -432,12 +432,9 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             else:
                 label, _ = _split_text(rest, colon_label=True)
                 labelled_unnumbered_bullet |= bool(label)
-                # Prose after a numbered item can be a supporting note even
-                # when its second sentence makes the first look like a label.
-                if not entry and plain_numbered_ids and (
-                    not label or _numbered_sentence_label(rest)
-                ):
-                    possible_supporting_bullets += 1
+                # A bullet with no section-3 decimal can be a note on a
+                # numbered item, whatever its own label looks like.
+                unnumbered_bullets += 1
             continue
 
         entry = _ENTRY_RE.match(lines[start])
@@ -461,11 +458,12 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
         numbered[start] = (entry, after_opening)
         content_indent = None
 
-    # Distinct sentence-labelled IDs corroborate each other across prose
-    # notes. Unit-shaped labels alone cannot establish numbering.
+    # Distinct sentence-labelled IDs corroborate each other across the
+    # list's unnumbered bullets, labelled or not. Unit-shaped labels alone
+    # cannot establish numbering.
     consistently_numbered = (
         len(plain_numbered_ids) > 1
-        and len(plain_numbered_ids) + possible_supporting_bullets == len(bullet_starts)
+        and len(plain_numbered_ids) + unnumbered_bullets == len(bullet_starts)
         and plain_label_without_unit
     )
     numbered_inventory = (
