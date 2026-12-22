@@ -189,6 +189,13 @@ The threshold comparison happens once, against the aggregated total.
 The audit's contribution to the total flows through the standard
 mean-of-non-null rule.
 
+The threshold is the first one a scoring review carries. An audit that
+owns no rubric dimension (the `unscored` shape under "Migration status"
+below) echoes its `_meta.json` `advance_threshold`, and `aggregate` uses
+it only when no scoring review carries a threshold. The audit's stamp
+therefore cannot lower or raise the cutoff a scored review is held to,
+whichever sibling loads first (#1726).
+
 ## Critical-flag semantics
 
 Audit-phase critical flags are the most consequential the framework
