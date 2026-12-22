@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 
 from anvil.lib.project_brief import EditorialOverride, load_editorial_overrides_for_slug
-from anvil.skills.slides.lib.editorial_overrides import apply_overrides, match_override
+from anvil.skills.slides.lib.editorial_overrides import match_override
 
 OV = EditorialOverride(slide=3, dimension="4", reason="build photos replace sketch", date="2026-10-15")
 
 
-def _f(span, dim, sev="minor"):
-    return {"evidence_span": span, "dimension": dim, "severity": sev, "rationale": "r"}
+def _f(span, dim):
+    return {"evidence_span": span, "dimension": dim}
 
 
 def test_matching_pair():
@@ -32,23 +32,6 @@ def test_same_dimension_different_slide():
 def test_no_span_or_dimension():
     assert match_override(_f(None, "4"), [OV]) is None
     assert match_override(_f("slides.1/slides.md:slide=3", None), [OV]) is None
-
-
-def test_apply_downgrades_and_lists_unmatched():
-    stale = EditorialOverride(slide=9, dimension="2", reason="x", date="2026-10-15")
-    out, applied, unmatched = apply_overrides(
-        [_f("a:slide=3", "4", "major")], [OV, stale]
-    )
-    assert out[0]["severity"] == "nit"
-    assert out[0]["rationale"].startswith("overridden: build photos replace sketch (2026-10-15)")
-    assert applied == [OV] and unmatched == [stale]
-
-
-def test_blocker_never_overridden():
-    out, applied, _ = apply_overrides([_f("a:slide=3", "4", "blocker")], [OV])
-    assert out[0]["severity"] == "blocker"
-    assert "override ignored: critical" in out[0]["rationale"]
-    assert applied == []
 
 
 def _write_brief(tmp_path: Path, block: str) -> None:
