@@ -10,12 +10,15 @@ emission (never touching the ingested source).
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import textwrap
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 
 import pytest
+
 from _deslop_fixtures import CLEAN_MARKDOWN, PASTED_SLOPPY_TEXT, SLOPPY_MARKDOWN
 from _deslop_skill_lib import ingest, orchestrate
 
@@ -500,6 +503,127 @@ def test_emit_writes_diff_for_markdown_file_input(tmp_path: Path) -> None:
 
     # The source file itself is untouched.
     assert src.read_text(encoding="utf-8") == SLOPPY_MARKDOWN
+
+
+def test_emit_unedited_mixed_endings_has_empty_diff(tmp_path: Path) -> None:
+    src = tmp_path / "copy.md"
+    src.write_bytes(b"a\nb\r\n")
+    item = ingest.ingest_path(src)
+
+    result = orchestrate.emit(tmp_path / "scratch", item, item.prose, [])
+
+    assert result.diff_path is not None
+    assert result.diff_path.read_bytes() == b""
+
+
+def test_unified_diff_text_marks_missing_final_newline(tmp_path: Path) -> None:
+    src = tmp_path / "copy.md"
+    src.write_text("a\nb", encoding="utf-8")
+    item = ingest.ingest_path(src)
+
+    diff = orchestrate.unified_diff_text("a\nb", "a\nc", item=item)
+
+    assert diff == (
+        "--- a/copy.md\n"
+        "+++ b/copy.md\n"
+        "@@ -1,2 +1,2 @@\n"
+        " a\n"
+        "-b\n"
+        "\\ No newline at end of file\n"
+        "+c\n"
+        "\\ No newline at end of file\n"
+    )
+
+
+_ORIGINAL_THREE_LINES = "First line stays.\nWe leverage synergy.\nSecond line stays.\n"
+_CLEANED_THREE_LINES = "First line stays.\nWe sell widgets.\nSecond line stays.\n"
+
+_PATCH_APPLY_CASES = [
+    pytest.param(
+        _ORIGINAL_THREE_LINES, _CLEANED_THREE_LINES, _CLEANED_THREE_LINES, id="control"
+    ),
+    pytest.param(
+        _ORIGINAL_THREE_LINES.rstrip("\n"),
+        _CLEANED_THREE_LINES,
+        _CLEANED_THREE_LINES,
+        id="source-without-final-newline",
+    ),
+    pytest.param(
+        _ORIGINAL_THREE_LINES,
+        _CLEANED_THREE_LINES.rstrip("\n"),
+        _CLEANED_THREE_LINES.rstrip("\n"),
+        id="revised-without-final-newline",
+    ),
+    pytest.param(
+        _ORIGINAL_THREE_LINES.replace("\n", "\r\n"),
+        _CLEANED_THREE_LINES,
+        _CLEANED_THREE_LINES.replace("\n", "\r\n"),
+        id="crlf-source",
+    ),
+    pytest.param(
+        "First\nOld\r\nLast\n",
+        "First\nNew\nLast\n",
+        "First\nNew\r\nLast\n",
+        id="mixed-endings-replace",
+    ),
+    pytest.param(
+        "- A.\n- A!\r\n- A!\n",
+        "- A!\n- A!\n- A!\n",
+        "- A!\n- A!\r\n- A!\n",
+        id="mixed-endings-repeated-suffix",
+    ),
+    pytest.param(
+        "First\r\nRemoved\nKeep\nLast\r\n",
+        "First\nKeep\nInserted\nLast\n",
+        "First\r\nKeep\nInserted\r\nLast\r\n",
+        id="mixed-endings-delete-and-insert",
+    ),
+    pytest.param(
+        "Title\u2028Body\r\nold\r\n",
+        "Title\u2028Body\nnew\n",
+        "Title\u2028Body\r\nnew\r\n",
+        id="unicode-separator-in-context",
+    ),
+    pytest.param(
+        "Old\ftext\n", "New\ftext\n", "New\ftext\n", id="form-feed-in-changed-line"
+    ),
+    pytest.param(
+        _ORIGINAL_THREE_LINES.rstrip("\n"),
+        "Revised first line.\nWe leverage synergy.\nSecond line stays.",
+        "Revised first line.\nWe leverage synergy.\nSecond line stays.",
+        id="unchanged-last-line-without-final-newline",
+    ),
+]
+
+
+@pytest.mark.skipif(
+    shutil.which("patch") is None, reason="patch not on PATH; skipping apply-the-diff test"
+)
+@pytest.mark.parametrize("source,cleaned,expected", _PATCH_APPLY_CASES)
+def test_emit_diff_applies_with_patch(
+    tmp_path: Path, source: str, cleaned: str, expected: str
+) -> None:
+    src = tmp_path / "copy.md"
+    src.write_bytes(source.encode("utf-8"))
+    item = ingest.ingest_path(src)
+
+    thread_dir = orchestrate.init_thread(tmp_path / "scratch", "copy")
+    result = orchestrate.emit(thread_dir, item, cleaned, ["Replaced the buzzword sentence."])
+    assert result.diff_path is not None
+
+    work = tmp_path / "work"
+    work.mkdir()
+    target = work / "copy.md"
+    target.write_bytes(source.encode("utf-8"))
+    proc = subprocess.run(
+        ["patch", "-p1", "-d", str(work), "-i", str(result.diff_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert target.read_bytes() == expected.encode("utf-8")
+    assert result.cleaned_text_path.read_bytes() == cleaned.encode("utf-8")
 
 
 def test_emit_pasted_text_has_no_diff_path(tmp_path: Path) -> None:
