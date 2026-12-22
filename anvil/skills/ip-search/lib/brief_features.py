@@ -27,13 +27,14 @@ document order — the ids ``ip-uspto`` itself cites a brief's features
 by. In an intake bullet, a leading measurement is part of the text.
 A capitalised word ("3.4 Isolation slot") or a bold name ("3.4
 **eFuse trim**", "3.4 **eFuse**") can open a label; a bolded unit ("3.3
-**V DC**") is a measurement. Two such labels establish numbering, and
-neighbouring numbered entries then help distinguish an ID such as "3.4
-pH compensation" from a measurement or a decimal at the beginning of a
-wrapped line. A unit written with a capital ("3.3 MHz-wide", "3.3 RPM",
-"3.3 Vdc") is not such a label and establishes nothing. Where neither
-reading is established, every bullet stays a feature with its text
-whole. The heading's spelling never decides between the two.
+**V DC**", "3.3 **m/s**") is a measurement. Two such labels establish
+numbering, and neighbouring numbered entries then help distinguish an ID
+such as "3.4 pH compensation" from a measurement or a decimal at the
+beginning of a wrapped line. A unit written with a capital ("3.3
+MHz-wide", "3.3 RPM", "3.3 Vdc") is not such a label and establishes
+nothing. Where neither reading is established, every bullet stays a
+feature with its text whole. The heading's spelling never decides
+between the two.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -192,13 +193,22 @@ _CAPITAL_UNIT_RE = re.compile(
     r"[KMG]SPS)"
     r"(?P<modifier>(?:-[a-z]+)+)?(?![\w-])"
 )
-# Lower-case symbols the patterns above leave out ("ms", "dB", "psi"), and
-# the qualifiers that can follow a unit as a word of their own ("V DC").
+# Lower-case symbols the patterns above leave out ("ms", "dB", "psi", "cm",
+# "mL", "h", "°C", "%"), and the qualifiers that can follow a unit as a
+# word of their own ("V DC").
 _LOWER_UNIT_RE = re.compile(
-    r"(?:[kmunp\u00b5cd]?(?:s|g|l|bar|mol|rad|dB[mcuVW]?|eV)"
-    r"|psi[ag]?|rpm|pp[mb]|deg|mils?|in|ft|lbs?|oz|hrs?|min|sec)"
+    r"(?:[kmunp\u00b5cd]?(?:s|g|[lL]|m|bar|mol|rad|dB[mcuVW]?|eV)"
+    r"|psi[ag]?|rpm|pp[mb]|deg(?:rees?)?|mils?|in|ft|lbs?|oz|h(?:rs?)?|min"
+    r"|sec|rev|\u00b0[CF]?|%|percent)"
 )
 _UNIT_QUALIFIER_RE = re.compile(r"(?:DC|AC|RMS|dc|ac|rms|pk|pp|peak)")
+# One unit can be built from others: a quotient or a product ("m/s",
+# "N·m", "W/(m·K)"), with a power or a root on any factor ("m/s²", "m^2",
+# "nV/√Hz").
+_UNIT_JOIN_RE = re.compile(r"[/\u00b7\u22c5]")
+_UNIT_AFFIX_RE = re.compile(
+    r"^(?:\u221a|rt(?=[A-Z]))|(?:\^-?\d|\u207b?[\u00b9\u00b2\u00b3])$"
+)
 _MAX_LABEL_LEN = 90
 
 
@@ -368,7 +378,8 @@ def _label_led(text: str) -> bool:
     if bold:
         # The author marked the whole name, even in "**pH compensation**"
         # or the single word "**eFuse**". Bolding just a unit ("**mm**
-        # clearance", "**V DC** powers") supplies no such evidence.
+        # clearance", "**V DC** powers", "**m/s** limits") supplies no
+        # such evidence.
         return not _unit_phrase(bold["label"])
     text = text.lstrip("*")
     return (
@@ -388,10 +399,28 @@ def _unit_phrase(text: str) -> bool:
 
 
 def _unit_word(word: str) -> bool:
-    unit = _CAPITAL_UNIT_RE.fullmatch(word)
-    if unit:
-        # "T-slot" names a shape, as in _capital_unit_led.
-        return not unit["modifier"] or unit.start("modifier") > 1
+    """A unit symbol, or several joined into one ("m/s", "N·m").
+
+    Every factor has to be a unit, so "I/O" and "A/D" stay names. A span
+    that also reads as initials ("S/H") is a unit here, as "pH" is.
+    """
+    factors = _UNIT_JOIN_RE.split(word.replace("(", "").replace(")", ""))
+    return all(
+        _unit_symbol(_UNIT_AFFIX_RE.sub("", factor)) for factor in factors
+    )
+
+
+def _unit_symbol(word: str) -> bool:
+    spellings = [word]
+    if len(word) > 2 and word.islower():
+        # A unit's name or capital abbreviation in lower case ("volts",
+        # "mph").
+        spellings += [word.capitalize(), word.upper()]
+    for spelling in spellings:
+        unit = _CAPITAL_UNIT_RE.fullmatch(spelling)
+        if unit:
+            # "T-slot" names a shape, as in _capital_unit_led.
+            return not unit["modifier"] or unit.start("modifier") > 1
     return bool(_UNIT_RE.fullmatch(word) or _LOWER_UNIT_RE.fullmatch(word))
 
 
@@ -412,9 +441,16 @@ def _capital_unit_led(text: str) -> bool:
 
 
 def _explicit_intake_number(
-    entry: re.Match, *, mixed: bool, numbered_inventory: bool = False
+    entry: re.Match,
+    *,
+    mixed: bool,
+    numbered_inventory: bool = False,
+    described: bool = False,
 ) -> bool:
-    """Distinguish a section ID from a decimal in an intake label."""
+    """Distinguish a section ID from a decimal in an intake label.
+
+    ``described`` says the item goes on below its opening paragraph.
+    """
     if not entry["ident"].startswith("3."):
         return False
     if entry["end"]:
@@ -431,10 +467,11 @@ def _explicit_intake_number(
         if word != "A" and _UNIT_RE.match(rest):
             return False
         if word != "A" and _capital_unit_led(rest):
-            # "RPM governor: ..." can name a feature in a numbered list.
-            # Bare unit-led prose ("RPM is the minimum speed.") is a note.
-            return numbered_inventory and bool(
-                _split_text(rest, colon_label=True)[0]
+            # "RPM governor: ..." can name a feature in a numbered list,
+            # and so can "RPM governor." over its description. A lone
+            # unit-led sentence ("RPM is the minimum speed.") is a note.
+            return numbered_inventory and (
+                described or bool(_split_text(rest, colon_label=True)[0])
             )
         if not rest[0].isupper():
             return False
@@ -573,15 +610,23 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
 
     bullets = {}
     bullet_numbers = {}
+    # Bullets whose own lines go on below the opening paragraph: nested
+    # bullets, or a further paragraph.
+    described = set()
     boundaries = sorted([*numbered, *bullet_starts, len(lines)])
     for start, stop in pairwise(boundaries):
         if start in bullet_starts:
             paragraph, end = _opening_paragraph(lines, start, stop)
             bullet = _BULLET_RE.match(paragraph)
             bullets[start] = (bullet, end)
+            if any(line.strip() for line in lines[end:stop]):
+                described.add(start)
             entry = _ENTRY_RE.match(bullet["rest"])
             if entry and _explicit_intake_number(
-                entry, mixed=False, numbered_inventory=numbered_inventory
+                entry,
+                mixed=False,
+                numbered_inventory=numbered_inventory,
+                described=start in described,
             ):
                 bullet_numbers[start] = (entry, end)
 
@@ -594,7 +639,10 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             not mixed
             or (numbered_inventory and _label_led(entry["rest"]))
             or _explicit_intake_number(
-                entry, mixed=True, numbered_inventory=numbered_inventory
+                entry,
+                mixed=True,
+                numbered_inventory=numbered_inventory,
+                described=start in described,
             )
         ):
             numbered[start] = (entry, end)
@@ -612,17 +660,25 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             entry["ident"] for start, (entry, _) in numbered.items()
             if start not in unit_openings
         }
-        boundaries = sorted([*numbered, *bullet_starts, len(lines)])
+        # A bullet-marked entry is in both maps. List its line once, so
+        # its opening runs to the next item instead of stopping at itself.
+        # A bare entry owns the bullets below it, up to the next entry.
+        entry_starts = sorted([*numbered, len(lines)])
+        boundaries = sorted({*numbered, *bullet_starts, len(lines)})
         for start, entry in unit_openings.items():
             # A label can end its line and leave the description to the
             # next one ("3.4 RPM governor.\nLimits speed under load."), so
-            # look for it in the folded opening paragraph.
+            # look for it in the folded opening paragraph, and for the
+            # description in the rest of the item.
             stop = boundaries[boundaries.index(start) + 1]
-            paragraph, _ = _opening_paragraph(lines, start, stop)
+            paragraph, end = _opening_paragraph(lines, start, stop)
             opening = _ENTRY_RE.match(paragraph) or entry
-            if entry["ident"] in named_ids or not _split_text(
-                opening["rest"], colon_label=True
-            )[0]:
+            if start not in bullet_starts:
+                stop = entry_starts[entry_starts.index(start) + 1]
+            if entry["ident"] in named_ids or not (
+                _split_text(opening["rest"], colon_label=True)[0]
+                or any(line.strip() for line in lines[end:stop])
+            ):
                 del numbered[start]
             else:
                 # A second quantity with this decimal is a note as well.
