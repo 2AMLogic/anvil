@@ -1,4 +1,4 @@
-"""Tests for ``anvil.skills.deck.lib.marp_lint``.
+"""Tests for ``anvil.lib.marp_lint``, run from the deck skill.
 
 Each test exercises one fixture in ``tests/fixtures/marp_lint/`` against
 ``lint_deck``. The fixtures correspond to AC4 on issue #31:
