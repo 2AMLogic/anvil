@@ -465,30 +465,31 @@ _MEMO_NO_GO_VERDICT = re.compile(
 _MEMO_FLAG_NOT_RAISED = re.compile(
     r"^[*_`]*not\s+raised\b", re.IGNORECASE
 )
-# An explicitly stated numeric advance threshold (issue #1630), in either
-# word order: label first (``threshold ≥39``, ``advance threshold ≥35``,
-# ``**Advance threshold**: 39``) or number first, where the operator
-# describes the total's relation to the cutoff (``≥ 35 advance threshold``,
-# ``< 35 advance threshold``, ``≥ 39 audit-grade threshold``). Either the
-# ``advance`` / ``audit-grade`` qualifier or the ``≥`` relational must be
-# present, so an identifier (``bridge_threshold_floor``), a heading
-# (``§Threshold``), ordinary prose ("above threshold and") or another kind
-# of threshold (``Quorum threshold: 4``) is not a cutoff. The number must
-# be a whole number of points: a decimal or a percentage does not parse.
+# Match within one Markdown line, so a label cannot borrow the previous
+# field's value. A period after a whole number can end a sentence.
 _MEMO_THRESHOLD_GAP = r"[\s`*_]*"
+_MEMO_THRESHOLD_POINTS = rf"(?P<value>\d+)(?!\d|\.\d|{_MEMO_THRESHOLD_GAP}%)"
 _MEMO_THRESHOLD_LABEL_FIRST = re.compile(
-    r"(?:(?:advance\s+)?threshold" + _MEMO_THRESHOLD_GAP + r"(?:≥|>=)"
-    r"|advance\s+threshold" + _MEMO_THRESHOLD_GAP + r":)"
-    + _MEMO_THRESHOLD_GAP
-    + r"(?P<value>\d+)(?![\d.])(?!\s*%)",
+    r"(?<!\w)[*_`]*(?:advance|audit[-\s]?grade|general-work|customer-facing)\s+threshold"
+    rf"{_MEMO_THRESHOLD_GAP}(?:≥|>=|:){_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
     re.IGNORECASE,
 )
 _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
-    r"(?<![\w.])(?P<value>\d+)(?![\d.])(?!\s*%)"
-    + _MEMO_THRESHOLD_GAP
-    + r"(?:≥|>=|>|<)?"
-    + _MEMO_THRESHOLD_GAP
-    + r"(?:advance\s+|audit[-\s]?grade\s+)threshold",
+    rf"(?<![\w.]){_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_GAP}"
+    rf"(?:(?:≥|>=|>|<){_MEMO_THRESHOLD_GAP})?"
+    r"(?:advance|audit[-\s]?grade)\s+threshold_{0,2}\b"
+    # A label with its own value belongs to the next field.
+    rf"(?!{_MEMO_THRESHOLD_GAP}(?:≥|>=|:){_MEMO_THRESHOLD_GAP}\d)",
+    re.IGNORECASE,
+)
+# The bare form starts a line or a delimited field on a score/decision line
+# (AX101 writes "Advance: true** (threshold ≥39, customer-facing tier)").
+_MEMO_SCORE_CONTEXT = re.compile(
+    r"\b(?:total|score)[\s:*`_]*\d|\badvance[\s*`_]*:|\brubric\b", re.IGNORECASE
+)
+_MEMO_BARE_THRESHOLD = re.compile(
+    rf"(?:^|[(,;|]){_MEMO_THRESHOLD_GAP}threshold{_MEMO_THRESHOLD_GAP}(?:≥|>=)"
+    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
     re.IGNORECASE,
 )
 
@@ -575,8 +576,18 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
     percentage all read as "not stated".
     """
     values: set[int] = set()
-    for pattern in (_MEMO_THRESHOLD_LABEL_FIRST, _MEMO_THRESHOLD_NUMBER_FIRST):
-        values.update(int(m.group("value")) for m in pattern.finditer(text))
+    for line in text.splitlines():
+        line = line.lstrip()
+        context = _MEMO_SCORE_CONTEXT.search(line)
+        score_from = context.end() if context else len(line)
+        for pattern in (_MEMO_THRESHOLD_LABEL_FIRST, _MEMO_THRESHOLD_NUMBER_FIRST):
+            for match in pattern.finditer(line):
+                values.add(int(match.group("value")))
+                score_from = min(score_from, match.end())
+        for match in _MEMO_BARE_THRESHOLD.finditer(line):
+            if match.start() == 0 or match.start() >= score_from:
+                values.add(int(match.group("value")))
+                score_from = min(score_from, match.end())
     if len(values) != 1:
         return None
     return values.pop()

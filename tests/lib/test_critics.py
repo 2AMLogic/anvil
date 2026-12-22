@@ -26,6 +26,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import shutil
 import warnings
 from pathlib import Path
 
@@ -815,6 +816,32 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
     assert agg.verdict == Verdict.ADVANCE
 
 
+@pytest.mark.parametrize(
+    "verdict_md, cutoff, verdict",
+    [
+        ("**Total: 40 / 44**\nQuorum threshold ≥4 of 9.", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\n**Advance threshold**: 39", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44** **Advance threshold**: 39", 39, Verdict.ADVANCE),
+        (
+            "**Total: 40 / 44** (customer-facing tier)\nAdvance threshold: 39.",
+            39,
+            Verdict.ADVANCE,
+        ),
+    ],
+    ids=["quorum", "adjacent-lines", "same-line-fields", "sentence-period"],
+)
+def test_legacy_threshold_fields_feed_aggregate(tmp_path, verdict_md, cutoff, verdict):
+    review_dir = tmp_path / "ax101.1.review"
+    shutil.copytree(_REPO_ROOT / _DATASHEET_EXAMPLE, review_dir)
+    (review_dir / "verdict.md").write_text(verdict_md)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        review = load_review(review_dir)
+    result = aggregate([review])
+    assert (review.total, review.threshold, review.verdict) == (40, cutoff, verdict)
+    assert (result.total, result.threshold, result.verdict) == (40, cutoff, verdict)
+
+
 def test_legacy_memo_adapter_null_scores(tmp_path):
     review_dir = tmp_path / "acme.1.review"
     review_dir.mkdir()
@@ -1499,9 +1526,12 @@ def test_parse_memo_verdict_threshold_number_first():
         "The **threshold-floor invariant** `t \\geq t_{",
         # A threshold that is not the advance cutoff.
         "Quorum threshold: 4 of 9",
+        "Quorum required to advance (threshold ≥4 of 9).",
         "placeholder scan passed (threshold: 0)",
-        # A percentage is not a point cutoff.
+        # Only whole points count as a cutoff.
         "advance threshold ≥80%",
+        "advance threshold: 39.5.",
+        "39.5 advance threshold",
     ],
 )
 def test_parse_memo_verdict_threshold_ignores_unlabeled_numbers(text):
@@ -1511,6 +1541,7 @@ def test_parse_memo_verdict_threshold_ignores_unlabeled_numbers(text):
 def test_parse_memo_verdict_threshold_requires_a_single_cutoff():
     # Stated twice with the same value: unambiguous.
     assert parse_memo_verdict_threshold("advance threshold ≥35 (threshold ≥ 35)") == 35
+    assert parse_memo_verdict_threshold("advance threshold ≥35 (threshold ≥ 39)") is None
     # Two different cutoffs: which one applies is not decidable.
     assert (
         parse_memo_verdict_threshold(
