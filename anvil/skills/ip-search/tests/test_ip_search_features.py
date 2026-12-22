@@ -269,6 +269,69 @@ def test_provisional_numbered_bullets_with_supporting_bullet_keep_ids(heading):
 
 @pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
 @pytest.mark.parametrize(
+    ("measurement", "note"),
+    [
+        ("3.3 RPM is the minimum stable speed.", "- Speed is measured under load."),
+        ("3.5 RPM is the minimum stable speed.", ""),
+        ("3.5 Vdc powers the motor.", ""),
+        ("3.3 **RPM** is the minimum stable speed.", ""),
+        ("3.3 RPM is the minimum stable speed. Measure under load.", ""),
+        ("3.5 mm clearance: measured around the casing.", ""),
+    ],
+)
+def test_measurement_in_a_numbered_inventory_stays_with_its_feature(
+    heading, measurement, note
+):
+    controller_body = f"Regulates the motor.\n- {measurement}"
+    if note:
+        controller_body += f"\n{note}"
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.3 **Spindle controller.** {controller_body}\n"
+            "- 3.7 **Bearing mount.** Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.3", "3.7", "union"]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Spindle controller", controller_body),
+        ("Bearing mount", "Damps vibration."),
+    ]
+
+
+def test_wrapped_measurement_can_repeat_a_later_bare_feature_id():
+    feats = brief_features.parse_features(
+        "## §3 — Inventive features\n"
+        "3.3 **Spindle controller.** Regulates the motor.\n"
+        "3.7 RPM is the minimum stable speed. Measure under load.\n"
+        "3.7 **Bearing mount.** Damps vibration.\n"
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.3", "3.7", "union"]
+    assert feats[0].text == (
+        "Regulates the motor.\n3.7 RPM is the minimum stable speed. Measure under load."
+    )
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+def test_bold_technical_names_keep_their_ids_across_a_labelled_note(heading):
+    note = "- Measurement conditions: test at room temperature."
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- 3.4 **eFuse trim** sets the operating point.\n"
+            f"{note}\n"
+            "- 3.7 **pH compensation** stabilizes the output.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.4", "3.7", "union"]
+    assert [(f.label, f.text) for f in feats] == [
+        ("eFuse trim", f"sets the operating point.\n{note}"),
+        ("pH compensation", "stabilizes the output."),
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(
     ("first_label", "last_label", "support"),
     [
         (
@@ -529,6 +592,7 @@ def test_units_abbreviated_in_capitals_leave_their_neighbour_a_feature(
         ("HP filter", "LSB trim network"),
         ("GC-MS interface", "RMS detector"),
         # Words that open like a unit's name or symbol.
+        ("Millimeter-wave antenna", "Shield ring"),
         ("Voltage reference", "Wattmeter shunt"),
         ("Hall sensor", "Kelvin sense connection"),
     ],
@@ -604,6 +668,11 @@ def test_explicit_features_keep_ids_whatever_form_their_label_takes(
             "**Shield ring** diverts leakage.",
             "Shield ring",
             "diverts leakage.",
+        ),
+        (
+            "RPM governor: regulates the motor.",
+            "",
+            "RPM governor: regulates the motor.",
         ),
         (
             "DAC output: drives the trim node.",

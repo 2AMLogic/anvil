@@ -25,9 +25,8 @@ measurement, or a wrapped sentence — is not an ID, so a list without IDs
 is read from its top-level bullets, numbered ``3.1``/``3.2``/... in
 document order — the ids ``ip-uspto`` itself cites a brief's features
 by. In an intake bullet, a leading measurement is part of the text.
-What follows the decimal tells the two apart: a label opens with a
-capitalised word ("3.4 Isolation slot"), a unit is lower case or a
-symbol ("3.5 ms", "3.3 V"). Two such labels establish the numbering, and
+A capitalised word ("3.4 Isolation slot") or a bold phrase ("3.4
+**eFuse trim**") can open a label. Two such labels establish numbering, and
 neighbouring numbered entries then help distinguish an ID such as "3.4
 pH compensation" from a measurement or a decimal at the beginning of a
 wrapped line. A unit written with a capital ("3.3 MHz-wide", "3.3 RPM",
@@ -170,9 +169,8 @@ _UNIT_RE = re.compile(
     r"\u03a9|B|bps|m))"
     r"|Torr|Ohms?)(?![\w-])"
 )
-# Every way a unit is written with a capital, for the one question where
-# missing a unit loses a query: whether two decimals number the list at
-# all. Beyond the symbols above it takes a qualified symbol ("Vdc",
+# Units whose capitalisation could make a measurement look like an ID.
+# Beyond the symbols above this includes a qualified symbol ("Vdc",
 # "Vrms"), the remaining SI symbols and their products ("Wh", "Nm",
 # "MeV"), binary and bit sizes ("GiB", "Mbit"), units abbreviated in
 # capitals ("RPM", "PSI"), a unit's own name ("Volt", "Kilohertz"), and
@@ -186,7 +184,8 @@ _CAPITAL_UNIT_RE = re.compile(
     r"|L|Torr|Gauss|Celsius|Fahrenheit"
     r"|(?:Kilo?|Mega?|Giga|Tera|Milli|Micro|Nano|Pico)"
     r"(?:volt|watt|hertz|ohm|farad|amp(?:ere)?|pascal|joule|newton|"
-    r"tesla|henry|coulomb|met(?:er|re)|second|gram|lit(?:er|re)|torr)s?"
+    # Length-wave compounds such as "Millimeter-wave" name a waveband.
+    r"tesla|henry|coulomb|met(?:er|re)(?!-wave\b)|second|gram|lit(?:er|re)|torr)s?"
     r"|(?:Volt|Watt|Ohm|Farad|Ampere|Pascal|Decibel)s?|Hertz"
     r"|RPM|PSI[AG]?|KSI|BTU|MPH|KPH|FP[SM]|GP[MH]|S?CFM|SCCM|PP[MB]|"
     r"[KMG]SPS)"
@@ -356,25 +355,22 @@ def _numbered_sentence_label(rest: str) -> bool:
 
 
 def _label_led(text: str) -> bool:
-    """Whether the text after a decimal opens like a label, not a unit.
-
-    A unit follows its number in lower case ("ms", "dB", "mm-wide") or as
-    a symbol ("V", "GHz"). A label opens with a capitalised word, bold or
-    not, so the test does not depend on a complete list of units.
-    """
+    """Recognise a bold phrase or a capitalised name after a decimal."""
+    bold = _BOLD_LABEL_RE.match(text)
+    if bold and len(bold["label"].split()) > 1:
+        # The author marked the whole name, even in "**pH compensation**".
+        # Bolding just a unit ("**mm** clearance") supplies no such evidence.
+        return True
     text = text.lstrip("*")
-    return text[:1].isupper() and not _UNIT_RE.match(text)
+    return (
+        text[:1].isupper()
+        and not _UNIT_RE.match(text)
+        and not _capital_unit_led(text)
+    )
 
 
 def _capital_unit_led(text: str) -> bool:
-    """Whether a capitalised opening is a unit in any of its spellings.
-
-    Asked only of the bullets that would establish a numbering. There a
-    unit taken for a label turns every unnumbered bullet into a note and
-    drops its query, so the test is wider than the symbol list. One
-    letter before a hyphen names a shape ("T-slot", "H-bridge"), not a
-    unit with a modifier.
-    """
+    """Recognise a unit or qualified unit, allowing shapes like "T-slot"."""
     unit = _CAPITAL_UNIT_RE.match(text.lstrip("*"))
     return bool(unit) and (
         not unit["modifier"] or unit.start("modifier") > 1
@@ -400,6 +396,12 @@ def _explicit_intake_number(
         # A can open a numbered label ("A shield ring") or denote amperes.
         if word != "A" and _UNIT_RE.match(rest):
             return False
+        if word != "A" and _capital_unit_led(rest):
+            # "RPM governor: ..." can name a feature in a numbered list.
+            # Bare unit-led prose ("RPM is the minimum speed.") is a note.
+            return numbered_inventory and bool(
+                _split_text(rest, colon_label=True)[0]
+            )
         if not rest[0].isupper():
             return False
         if word.isupper():
@@ -417,7 +419,7 @@ def _explicit_intake_number(
     # In a mixed list, bold text followed by lowercase prose could be an
     # inline unit ("3.7 **mm** clearance limits travel."). Reserve that
     # ambiguous spelling for lists numbered throughout.
-    if mixed and body[:1].islower():
+    if body[:1].islower() and (mixed or _CAPITAL_UNIT_RE.fullmatch(bold["label"])):
         return False
     colon = _LABEL_COLON_RE.search(body)
     sentence_end = body.find(". ")
@@ -478,7 +480,6 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                     continue
                 if (
                     _label_led(entry["rest"])
-                    and not _capital_unit_led(entry["rest"])
                     and _explicit_intake_number(
                         entry, mixed=False, numbered_inventory=True
                     )
@@ -563,6 +564,25 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             )
         ):
             numbered[start] = (entry, end)
+
+    # A quantity can have a second sentence, just like a numbered heading.
+    # Where its decimal repeats a named feature's ID, keep the quantity in
+    # the body. Resolve both bare and bullet-marked entries before slicing.
+    unit_openings = {
+        start: entry for start, (entry, _) in numbered.items()
+        if not entry["end"] and not entry["rest"].startswith(("**", "A "))
+        and _capital_unit_led(entry["rest"])
+    }
+    if unit_openings:
+        named_ids = {
+            entry["ident"] for start, (entry, _) in numbered.items()
+            if start not in unit_openings
+        }
+        for start, entry in unit_openings.items():
+            if entry["ident"] in named_ids or not _split_text(
+                entry["rest"], colon_label=True
+            )[0]:
+                del numbered[start]
 
     if numbered:
         return _read_entries(lines, numbered, numbered=True)
