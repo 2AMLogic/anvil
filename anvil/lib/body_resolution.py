@@ -16,6 +16,8 @@ Public API:
 - :func:`record_body_path` — portfolio-relative path string for the
   result / sidecar (bare filename when inside ``version_dir``, else a path
   relative to the portfolio root, else absolute).
+- :data:`FIXED_BODY_NAMES` — the per-skill fixed body filenames (issue
+  #475), checked after the slug-echo shape.
 - :func:`record_source_paths` — the same for a body together with the
   files it pulls in (LaTeX ``\\input`` children), so a finding can cite
   the file it is in (issue #1634).
@@ -26,12 +28,29 @@ from __future__ import annotations
 from collections import Counter
 from os.path import relpath
 from pathlib import Path
-from typing import Dict, Optional, Sequence
+from typing import Dict, Optional, Sequence, Tuple
+
+FIXED_BODY_NAMES: Tuple[str, ...] = (
+    "main.tex",       # paper
+    "report.md",      # report
+    "deck.md",        # deck, slides
+    "proposal.tex",   # proposal
+    "installation.tex",  # installation
+    "datasheet.tex",  # datasheet
+    "spec.tex",       # ip-uspto, ip-uspto-provisional
+)
+"""Per-skill fixed body filenames checked after the slug-echo shape.
+
+Issue #475 rollout: the verifier resolves the slug-echo ``<slug>.md``
+(memo, essay) and ``<slug>.tex`` (spec, memoir — issue #1667) first,
+then these fixed names in order. Order is load-bearing only for the
+pathological version dir carrying two body files — first hit wins.
+"""
 
 DEFAULT_FALLBACK_NAMES: Sequence[str] = ("main.tex",)
 """Default single-name fallback chain (the paper shape).
 
-``evidence_check.py`` passes its own extended ``FIXED_BODY_NAMES`` (issue
+``evidence_check.py`` passes the extended ``FIXED_BODY_NAMES`` (issue
 #475) instead of relying on this default.
 """
 
@@ -140,4 +159,9 @@ def record_source_paths(
     return labels
 
 
-__all__ = ["resolve_body_path", "record_body_path", "record_source_paths"]
+__all__ = [
+    "resolve_body_path",
+    "record_body_path",
+    "record_source_paths",
+    "FIXED_BODY_NAMES",
+]

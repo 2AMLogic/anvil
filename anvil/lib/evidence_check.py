@@ -146,7 +146,7 @@ per-skill fixed names in :data:`FIXED_BODY_NAMES` order: ``main.tex``
 ``datasheet.tex`` (datasheet), ``spec.tex`` (ip-uspto,
 ip-uspto-provisional) — issue #475. (``anvil.lib.body_resolution``'s
 default ``fallback_names`` resolves only the slug echo and ``main.tex``;
-this module passes its own extended :data:`FIXED_BODY_NAMES` chain
+this module passes the extended :data:`FIXED_BODY_NAMES` chain
 instead.) ``--body PATH`` overrides
 discovery for adopted-in-place legacy threads whose entry point isn't
 ``<slug>.md``/``<slug>.tex``/:data:`FIXED_BODY_NAMES` (e.g. a
@@ -169,7 +169,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from anvil.lib.body_resolution import record_body_path, resolve_body_path
+from anvil.lib.body_resolution import (
+    FIXED_BODY_NAMES,
+    record_body_path,
+    resolve_body_path,
+)
 from anvil.lib.critics import parse_memo_scoring_table
 
 
@@ -833,24 +837,6 @@ def check_summary_text(
 # ---------------------------------------------------------------------------
 # Filesystem entry points
 # ---------------------------------------------------------------------------
-
-
-FIXED_BODY_NAMES: Tuple[str, ...] = (
-    "main.tex",       # paper
-    "report.md",      # report
-    "deck.md",        # deck, slides
-    "proposal.tex",   # proposal
-    "installation.tex",  # installation
-    "datasheet.tex",  # datasheet
-    "spec.tex",       # ip-uspto, ip-uspto-provisional
-)
-"""Per-skill fixed body filenames checked after the slug-echo shape.
-
-Issue #475 rollout: the verifier resolves the slug-echo ``<slug>.md``
-(memo, essay) and ``<slug>.tex`` (spec, memoir — issue #1667) first,
-then these fixed names in order. Order is load-bearing only for the
-pathological version dir carrying two body files — first hit wins.
-"""
 
 
 MACHINE_SUMMARY_KIND = "machine-summary"
