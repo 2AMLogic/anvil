@@ -69,6 +69,212 @@ def _record_thread_dir_probes(
 
 
 # ---------------------------------------------------------------------------
+# TeX include trees (issue #1663)
+# ---------------------------------------------------------------------------
+
+
+def _write_tex(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_resolve_tex_tree_lists_entry_then_sections_by_version_relative_path(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(version_dir / "main.tex", "\\input{sections/experiments}\n")
+    _write_tex(
+        version_dir / "sections" / "experiments.tex", "\\input{sections/results}\n"
+    )
+    _write_tex(version_dir / "sections" / "results.tex", "The result is provisional.\n")
+    _write_tex(version_dir / "sections" / "unused.tex", "Never included.\n")
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert [s.path for s in tree.sources] == [
+        "main.tex",
+        "sections/experiments.tex",
+        "sections/results.tex",
+    ]
+    assert tree.entry.path == "main.tex"
+    assert [s.file for s in tree.sources] == [
+        (version_dir / p).resolve()
+        for p in (
+            "main.tex",
+            "sections/experiments.tex",
+            "sections/results.tex",
+        )
+    ]
+    assert tree.unresolved == ()
+
+
+def test_resolve_tex_tree_stays_version_relative_through_a_latest_symlink(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "acme.2"
+    _write_tex(version_dir / "main.tex", "\\input{sections/results}\n")
+    _write_tex(version_dir / "sections" / "results.tex", "Confirmed.\n")
+    os.symlink("acme.2", tmp_path / "acme.latest")
+    pinned = tmp_path / "acme.latest"
+
+    tree = sources.resolve_tex_tree(pinned, pinned / "main.tex")
+
+    assert [s.path for s in tree.sources] == ["main.tex", "sections/results.tex"]
+
+
+def test_resolve_tex_tree_names_symlinked_sections_by_include_path(
+    tmp_path: Path,
+) -> None:
+    """Two include names are two sources, even on one backing file."""
+
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(
+        version_dir / "main.tex",
+        "\\input{sections/primary}\n\\input{sections/secondary}\n",
+    )
+    target = _write_tex(version_dir / "variants" / "control.tex", "No response.\n")
+    (version_dir / "sections").mkdir()
+    for name in ("primary.tex", "secondary.tex"):
+        os.symlink("../variants/control.tex", version_dir / "sections" / name)
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert [s.path for s in tree.sources] == [
+        "main.tex",
+        "sections/primary.tex",
+        "sections/secondary.tex",
+    ]
+    assert [s.file for s in tree.sections] == [target.resolve()] * 2
+
+
+def test_resolve_tex_tree_reports_a_symlinked_includer_by_its_include_path(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(version_dir / "main.tex", "\\input{sections/primary}\n")
+    _write_tex(version_dir / "variants" / "control.tex", "\\input{sections/gone}\n")
+    (version_dir / "sections").mkdir()
+    os.symlink("../variants/control.tex", version_dir / "sections" / "primary.tex")
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert len(tree.unresolved) == 1
+    assert "included from sections/primary.tex" in tree.unresolved[0]
+
+
+def test_resolve_tex_tree_reports_an_unresolved_include_with_its_including_file(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(version_dir / "main.tex", "\\input{sections/results}\n")
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert [s.path for s in tree.sources] == ["main.tex"]
+    assert len(tree.unresolved) == 1
+    assert "sections/results" in tree.unresolved[0]
+    assert "main.tex" in tree.unresolved[0]
+
+
+def test_resolve_tex_tree_ignores_a_commented_out_include(tmp_path: Path) -> None:
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(version_dir / "main.tex", "% \\input{sections/old}\n")
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert [s.path for s in tree.sources] == ["main.tex"]
+    assert tree.unresolved == ()
+
+
+def test_resolve_tex_tree_missing_entry_is_a_clean_error(tmp_path: Path) -> None:
+    with pytest.raises(sources.VersionPairError):
+        sources.resolve_tex_tree(tmp_path / "acme.1", tmp_path / "acme.1" / "main.tex")
+
+
+def test_resolve_tex_tree_reaches_children_through_undecodable_source(
+    tmp_path: Path,
+) -> None:
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(version_dir / "main.tex", "\\input{sections/latin1}\n")
+    section = version_dir / "sections" / "latin1.tex"
+    section.parent.mkdir(parents=True)
+    section.write_bytes(b"caf\xe9 in latin-1\n\\input{sections/results}\n")
+    _write_tex(version_dir / "sections" / "results.tex", "Results.\n")
+
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert [s.path for s in tree.sources] == [
+        "main.tex",
+        "sections/latin1.tex",
+        "sections/results.tex",
+    ]
+    assert tree.unresolved == ()
+
+
+def test_resolve_tex_tree_unreadable_entry_is_a_clean_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = _write_tex(tmp_path / "main.tex", "Paper.\n")
+
+    def unreadable(*args, **kwargs):
+        raise PermissionError("master unreadable")
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    with pytest.raises(sources.VersionPairError, match="master"):
+        sources.resolve_tex_tree(tmp_path, entry)
+
+
+def _tree(tmp_path: Path, name: str, entry: str, sections: list) -> sources.TexTree:
+    version_dir = tmp_path / name
+    _write_tex(version_dir / entry, "".join(f"\\input{{{s}}}\n" for s in sections))
+    for section in sections:
+        _write_tex(version_dir / f"{section}.tex", f"{section}\n")
+    return sources.resolve_tex_tree(version_dir, version_dir / entry)
+
+
+def test_pair_tex_trees_pairs_sections_by_path_and_keeps_the_entry_first(
+    tmp_path: Path,
+) -> None:
+    left = _tree(
+        tmp_path / "l", "acme.1", "main.tex", ["sections/intro", "sections/results"]
+    )
+    right = _tree(
+        tmp_path / "r",
+        "acme.2",
+        "main.tex",
+        ["sections/results", "sections/discussion"],
+    )
+
+    pairs = sources.pair_tex_trees(left, right)
+
+    assert [(p.path, p.left is not None, p.right is not None) for p in pairs] == [
+        ("main.tex", True, True),
+        ("sections/intro.tex", True, False),
+        ("sections/results.tex", True, True),
+        ("sections/discussion.tex", False, True),
+    ]
+    assert pairs[0].left == left.entry.file
+    assert pairs[0].right == right.entry.file
+    assert pairs[2].left == left.sections[1].file
+    assert pairs[2].right == right.sections[0].file
+    assert pairs[1].right is None
+    assert pairs[3].left is None
+
+
+def test_pair_tex_trees_names_differently_named_entries_with_both_names(
+    tmp_path: Path,
+) -> None:
+    left = _tree(tmp_path / "l", "acme.1", "paper.tex", [])
+    right = _tree(tmp_path / "r", "acme.2", "main.tex", [])
+
+    (pair,) = sources.pair_tex_trees(left, right)
+
+    assert pair.path == "paper.tex → main.tex"
+
+
+# ---------------------------------------------------------------------------
 # resolve_body_file
 # ---------------------------------------------------------------------------
 
