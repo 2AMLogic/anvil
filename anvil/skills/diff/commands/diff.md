@@ -30,6 +30,11 @@ Shared flags (all three modes):
 --out <path>                # also write the rendered HTML to this path (use `--out <path> --no-serve` for non-blocking file output)
 ```
 
+`--out` must name a location that is not an input of the run: a path
+that is one of the inputs, or inside a selected version dir or one of
+its critic siblings, is refused with exit `1` and nothing is written
+(see "Failure modes").
+
 ## Runnable entry point
 
 The flow ships as a directly runnable argparse CLI, `lib/cli.py`
@@ -171,9 +176,30 @@ than dropped (#1651). Then:
 - `--no-serve`: skip the server; print the HTML to stdout (unless
   `--out` was also given, in which case only the write-confirmation
   line prints).
-- `--out <path>` writes the HTML to the specified file.
+- `--out <path>` writes the HTML to the specified file. As soon as
+  step 1 has resolved the inputs — before the page is rendered or
+  anything is written — `lib/sources.py::check_output_path` compares
+  `<path>` with them and refuses it when it is one of
+  them (`files`: both compared files; `deslop`: the origin,
+  `emit/cleaned.txt` and `emit/rationale.md`) or lies at or under a
+  selected version dir or any of its `<version>.<tag>/` siblings
+  (`versions`), including linked subdirectories even when named by their
+  storage paths. For TeX comparisons, the check also protects included
+  files outside the version directories, including unreadable chapters.
+  The check runs in every serve mode.
 
 ## Failure modes
+
+- **`--out` names an input** (any mode) — a clean message on stderr
+  naming the destination and the input it collides with, e.g.
+  `diff cli: refusing to write --out acme.2/view.html: it is inside
+  acme.2 (selected version directory), an input of this diff.`; exit 1.
+  Nothing is written, rendered or served. Pass a destination outside
+  the inputs — next to the version dirs in the thread dir is fine.
+
+- **A file identity check or protected directory listing fails.**
+  `--out` exits 1 and names the path whose inspection failed. Omit
+  `--out` to view the diff without an explicit export destination.
 
 - **Version dir / body file not found** (`versions` mode) — a clean
   `VersionPairError` message on stderr naming the missing path; exit 1.
@@ -198,8 +224,11 @@ than dropped (#1651). Then:
 
 No input path (version dir, `.review/` sidecar, origin file, arbitrary
 file) is ever written to, in any mode — verified by
-`tests/test_diff_readonly.py`'s SHA-256 zero-mutation contract. The
-server itself (`lib/server.py`) never re-opens a filesystem path at
-request-handling time; it serves the same in-memory HTML string built
-once at startup. Binds `127.0.0.1` only (`lib/server.py::ALLOWED_HOST`)
-— no network exposure, no auth needed, no daemon.
+`tests/test_diff_readonly.py`'s SHA-256 zero-mutation contract. That
+includes the operator-chosen `--out`: a destination that is an input, by
+any spelling (relative path, symlink, hard link), is refused rather than
+overwritten (#1628). The server itself (`lib/server.py`) never re-opens
+a filesystem path at request-handling time; it serves the same in-memory
+HTML string built once at startup. Binds `127.0.0.1` only
+(`lib/server.py::ALLOWED_HOST`) — no network exposure, no auth needed,
+no daemon.
