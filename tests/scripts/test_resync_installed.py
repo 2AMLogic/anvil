@@ -187,6 +187,21 @@ def test_quiet_flag_suppresses_stage_noise(tmp_path: Path) -> None:
     assert "resync complete" in quiet.stdout
 
 
+def test_quiet_resync_reports_how_to_retry_failed_dependency_sync(tmp_path, monkeypatch):
+    target = tmp_path / "consumer"
+    target.mkdir()
+    _assert_ok(_install(target))
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text("#!/bin/sh\nexit 1\n")
+    fake_uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    result = _resync(target, "--quiet")
+    _assert_ok(result)
+    assert "uv sync exited non-zero" in result.stdout
+    assert "uv sync --project .anvil" in result.stdout
+
+
 # ---------------------------------------------------------------------------
 # Sidecar-then-inline fallback resolution
 # ---------------------------------------------------------------------------

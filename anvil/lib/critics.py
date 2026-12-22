@@ -950,7 +950,16 @@ def _summary_parts(text: str) -> tuple[Iterator[dict], str]:
     paragraph text for the legacy scorecard reader, which also accepts
     consecutive tables without intervening blank lines.
     """
-    from markdown_it import MarkdownIt
+    try:
+        from markdown_it import MarkdownIt
+    except ModuleNotFoundError as exc:
+        if exc.name != "markdown_it":
+            raise
+        raise ModuleNotFoundError(
+            "Legacy critic summaries require markdown-it-py. For a copy install, "
+            "run 'uv sync --project .anvil' from the consumer root.",
+            name=exc.name,
+        ) from exc
 
     tokens = MarkdownIt("commonmark").disable("inline").parse(text)
     objects = []
@@ -1699,8 +1708,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     Exit codes:
     - ``0``: aggregate printed.
     - ``1``: no usable critic siblings found.
-    - ``2``: invocation error (version_dir missing, or aggregation
-      rejected the reviews).
+    - ``2``: missing version directory or runtime dependency, or aggregation
+      rejected the reviews.
     """
     parser = _build_cli_parser()
     args = parser.parse_args(argv)
@@ -1732,6 +1741,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     for critic_dir in critic_dirs:
         try:
             reviews.append(load_review(critic_dir))
+        except ModuleNotFoundError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         except (CriticDiscoveryError, ValueError) as exc:
             print(
                 f"error: skipping unparsable critic dir "

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import textwrap
 from pathlib import Path
 
@@ -497,6 +498,20 @@ def test_cli_list_nested_provisional_scorecard(tmp_path, capsys):
     assert "skipping unparsable critic dir" not in captured.err
     assert len(original_scores) == 9
     assert _load_quietly(critic).scores == original_scores
+
+
+def test_missing_markdown_parser_reports_recovery_and_stops_aggregation(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "markdown_it", None)
+    example = EXAMPLES_ROOT / "ip-uspto-provisional" / "examples" / "acme-widget-prov"
+    scored = example / "acme-widget-prov.1.s112"
+    with pytest.raises(ModuleNotFoundError, match=r"uv sync --project \.anvil"):
+        _load_quietly(scored)
+
+    assert main([str(SPEC_EXAMPLE_DIR / "botho-bridge-spec.2")]) == 2
+    captured = capsys.readouterr()
+    assert "markdown-it-py" in captured.err
+    assert "uv sync --project .anvil" in captured.err
+    assert not captured.out
 
 
 def test_cli_no_longer_skips_the_example_audit_sibling(capsys):

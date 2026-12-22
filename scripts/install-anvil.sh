@@ -4719,18 +4719,13 @@ if [[ "$NO_SYNC" == true ]]; then
 elif [[ "$DRY_RUN" == true ]]; then
   echo "  [dry-run] uv sync --project $TARGET/.anvil"
 elif ! command -v uv >/dev/null 2>&1; then
-  warn "uv not on PATH — skipping post-install sync"
-  echo "         Install uv (https://docs.astral.sh/uv/) and run:"
-  echo "             uv sync --project $TARGET/.anvil"
-  echo "         to materialize the consumer-side venv."
+  warn "uv not on PATH — install uv (https://docs.astral.sh/uv/) and run 'uv sync --project .anvil' from the consumer root."
 else
   info "running uv sync --project $TARGET/.anvil"
   if uv sync --project "$TARGET/.anvil"; then
     ok "consumer venv synced ($TARGET/.anvil/.venv)"
   else
-    warn "uv sync exited non-zero — consumer venv may be incomplete"
-    echo "         Re-run manually to see the full error output:"
-    echo "             uv sync --project $TARGET/.anvil"
+    warn "uv sync exited non-zero — consumer venv may be incomplete. Run 'uv sync --project .anvil' from the consumer root to retry."
   fi
 fi
 

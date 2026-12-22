@@ -4,7 +4,7 @@
 
 Anvil orchestrates iterative drafting, review, and revision of long-form artifacts — investment memos, patent applications, research papers, pitch decks, technical reports, art installations, customer proposals, short-form essays. Each artifact lives in an immutable versioned directory; review passes write to read-only sibling directories; revisions consume both and produce the next version. The version history *is* the audit trail.
 
-**Status:** v0.11.95. Installable — see the Skills table below for the current list. Actively developed against a real-world canary consumer ([2AM Logic Studio](https://2amlogic.com)) — the framework is sharpened by being used, not by being designed in isolation.
+**Status:** v0.11.96. Installable — see the Skills table below for the current list. Actively developed against a real-world canary consumer ([2AM Logic Studio](https://2amlogic.com)) — the framework is sharpened by being used, not by being designed in isolation.
 
 ### The 2AM Logic Rig
 
@@ -102,7 +102,9 @@ uv sync --project .anvil
 uv run --project .anvil python -c "from anvil.lib.render_gate import gate; print(gate.__module__)"
 ```
 
-The generated `.anvil/pyproject.toml` declares the framework's base runtime deps (`pydantic`, `pyyaml`); no manual `uv add` is required. The importable `anvil/` package mirror lives at `<consumer>/.anvil/anvil/`, fully self-contained — the install-time `anvil_source` recorded in the gitignored `.anvil/.install-local.json` sidecar is provenance metadata only and is not consulted at runtime. The pre-#230 install layout (`.anvil/lib/` for framework Python) is detected on upgrade and surfaced with a one-line migration warning; no auto-deletion (hand-edited override files there are preserved for the operator to port).
+The generated `.anvil/pyproject.toml` declares the framework’s base dependencies (`pydantic`, `pyyaml`, and `markdown-it-py`). To upgrade a copy install, run `.anvil/scripts/resync-installed.sh` after updating the recorded Anvil source checkout. The installer rewrites the dependency list and syncs the consumer environment. If the sync fails, run `uv sync --project .anvil` from the consumer root.
+
+The importable `anvil/` package mirror lives at `<consumer>/.anvil/anvil/`, fully self-contained — the install-time `anvil_source` recorded in the gitignored `.anvil/.install-local.json` sidecar is provenance metadata only and is not consulted at runtime. The pre-#230 install layout (`.anvil/lib/` for framework Python) is detected on upgrade and surfaced with a one-line migration warning; no auto-deletion (hand-edited override files there are preserved for the operator to port).
 
 ### Running critics from multiple git worktrees
 
@@ -166,7 +168,7 @@ Run `./scripts/install-anvil.sh --check-deps` to see which are present on your s
 9. **Opinionated defaults, override liberally.** Anvil-shipped skills are starting points. Consumers extend them with project-specific voice, rubrics, templates, and asset generators via `.anvil/skills/<name>/`.
 10. **Skill identity = artifact identity.** One skill per standardized artifact type, not parameterized meta-skills with `--type` flags. When two skills share infrastructure (renderer, palette, scoring primitive), the sharing lives in `anvil/lib/`, not by collapsing the skills.
 
-**Optional Python extras.** Anvil's core ships subprocess-only (no Python deps). Advanced detectors that need a third-party library are exposed as opt-in extras:
+**Optional Python extras.** Individual detectors can require Python packages beyond the base dependencies. To install the Marp auto-shrink detector, run
 
 ```bash
 uv pip install -e .[auto_shrink]   # enables the anvil:deck silent-Marp-auto-shrink lint (#102)
