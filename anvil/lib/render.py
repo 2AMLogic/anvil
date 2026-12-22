@@ -5,10 +5,7 @@ This module is the "render-the-artifact-to-pixels" primitive consumed by
 external tools as subprocess shell-outs:
 
 - ``marp`` (the Marp CLI) for Markdown deck/slides → PDF.
-- ``pdftoppm`` (poppler-utils) for PDF → per-page PNGs. This is the
-  primary path; ``pdf2image`` (Python wrapper around the same library) is
-  a documented fallback for environments where ``pdftoppm`` is not on
-  PATH but the Python wheel is installed.
+- ``pdftoppm`` (poppler-utils) for PDF → per-page PNGs.
 - ``pandoc`` for prose Markdown (paper/report) → PDF.
 - Nothing — for ``render_matplotlib_figures`` which just enumerates an
   already-rendered ``figures/`` directory.
@@ -31,24 +28,18 @@ Design notes
    missing — the caller should not have to grep ``FileNotFoundError``
    tracebacks.
 
-pdftoppm vs pdf2image
----------------------
+pdftoppm
+--------
 
-The default path uses ``pdftoppm`` directly. It's the upstream tool
+``render_pdf_to_pngs`` runs ``pdftoppm`` directly. It's the upstream tool
 shipped by poppler-utils and is already documented as a ``deck-design``
 dependency. Output filenames follow pdftoppm's convention: passing
 ``page`` as the output basename produces ``page-1.png``, ``page-2.png``,
 etc. (one-indexed, no zero-padding). ``render_pdf_to_pngs`` re-walks
 the directory and returns the sorted list.
 
-The ``pdf2image`` Python wrapper (https://pypi.org/project/pdf2image/)
-calls ``pdftoppm`` under the hood. It is documented here as a fallback
-for environments where the Python wheel is preferred over a system
-package install, but is not used by default — ``pdftoppm`` directly
-keeps the dependency set minimal.
-
-If neither is available, ``render_pdf_to_pngs`` raises ``RenderError``
-with a message naming both options.
+If ``pdftoppm`` is not on PATH, ``render_pdf_to_pngs`` raises
+``RenderError`` with the poppler install commands.
 """
 
 from __future__ import annotations
@@ -859,11 +850,8 @@ def render_pdf_to_pngs(
 ) -> List[Path]:
     """Convert a PDF to one PNG per page.
 
-    Default path: ``pdftoppm -r <dpi> -png <pdf> <out_dir>/page``, which
-    writes ``page-1.png``, ``page-2.png``, ... (one-indexed, no zero-pad).
-    Fallback path: ``pdf2image.convert_from_path`` — only attempted when
-    ``pdftoppm`` is not available AND the ``pdf2image`` module is
-    importable.
+    Runs ``pdftoppm -r <dpi> -png <pdf> <out_dir>/page``, which writes
+    ``page-1.png``, ``page-2.png``, ... (one-indexed, no zero-pad).
 
     Parameters
     ----------
@@ -883,8 +871,7 @@ def render_pdf_to_pngs(
     Raises
     ------
     RenderError
-        If neither ``pdftoppm`` nor ``pdf2image`` is available, or the
-        chosen tool returns non-zero.
+        If ``pdftoppm`` is not on PATH, times out, or returns non-zero.
     FileNotFoundError
         If the input PDF does not exist.
     """
@@ -895,57 +882,39 @@ def render_pdf_to_pngs(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     effective_timeout = _resolve_timeout(timeout)
-    if shutil.which("pdftoppm") is not None:
-        # Primary path.
-        cmd = [
-            "pdftoppm",
-            "-r",
-            str(dpi),
-            "-png",
-            str(pdf),
-            str(out_dir / "page"),
-        ]
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=effective_timeout,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise RenderError(
-                f"pdftoppm timed out after {effective_timeout:g}s"
-            ) from exc
-        if result.returncode != 0:
-            raise RenderError(
-                f"pdftoppm failed (exit {result.returncode}): "
-                f"{result.stderr.strip() or result.stdout.strip()}"
-            )
-        return _collect_page_pngs(out_dir)
-
-    # Fallback: pdf2image (Python wrapper around the same library).
-    try:
-        from pdf2image import convert_from_path  # type: ignore
-        from pdf2image.exceptions import PDFPopplerTimeoutError  # type: ignore
-    except ImportError as exc:
+    if shutil.which("pdftoppm") is None:
         raise RenderError(
-            "Neither pdftoppm (poppler-utils) nor pdf2image is "
-            "available. Install poppler "
-            "(`brew install poppler` / `apt-get install poppler-utils`) "
-            "or `pip install pdf2image`."
-        ) from exc
+            "pdftoppm (poppler-utils) not found on PATH. Install with "
+            "`brew install poppler` (macOS) or "
+            "`apt-get install poppler-utils` (Debian)."
+        )
 
+    cmd = [
+        "pdftoppm",
+        "-r",
+        str(dpi),
+        "-png",
+        str(pdf),
+        str(out_dir / "page"),
+    ]
     try:
-        images = convert_from_path(str(pdf), dpi=dpi, timeout=effective_timeout)
-    except PDFPopplerTimeoutError as exc:
-        raise RenderError(f"pdf2image timed out after {effective_timeout:g}s") from exc
-    out_paths: List[Path] = []
-    for i, image in enumerate(images, start=1):
-        path = out_dir / f"page-{i}.png"
-        image.save(str(path), "PNG")
-        out_paths.append(path)
-    return sorted(out_paths)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=effective_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RenderError(
+            f"pdftoppm timed out after {effective_timeout:g}s"
+        ) from exc
+    if result.returncode != 0:
+        raise RenderError(
+            f"pdftoppm failed (exit {result.returncode}): "
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        )
+    return _collect_page_pngs(out_dir)
 
 
 def _collect_page_pngs(out_dir: Path) -> List[Path]:
