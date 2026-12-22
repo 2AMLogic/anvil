@@ -865,10 +865,7 @@ def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
             elif not is_title and _AUDIT_NOTES_HEADING.match(title):
                 priority = auxiliary
 
-        # Keep nested verdict headings in an ordinary supporting section
-        # subordinate. A document title leaves its children at document scope.
-        child_priority = auxiliary if priority == ordinary and not is_title else priority
-        parents.append((level, child_priority))
+        parents.append((level, priority))
     yield priority, verdict_md[start:]
 
 
@@ -881,13 +878,12 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     ``corpus-audit`` sibling records it there alone. A non-bool value in
     a block falls through the same way. In ``verdict.md``, prefer a
     ``Current verdict`` section, then a ``Verdict`` section, outside auxiliary
-    sections such as previous-audit notes. Subsections inherit the enclosing
-    verdict's priority until that heading closes. A leading level-one title is
+    sections such as previous-audit notes. Neutral headings pass their
+    enclosing priority through to their children. A leading level-one title is
     treated as the preamble unless it explicitly names the current verdict.
-    Otherwise use the first declaration outside nested auxiliary sections,
-    falling back to nested declarations only if necessary. Quoted and code
-    excerpts are skipped. If the chosen section declares the field more than
-    once, any ``false`` wins.
+    Otherwise use the first ordinary declaration, falling back to auxiliary
+    sections only if necessary. Quoted and code excerpts are skipped. If the
+    chosen section declares the field more than once, any ``false`` wins.
     """
     for block in _iter_summary_json_blocks(summary_md):
         if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):

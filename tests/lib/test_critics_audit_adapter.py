@@ -424,11 +424,19 @@ def test_explicit_verdict_heading_outranks_history_in_the_preamble(tmp_path, hea
         "# Corpus-audit verdict\n\n## Current verdict\n\n### Findings\n\nNo flags listed.\n\n"
         "## Background\n\n**audit_clean: {previous}.**\n\n"
         "## Verdict\n\n### Fabrication-class flags\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Previous audit\n\n**audit_clean: {previous}.**\n\n"
+        "## Results\n\n### Current verdict\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Verdict\n\n**audit_clean: {previous}.**\n\n"
+        "## Results\n\n### Findings\n\n#### Current verdict\n\n**audit_clean: {current}.**\n",
+        "# Corpus-audit verdict\n\n## Results\n\n### Previous audit\n\n"
+        "#### Current verdict\n\n**audit_clean: {previous}.**\n\n"
+        "### Verdict\n\n**audit_clean: {current}.**\n",
     ],
     ids=[
         "nested-history", "title-preamble", "earlier-history", "nested-notes",
         "current-verdict-subsection", "verdict-subsection", "notes-before-findings",
         "inherited-current-over-verdict", "end-of-current-verdict",
+        "current-under-results", "deep-current-over-verdict", "history-within-results",
     ],
 )
 @pytest.mark.parametrize("clean", [False, True], ids=["flagged", "clean"])
