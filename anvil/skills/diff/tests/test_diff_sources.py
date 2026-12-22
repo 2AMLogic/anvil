@@ -177,6 +177,9 @@ def test_resolve_tex_tree_reports_an_unresolved_include_with_its_including_file(
     assert len(tree.unresolved) == 1
     assert "sections/results" in tree.unresolved[0]
     assert "main.tex" in tree.unresolved[0]
+    assert [(s.path, s.include_key) for s in tree.unreached] == [
+        ("sections/results.tex", ("sections/results.tex",))
+    ]
 
 
 def test_resolve_tex_tree_ignores_a_commented_out_include(tmp_path: Path) -> None:
@@ -228,6 +231,32 @@ def test_resolve_tex_tree_unreadable_entry_is_a_clean_error(
         sources.resolve_tex_tree(tmp_path, entry)
 
 
+def test_resolve_tex_tree_keeps_the_identity_of_an_unreadable_section(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A section the master includes but the walk could not read is listed
+    under the path and include key the other version pairs it by."""
+
+    version_dir = tmp_path / "acme.1"
+    entry = _write_tex(version_dir / "main.tex", "\\input{sections/locked}\n")
+    locked = _write_tex(version_dir / "sections" / "locked.tex", "Locked.\n")
+    read_text = Path.read_text
+
+    def refuse(path, *args, **kwargs):
+        if path == locked.resolve():
+            raise PermissionError(str(path))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    tree = sources.resolve_tex_tree(version_dir, entry)
+
+    assert [s.path for s in tree.sources] == ["main.tex"]
+    assert len(tree.unresolved) == 1
+    assert [(s.path, s.include_key, s.file) for s in tree.unreached] == [
+        ("sections/locked.tex", ("sections/locked.tex",), locked.resolve())
+    ]
+
+
 def _tree(tmp_path: Path, name: str, entry: str, sections: list) -> sources.TexTree:
     version_dir = tmp_path / name
     _write_tex(version_dir / entry, "".join(f"\\input{{{s}}}\n" for s in sections))
@@ -274,6 +303,43 @@ def test_pair_tex_trees_names_differently_named_entries_with_both_names(
     (pair,) = sources.pair_tex_trees(left, right)
 
     assert pair.path == "paper.tex → main.tex"
+
+
+def test_pair_tex_trees_marks_an_unreadable_section_on_its_side(tmp_path: Path) -> None:
+    """A section the newer version includes but could not read is paired
+    with the older version's copy, against nothing, and said to be
+    unavailable there -- not added, not removed."""
+
+    left = _tree(tmp_path / "l", "acme.1", "main.tex", ["sections/results"])
+    right = _tree(tmp_path / "r", "acme.2", "main.tex", ["sections/results"])
+    right = sources.TexTree(
+        sources=(right.entry,),
+        unresolved=("sections/results — included from main.tex",),
+        unreached=(
+            sources.TexSource(
+                "sections/results.tex",
+                tmp_path / "r" / "acme.2" / "sections" / "results.tex",
+                ("sections/results.tex",),
+            ),
+        ),
+    )
+
+    pairs = sources.pair_tex_trees(left, right)
+
+    assert [
+        (
+            p.path,
+            p.left is not None,
+            p.right is not None,
+            p.left_unavailable,
+            p.right_unavailable,
+        )
+        for p in pairs
+    ] == [
+        ("main.tex", True, True, False, False),
+        ("sections/results.tex", True, False, False, True),
+    ]
+    assert pairs[1].left == left.sections[0].file
 
 
 # ---------------------------------------------------------------------------

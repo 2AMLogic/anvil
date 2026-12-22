@@ -108,7 +108,13 @@ that changed (issue #1663). So when both version dirs resolve to a
 - When a section is missing or unreadable, the page lists the written
   `\input` target and its including file under the affected side
   ("Sources not compared (before)" or "(after)"). The readable sections
-  are compared and the verdict ends `— comparison incomplete`.
+  are compared and the verdict ends `— comparison incomplete`. A section
+  both versions include that one of them cannot read is headed
+  `unavailable before` or `unavailable after` — never `added` or
+  `removed`, since an unreadable source is not an edit — its pane on that
+  side says "could not be read on this side", the other side's text is
+  shown unmarked, and the verdict tallies it apart from the compared
+  files (`· 3 files compared, 1 changed, 1 unavailable`).
 - A single-file paper (no includes) gets the ordinary one-file page and
   verdict.
 

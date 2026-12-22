@@ -370,6 +370,71 @@ def test_decode_errors_policy_applies_to_walk_and_body(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Unreached includes keep their identity (issue #1709)
+# ---------------------------------------------------------------------------
+
+
+def test_unreached_missing_child_keeps_the_job_relative_include_identity(tmp_path):
+    master = _write(
+        tmp_path / "main.tex", "\\input{sections/intro}\n\\input{sections/gone}\n"
+    )
+    _write(tmp_path / "sections/intro.tex", "Intro.\n")
+
+    result = resolve_tex_inputs(master)
+
+    assert [f.name for f in result.files] == ["main.tex", "intro.tex"]
+    assert len(result.unreached) == len(result.missing) == 1
+    (gone,) = result.unreached
+    assert gone.name == gone.key[0] == tmp_path.resolve() / "sections" / "gone.tex"
+    assert [source.key for source in result.include_sources] == [
+        (tmp_path.resolve() / "main.tex",),
+        (tmp_path.resolve() / "sections" / "intro.tex",),
+    ]
+
+
+def test_unreached_unreadable_child_keeps_the_identity_it_would_have_when_read(
+    tmp_path, monkeypatch
+):
+    """A child found beside its includer is named and keyed the same whether
+    its text could be read, so a comparison can pair it with the other
+    version's copy instead of calling it added or removed."""
+    master = _write(
+        tmp_path / "main.tex",
+        "\\input{sections/experiments}\n\\input{sections/locked}\n",
+    )
+    _write(tmp_path / "sections/experiments.tex", "\\input{results}\n")
+    results = _write(tmp_path / "sections/results.tex", "Results.\n")
+    _write(tmp_path / "sections/locked.tex", "Locked.\n")
+    read_text = Path.read_text
+    denied = set()
+
+    def refuse(path, *args, **kwargs):
+        if path in denied:
+            raise PermissionError(str(path))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    readable = resolve_tex_inputs(master)
+    denied.update({results.resolve(), (tmp_path / "sections" / "locked.tex").resolve()})
+    result = resolve_tex_inputs(master)
+
+    assert [f.name for f in result.files] == ["main.tex", "experiments.tex"]
+    assert len(result.unreached) == len(result.missing) == 2
+    by_key = {source.key: source for source in readable.include_sources}
+    for unreached in result.unreached:
+        assert unreached.file == by_key[unreached.key].file
+        assert unreached.name == by_key[unreached.key].name
+    assert [unreached.key[1:] for unreached in result.unreached] == [
+        (Path("results.tex"),),
+        (),
+    ]
+    assert [target for target, _including in result.missing] == [
+        "results",
+        "sections/locked",
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Reading-order flattening with a per-line source map (issue #1634)
 # ---------------------------------------------------------------------------
 

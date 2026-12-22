@@ -36,7 +36,10 @@ Resolver behavior (each verified explicitly in ``tests/lib/test_tex_includes.py`
   (``latex=True``): the ``(?<!\\)%[^\n]*`` rule.
 - Missing target: an ``\input``/``\include`` whose file is absent on disk
   does NOT crash — it is surfaced as a ``missing`` entry (a dangling
-  ``\input`` is itself useful reviewer signal: a broken document).
+  ``\input`` is itself useful reviewer signal: a broken document). The
+  same holds for a child that cannot be read; ``unreached`` keeps each
+  such include's name and key, so a comparison can still place the
+  section it stands for.
 - Cycle guard: two files ``\input``-ing each other (malformed but possible)
   do NOT infinite-loop — visited real paths are tracked.
 
@@ -246,6 +249,18 @@ def _resolve_child(target: str, parent: TexInclude, job_dir: Path) -> Optional[T
     return TexInclude(name, real, (*parent.key, relative))
 
 
+def _unlocated_child(target: str, parent: TexInclude, job_dir: Path) -> TexInclude:
+    """The include relationship of a target that could not be located.
+
+    It takes the job-relative path as both its name and its key -- the
+    form a missing target is reported under -- and that path as its
+    ``file``, whether or not anything is there.
+    """
+
+    path = _candidate_paths(target, parent.file.parent, job_dir)[0]
+    return TexInclude(_simplify_path(path), path, (path,))
+
+
 def _name_includes(reached: List[TexInclude]) -> List[Tuple[Path, Path]]:
     """Return ``(name, real)`` pairs, telling apart files that share a name.
 
@@ -283,6 +298,13 @@ class ResolvedTex:
         missing: ``(target, including_file)`` pairs for includes that could
             not be located or read. The target is spelled as written in
             the including file.
+        unreached: One entry per ``missing`` pair for a child, in the same
+            order: the include relationship whose file was not read, with
+            the name and key it would have under :attr:`include_sources`
+            had its file been readable. ``file`` is where the target is
+            expected, which may be nowhere. A comparison of two trees uses
+            these to place a section one side could not read; they are
+            never walked and their text is never read.
         body: The concatenated text of every file in ``files``, in order,
             joined by a single newline. This is the reviewable document —
             the master PLUS its resolved children — for scoring,
@@ -303,6 +325,7 @@ class ResolvedTex:
 
     files: List[Path] = field(default_factory=list)
     missing: List[tuple] = field(default_factory=list)
+    unreached: List[TexInclude] = field(default_factory=list)
     body: str = ""
     includes: List[tuple] = field(default_factory=list)
     include_sources: List[TexInclude] = field(default_factory=list)
@@ -380,7 +403,10 @@ def resolve_tex_inputs(
             if child is not None and walk(child):
                 continue
             if first:
+                if child is None:
+                    child = _unlocated_child(target, include, job_dir)
                 result.missing.append((target, str(real)))
+                result.unreached.append(child)
         ancestors.discard(real)
         return True
 
