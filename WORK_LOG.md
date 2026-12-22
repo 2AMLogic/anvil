@@ -17,6 +17,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1653**: fix: read a prose scorecard against its stated advance threshold
+- **PR #1718**: fix(project-book): derive a chapter's state from its critic siblings
+- **Issue #1691** (closed): Legacy adapter can read a non-advance 'threshold ≥ N' as the advance cutoff
+- **Issue #1630** (closed): Use the stated advance threshold when reading a prose scorecard
+- **Issue #1680** (closed): Derive a chapter's state from its review and audit siblings in the project-book report: the audited memoir example reads DRAFTED
 - **PR #1626**: fix(memoir): resume only missing audits for a chapter version
 - **PR #1643**: fix(diff): refuse --out destinations that are inputs of the diff
 - **PR #1664**: fix(diff): prefer fixed body names over file size in versions diff
