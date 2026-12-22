@@ -32,7 +32,8 @@ It is the eighth utility skill (alongside `anvil:project-migrate`,
 `anvil:help`, is **strictly read-only** — it never writes into a version
 dir, an origin file, or any other input path. Non-interactive runs write
 HTML to `--out` or print the path of an owner-only temporary file.
-Explicit `--no-serve` without `--out` prints the HTML itself.
+Explicit `--no-serve` without `--out` prints the HTML itself. An `--out`
+that names an input is refused (see Constraints).
 
 ## Why it exists
 
@@ -170,6 +171,30 @@ usable page with that section simply omitted — never an exception. See
   all three modes. There is **no in-browser editing** in v1 — "apply
   this hunk" is a deliberately deferred v2 design question (see
   Non-goals).
+- **`--out` cannot be an input (#1628).** The HTML export is the one
+  write this skill performs, so its destination is checked against the
+  selected mode's inputs as soon as they are resolved — before anything
+  is rendered, served or written
+  (`lib/sources.py::check_output_path`). Refused, with exit `1`, a
+  message naming the conflicting input, and nothing written:
+  - `files` — either compared file;
+  - `versions` — anything at or under a selected version dir or one of
+    its `<version>.<tag>/` siblings (a *new* file there too — those
+    directories are immutable — and with or without
+    `--no-review-overlay`), reached by its own name or through a
+    `.latest` pin. A directory linked from a protected tree is also
+    protected, including when `--out` uses its storage path directly.
+    In TeX comparisons this also protects external includes, even when
+    the viewer cannot read the chapter.
+  - `deslop` — the origin file, `emit/cleaned.txt` and
+    `emit/rationale.md` (the rationale slot is protected even when the
+    run has no rationale).
+
+  The export checks filesystem identity, including relative paths,
+  `..` components, symlinks and hard links. If a permission or I/O
+  error prevents the check, the command exits `1` and names the path
+  it could not inspect. A separate report can be written beside the
+  compared files or next to the version directories.
 - **Localhost bind, ephemeral, no auth.** `lib/server.py::build_server`
   only ever binds `127.0.0.1` (`ALLOWED_HOST`) on an OS-assigned
   ephemeral port (`port=0` by default). No daemon, no state directory,
@@ -240,7 +265,9 @@ pattern). Files (per the #58 distinct-filename convention):
 - `anvil/skills/diff/tests/test_diff_sources.py` — body-file resolution,
   version enumeration, version-pair resolution (including the pinned
   `.latest` symlink case), resolution of a selected version symlink,
-  deslop-pair resolution, TeX tree resolution and two-version pairing.
+  deslop-pair resolution, TeX tree resolution and pairing, and the
+  `--out` guard's protected-input listing and identity checks (symlink,
+  hard-link, not-yet-existing destination).
 - `anvil/skills/diff/tests/test_diff_overlay.py` — review-sidecar
   translation (scores + findings, evidence_span line-anchoring only for
   a span that names the displayed body, missing/malformed-sidecar
@@ -252,4 +279,6 @@ pattern). Files (per the #58 distinct-filename convention):
   end, stdlib-only module-level imports, error paths, and review selection
   with default and explicit revisions or a symlink that advances during a run.
 - `anvil/skills/diff/tests/test_diff_readonly.py` — SHA-256 zero-mutation
-  contract across all three modes and explicit `--out` handling.
+  contract across all three modes and explicit `--out` handling: an
+  export aimed at any protected input fails with the input tree
+  byte-identical, an export to a separate report still writes HTML.
