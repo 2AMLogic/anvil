@@ -15,8 +15,48 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #1697**: refactor: remove never-read module constants
+- **PR #1712**: fix(diff): report an unreadable TeX section as unavailable, not added
+- **PR #1684**: fix: fail the render gate when a compile produces no PDF
+- **Issue #1644** (closed): Remove four never-read module constants: two list chart prefixes the report grounding critic does not accept
+- **Issue #1709** (closed): Diff reports an unreadable TeX section as added or removed
+- **Issue #1654** (closed): Require a PDF before the render gate reports a successful compile
+- **PR #1688**: perf(diff): skip predecessor scan when --from names the left revision
+- **PR #1689**: fix(diff): compare a TeX paper revision over its whole include tree
+- **PR #1685**: fix(deslop): give same-named inputs separate scratch threads
+- **PR #1695**: fix: keep report.md when migrating report threads
+- **PR #1703**: fix(deslop): emit changes.diff that applies with CRLF or no final LF
+- **PR #1687**: fix(diff): show the selected revision's review in the versions diff
+- **PR #1624**: fix: refuse --link over an edited body of a channel-retired skill
+- **PR #1702**: fix(lib): resolve thread-named .tex bodies in version-dir checks
+- **PR #1690**: fix(project-share): refuse two source files mapped to one export path
+- **Issue #1671** (closed): Skip the predecessor scan when anvil:diff receives an explicit --from revision
+- **Issue #1663** (closed): Show edits to included TeX sections when comparing paper revisions
+- **Issue #1674** (closed): Give each deslop input its own scratch thread: two files with the same name overwrite each other's output
+- **Issue #1669** (closed): Keep report.md when migrating a report thread, and stop project-scout calling adopted report projects legacy
+- **Issue #1670** (closed): Make the deslop changes.diff apply when the source or cleaned text has no final newline or uses CRLF
+- **Issue #1645** (closed): Show the selected revision’s review in the version diff
+- **Issue #1616** (closed): Protect edited skill bodies when switching a copy install to a channel that retired the skill
+- **Issue #1667** (closed): Find the thread-named TeX body when spec-review checks quoted evidence
+- **Issue #1662** (closed): Detect two reference files mapped to the same project-share destination
+
 ### 2026-12-21
 
+- **PR #1665**: fix(diff): place review notes by the file their evidence span names
+- **Issue #1651** (closed): Anchor diff review notes to the file named in the evidence span
+- **PR #1699**: fix: compare installed-surface changes from the PR merge base
+- **Issue #1649** (closed): version-bump-gate false FAIL when a PR branch is behind pull_request.base.sha
+- **PR #1655**: fix: scan included TeX sections in pending and numeric preflights
+- **Issue #1634** (closed): Check included TeX sections before clearing paper dependencies or comparing quoted numbers
+- **PR #1657**: fix(report): call the unreachable-citation detector from report-audit step 10
+- **Issue #1639** (closed): Call the unreachable-citation detector from report-audit step 10: the rule is restated in prose there, and ANVIL_FETCH_TOOL reaches no audit run
+- **PR #1676**: fix(project-share): list only packaged PDFs in the export index
+- **Issue #1661** (closed): List only packaged PDFs in the project-share export index
+- **PR #1686**: fix: read included LaTeX aux files in the float-proximity check
+- **Issue #1646** (closed): Read included LaTeX auxiliary files in the paper float-proximity check
+- **PR #1701**: fix(critics): use provisional rubric weights for legacy null dimensions
 - **PR #1704**: fix: skip "not raised" bullets when parsing legacy critical flags
 - **Issue #1650** (closed): Legacy adapter counts "not raised" critical-flag bullets as raised flags
 - **PR #1678**: fix: reject project-share cover paths inside the output directory

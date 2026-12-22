@@ -93,7 +93,6 @@ version-y dotted forms; a bare ``FIG. 1`` heading numeral still matches
 but sits at a segment start with a dash after it, so it captures no name
 and is skipped."""
 
-ANVILPARA_RE = re.compile(r"\\anvilpara\s*\{")
 SECTION_RE = re.compile(
     r"\\(fieldoftheinvention|background|summary|briefdescriptionofdrawings|"
     r"detaileddescription)\b"

@@ -212,6 +212,62 @@ def test_repeated_include_deduplicated(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_includes_keeps_each_symlink_name_without_walking_twice(tmp_path):
+    master = _write(
+        tmp_path / "main.tex",
+        "\\input{sections/a}\n\\input{sections/b}\n\\input{sections/a.tex}\n",
+    )
+    target = _write(tmp_path / "variants" / "real.tex", "Text.\n").resolve()
+    (tmp_path / "sections").mkdir()
+    for name in ("a.tex", "b.tex"):
+        (tmp_path / "sections" / name).symlink_to("../variants/real.tex")
+
+    result = resolve_tex_inputs(master)
+
+    root = tmp_path.resolve()
+    assert result.files == [master.resolve(), target]
+    assert result.includes == [
+        (root / "main.tex", master.resolve()),
+        (root / "sections" / "a.tex", target),
+        (root / "sections" / "b.tex", target),
+    ]
+    assert result.body.count("Text.") == 1
+
+
+def test_relative_children_keep_their_include_keys_and_share_file_reads(
+    tmp_path, monkeypatch
+):
+    master = _write(
+        tmp_path / "main.tex",
+        "\\input{sections/a}\n\\input{sections/b}\n",
+    )
+    target = _write(tmp_path / "variants" / "entry.tex", "\\input{results}\n")
+    child = _write(tmp_path / "variants" / "results.tex", "Text.\n")
+    (tmp_path / "sections").mkdir()
+    for name in ("a.tex", "b.tex"):
+        (tmp_path / "sections" / name).symlink_to("../variants/entry.tex")
+
+    reads = []
+    read_text = Path.read_text
+
+    def remember_read(path, *args, **kwargs):
+        reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", remember_read)
+    result = resolve_tex_inputs(master)
+
+    assert reads == result.files == [master.resolve(), target.resolve(), child.resolve()]
+    child_keys = [
+        source.key for source in result.include_sources if source.file == child.resolve()
+    ]
+    assert child_keys == [
+        (tmp_path.resolve() / "sections" / "a.tex", Path("results.tex")),
+        (tmp_path.resolve() / "sections" / "b.tex", Path("results.tex")),
+    ]
+    assert result.body.count("Text.") == 1
+
+
 def test_include_recognized(tmp_path):
     r"""``\include{path}`` is recognized alongside ``\input``."""
     _write(tmp_path / "chapter1.tex", "Chapter one.\n")
@@ -296,6 +352,86 @@ def test_missing_master_raises(tmp_path):
     r"""A missing MASTER file raises (distinct from a missing child)."""
     with pytest.raises(FileNotFoundError):
         resolve_tex_inputs(tmp_path / "does-not-exist.tex")
+
+
+def test_decode_errors_policy_applies_to_walk_and_body(tmp_path):
+    master = tmp_path / "main.tex"
+    master.write_bytes(b"caf\xe9\n\\input{child}\n")
+    child = tmp_path / "child.tex"
+    child.write_bytes(b"ol\xe9\n")
+
+    with pytest.raises(UnicodeDecodeError):
+        resolve_tex_inputs(master)
+
+    result = resolve_tex_inputs(master, errors="replace")
+    assert result.files == [master, child]
+    assert result.body == "caf\ufffd\n\\input{child}\n\nol\ufffd\n"
+    assert not result.has_missing
+
+
+# ---------------------------------------------------------------------------
+# Unreached includes keep their identity (issue #1709)
+# ---------------------------------------------------------------------------
+
+
+def test_unreached_missing_child_keeps_the_job_relative_include_identity(tmp_path):
+    master = _write(
+        tmp_path / "main.tex", "\\input{sections/intro}\n\\input{sections/gone}\n"
+    )
+    _write(tmp_path / "sections/intro.tex", "Intro.\n")
+
+    result = resolve_tex_inputs(master)
+
+    assert [f.name for f in result.files] == ["main.tex", "intro.tex"]
+    assert len(result.unreached) == len(result.missing) == 1
+    (gone,) = result.unreached
+    assert gone.name == gone.key[0] == tmp_path.resolve() / "sections" / "gone.tex"
+    assert [source.key for source in result.include_sources] == [
+        (tmp_path.resolve() / "main.tex",),
+        (tmp_path.resolve() / "sections" / "intro.tex",),
+    ]
+
+
+def test_unreached_unreadable_child_keeps_the_identity_it_would_have_when_read(
+    tmp_path, monkeypatch
+):
+    """A child found beside its includer is named and keyed the same whether
+    its text could be read, so a comparison can pair it with the other
+    version's copy instead of calling it added or removed."""
+    master = _write(
+        tmp_path / "main.tex",
+        "\\input{sections/experiments}\n\\input{sections/locked}\n",
+    )
+    _write(tmp_path / "sections/experiments.tex", "\\input{results}\n")
+    results = _write(tmp_path / "sections/results.tex", "Results.\n")
+    _write(tmp_path / "sections/locked.tex", "Locked.\n")
+    read_text = Path.read_text
+    denied = set()
+
+    def refuse(path, *args, **kwargs):
+        if path in denied:
+            raise PermissionError(str(path))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    readable = resolve_tex_inputs(master)
+    denied.update({results.resolve(), (tmp_path / "sections" / "locked.tex").resolve()})
+    result = resolve_tex_inputs(master)
+
+    assert [f.name for f in result.files] == ["main.tex", "experiments.tex"]
+    assert len(result.unreached) == len(result.missing) == 2
+    by_key = {source.key: source for source in readable.include_sources}
+    for unreached in result.unreached:
+        assert unreached.file == by_key[unreached.key].file
+        assert unreached.name == by_key[unreached.key].name
+    assert [unreached.key[1:] for unreached in result.unreached] == [
+        (Path("results.tex"),),
+        (),
+    ]
+    assert [target for target, _including in result.missing] == [
+        "results",
+        "sections/locked",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -492,3 +628,15 @@ def test_flatten_origin_at_and_selected_lines(tmp_path):
 def test_flatten_missing_master_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         flatten_tex_inputs(tmp_path / "does-not-exist.tex")
+
+
+@pytest.mark.parametrize("resolve", [resolve_tex_inputs, flatten_tex_inputs])
+def test_symlinked_master_looks_up_includes_where_it_was_selected(tmp_path, resolve):
+    _write(tmp_path / "template" / "master.tex", "\\input{body}\n")
+    _write(tmp_path / "template" / "body.tex", "Example.\n")
+    body = _write(tmp_path / "body.tex", "Real.\n").resolve()
+    (tmp_path / "main.tex").symlink_to("template/master.tex")
+
+    result = resolve(tmp_path / "main.tex")
+
+    assert result.files[1] == body

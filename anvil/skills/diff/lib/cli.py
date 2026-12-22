@@ -21,7 +21,14 @@ Runnable as::
 
 Inputs are read-only in all three modes. Non-interactive runs report an
 output path, using a private temporary HTML file when ``--out`` is omitted.
-Explicit ``--no-serve`` without ``--out`` streams HTML to stdout.
+Explicit ``--no-serve`` without ``--out`` streams HTML to stdout. An
+``--out`` that names an input of the selected mode -- or a path inside a
+selected version dir or one of its critic siblings -- is refused with
+exit 1 before anything is written (issue #1628).
+
+``versions`` on a TeX thread compares each version's whole ``\\input``/
+``\\include`` tree, file by file, not just the two masters (issue #1663):
+a revision made inside an included section is shown where it was made.
 """
 
 from __future__ import annotations
@@ -131,7 +138,10 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         help=(
             "Also write the rendered HTML to this path. This is the ONLY "
             "path anvil:diff ever writes to -- an operator-chosen new "
-            "output location, never an input path."
+            "output location, never an input path: a path that is one "
+            "of this run's inputs (a compared file, a selected version "
+            "dir or its critic siblings, the deslop rationale) is "
+            "refused with exit 1 and nothing is written."
         ),
     )
 
@@ -195,7 +205,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _rationale_notes(rationale_path: Optional[Path], overlay: ModuleType) -> list:
+def _rationale_notes(rationale_path: Optional[Path]) -> list:
     """Deslop rationale.md -> a flat list of unanchored OverlayNote.
 
     ``emit()`` writes rationale as a plain bullet list with no per-hunk
@@ -233,7 +243,12 @@ def main(argv: Optional[list] = None) -> int:
         print(FRAMEWORK_IMPORT_REMEDIATION, file=sys.stderr)
         return 1
 
-    from anvil.lib.prose_diff import diff_prose, render_html
+    from anvil.lib.prose_diff import (
+        FileDiff,
+        diff_prose,
+        render_files_html,
+        single_sided_prose,
+    )
 
     sources = lib.sources
     overlay = lib.overlay
@@ -242,6 +257,10 @@ def main(argv: Optional[list] = None) -> int:
     left_overlay: list = []
     right_overlay: list = []
     rationale_notes: list = []
+    # Every path --out must not land on, collected per mode (issue #1628).
+    protected: list = []
+    pairs: list = []
+    unread: tuple = ((), ())
 
     try:
         if args.mode == "versions":
@@ -249,8 +268,10 @@ def main(argv: Optional[list] = None) -> int:
             from_path, to_path = sources.resolve_version_pair(
                 thread_dir, args.slug, from_n=args.from_n, to_n=args.to_n
             )
-            left_file = sources.resolve_body_file(from_path, args.slug)
-            right_file = sources.resolve_body_file(to_path, args.slug)
+            left_version = sources.resolve_version_dir(from_path)
+            right_version = sources.resolve_version_dir(to_path)
+            left_file = sources.resolve_body_file(left_version, args.slug)
+            right_file = sources.resolve_body_file(right_version, args.slug)
             if left_file is None:
                 raise sources.VersionPairError(
                     f"could not find a body file inside {from_path}"
@@ -261,9 +282,15 @@ def main(argv: Optional[list] = None) -> int:
                 )
             left_label = args.left_label or from_path.name
             right_label = args.right_label or to_path.name
-            if not args.no_review_overlay:
-                left_overlay += overlay.load_review_overlay(from_path)
-                right_overlay += overlay.load_review_overlay(to_path)
+            if args.out:
+                # Name bodies first so a refusal identifies the file,
+                # including a symlink to a body outside the version tree.
+                protected += [
+                    sources.ProtectedInput(left_file, "left body file"),
+                    sources.ProtectedInput(right_file, "right body file"),
+                ]
+                protected += sources.version_dir_inputs(from_path, resolved_dir=left_version)
+                protected += sources.version_dir_inputs(to_path, resolved_dir=right_version)
 
         elif args.mode == "deslop":
             thread_dir = Path(args.thread_dir)
@@ -273,7 +300,7 @@ def main(argv: Optional[list] = None) -> int:
             left_file, right_file = origin, cleaned
             left_label = args.left_label or "origin"
             right_label = args.right_label or "cleaned"
-            rationale_notes = _rationale_notes(rationale, overlay)
+            protected += sources.deslop_inputs(thread_dir, origin)
 
         else:  # files
             left_file, right_file = Path(args.left), Path(args.right)
@@ -283,28 +310,82 @@ def main(argv: Optional[list] = None) -> int:
                 raise sources.VersionPairError(f"file not found: {right_file}")
             left_label = args.left_label or left_file.name
             right_label = args.right_label or right_file.name
+            protected += [
+                sources.ProtectedInput(left_file, "left input file"),
+                sources.ProtectedInput(right_file, "right input file"),
+            ]
 
-    except sources.VersionPairError as exc:
+        # Check the known inputs before reading TeX includes or overlays.
+        if args.out:
+            sources.check_output_path(Path(args.out), protected)
+
+        if args.mode == "versions" and left_file.suffix == right_file.suffix == ".tex":
+            left_tree = sources.resolve_tex_tree(left_version, left_file)
+            right_tree = sources.resolve_tex_tree(right_version, right_file)
+            if args.out:
+                # Even a chapter the resolver couldn't read may be writable.
+                includes = (
+                    sources.ProtectedInput(section.file, "included TeX file")
+                    for tree in (left_tree, right_tree)
+                    for section in tree.sections + tree.unreached
+                )
+                sources.check_output_path(Path(args.out), includes)
+            pairs = sources.pair_tex_trees(left_tree, right_tree)
+            unread = (left_tree.unresolved, right_tree.unresolved)
+
+    except (sources.VersionPairError, sources.OutputConflictError) as exc:
         print(f"diff cli: {exc}", file=sys.stderr)
         return 1
+    except sources.OutputInspectionError as exc:
+        print(f"diff cli: refusing to write --out {args.out}: {exc}", file=sys.stderr)
+        return 1
 
-    left_text = _read_text(left_file)
-    right_text = _read_text(right_file)
+    if args.mode == "versions" and not args.no_review_overlay:
+        left_overlay += overlay.load_review_overlay(left_version, left_file)
+        right_overlay += overlay.load_review_overlay(right_version, right_file)
+    elif args.mode == "deslop":
+        rationale_notes = _rationale_notes(rationale)
 
-    if args.lint in ("left", "both"):
-        left_overlay += overlay.load_rhetoric_lint_overlay(left_text)
-    if args.lint in ("right", "both"):
-        right_overlay += overlay.load_rhetoric_lint_overlay(right_text)
-    right_overlay += rationale_notes
+    if not pairs:
+        pairs = [sources.FilePair(None, left_file, right_file)]
 
-    result = diff_prose(left_text, right_text)
-    page = render_html(
-        result,
+    sections = []
+    for index, pair in enumerate(pairs):
+        is_entry = index == 0
+        pair_left_overlay = list(left_overlay) if is_entry else []
+        pair_right_overlay = list(right_overlay) if is_entry else []
+        left_text = _read_text(pair.left) if pair.left is not None else ""
+        right_text = _read_text(pair.right) if pair.right is not None else ""
+        if pair.left_unavailable or pair.right_unavailable:
+            result = single_sided_prose(left_text or right_text)
+        else:
+            result = diff_prose(left_text, right_text)
+        if args.lint in ("left", "both") and pair.left is not None:
+            pair_left_overlay += overlay.load_rhetoric_lint_overlay(left_text)
+        if args.lint in ("right", "both") and pair.right is not None:
+            pair_right_overlay += overlay.load_rhetoric_lint_overlay(right_text)
+        if is_entry:
+            pair_right_overlay += rationale_notes
+        sections.append(
+            FileDiff(
+                result=result,
+                path=pair.path,
+                left_present=pair.left is not None,
+                right_present=pair.right is not None,
+                left_unavailable=pair.left_unavailable,
+                right_unavailable=pair.right_unavailable,
+                left_overlay=pair_left_overlay or None,
+                right_overlay=pair_right_overlay or None,
+            )
+        )
+
+    page = render_files_html(
+        sections,
         left_label=left_label,
         right_label=right_label,
         title=f"anvil:diff -- {left_label} vs {right_label}",
-        left_overlay=left_overlay or None,
-        right_overlay=right_overlay or None,
+        left_unread=unread[0],
+        right_unread=unread[1],
     )
 
     if args.out:
