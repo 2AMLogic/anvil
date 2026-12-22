@@ -61,6 +61,11 @@ already owns the word "export" for an unrelated meaning.
   symlink itself (deref copy), and `BRIEF.md` (it carries internal config —
   rubric calibrations, hard rules — that is awkward to hand to an outside
   party; `EXPORT.md` is the recipient-facing index instead).
+- **Refuses colliding destinations** (issue #1662): a version-dir
+  `refs/<name>` and a thread-root `refs/<name>` would both land at
+  `NN-<slug>/refs/<name>`, and a copy-over would silently drop one of
+  them. The planner raises before anything is written, naming the shared
+  destination and both sources so the author picks which one to rename.
 - **Generates** `SHARE/EXPORT.md`: project name, UTC build timestamp,
   ordering source, and a per-doc table with resolved version-dir name,
   resolution mode, and PDF filename + SHA-256 — so the recipient can tell at
@@ -213,7 +218,8 @@ PR #362 / #372 precedent):
   SHA-256, per-doc failure capture.
 - `test_project_share_plan.py` — ordering semantics, strip filtering,
   include toggles, out-name collision guard, `export.cover` inclusion +
-  missing-source hard error + `cover_as`/`EXPORT.md` collision guard.
+  missing-source hard error + `cover_as`/`EXPORT.md` collision guard,
+  and the export-target collision guard (#1662).
 - `test_project_share_apply.py` — full-layout assertions, EXPORT.md
   contents, zip, findings, the AC-8 regression that `SHARE/` does not
   trip `load_project_brief_strict` slug-divergence validation, and
@@ -222,8 +228,9 @@ PR #362 / #372 precedent):
   project tree byte-identical (SHA-256 per file).
 - `test_project_share_idempotent.py` — re-run rebuilds cleanly; stale doc
   folders disappear; pinned-timestamp runs are byte-identical.
-- `test_project_share_guard.py` — foreign-dir refusal (no deletion) and
-  marker-authorized rebuild.
+- `test_project_share_guard.py` — foreign-dir refusal (no deletion),
+  marker-authorized rebuild, and a plan-time target collision leaving
+  the previous export intact until one source is renamed (#1662).
 - `test_project_share_citations.py` — dangling-citation lint: bare
   filename + markdown-link detection, exported-sibling non-flagging,
   clean-project no-findings, and report-only surfacing in the run
@@ -234,7 +241,8 @@ PR #362 / #372 precedent):
   Citation details for stripped PDFs stay in the run summary (issue #1661).
 - `test_project_share_cli.py` — the runnable `lib/cli.py` entry point:
   stdlib-only module imports (standalone-import discipline), `main()`
-  dry-run / apply / `--zip` / unresolved-doc / bad-dir exit codes, an
+  dry-run / apply / `--zip` / unresolved-doc / bad-dir exit codes, the
+  colliding-target error naming both sources on stderr (#1662), an
   end-to-end subprocess run, and the command-doc invocation contract.
 
 ## Git sync hook (opt-in, off by default)

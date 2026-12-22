@@ -138,18 +138,20 @@ Without ``--scoring``, discovers every critic-sibling
 (the reviewer's staging-dir self-check path — a ``_summary.md`` path
 routes to the machine-summary parser, a ``scoring.md`` to the table
 parser). The body file is auto-detected inside the version dir:
-``<slug>.md`` (the #295 slug-echo shape — memo, essay) first, then the
+``<slug>.md`` (the #295 slug-echo shape — memo, essay), then
+``<slug>.tex`` (the TeX slug echo — spec, memoir; issue #1667), then the
 per-skill fixed names in :data:`FIXED_BODY_NAMES` order: ``main.tex``
 (paper), ``report.md`` (report), ``deck.md`` (deck, slides),
 ``proposal.tex`` (proposal), ``installation.tex`` (installation),
 ``datasheet.tex`` (datasheet), ``spec.tex`` (ip-uspto,
 ip-uspto-provisional) — issue #475. (``anvil.lib.body_resolution``'s
-default ``fallback_names`` resolves only ``<slug>.md`` / ``main.tex``;
+default ``fallback_names`` resolves only the slug echo and ``main.tex``;
 this module passes the extended :data:`FIXED_BODY_NAMES` chain
 instead.) ``--body PATH`` overrides
 discovery for adopted-in-place legacy threads whose entry point isn't
-``<slug>.md``/:data:`FIXED_BODY_NAMES` (e.g. a ``paper.tex``); the
-resolved (portfolio-relative) path is what ``body_path`` records.
+``<slug>.md``/``<slug>.tex``/:data:`FIXED_BODY_NAMES` (e.g. a
+``paper.tex``); the resolved (portfolio-relative) path is what
+``body_path`` records.
 ``.tex`` bodies match verbatim with the symmetric dash fold — no
 per-format normalization branch.
 
@@ -930,7 +932,8 @@ def check_version_dir(
     exactly that one file (the reviewer's staging-dir self-check path).
 
     ``body`` overrides body-file discovery (for adopted-in-place legacy
-    threads whose entry point isn't ``<slug>.md``/:data:`FIXED_BODY_NAMES`,
+    threads whose entry point isn't
+    ``<slug>.md``/``<slug>.tex``/:data:`FIXED_BODY_NAMES`,
     e.g. a ``paper.tex``); when omitted, behavior is byte-identical to
     the historical discovery chain.
 
@@ -1021,8 +1024,9 @@ def _build_cli_parser():
         "version_dir",
         help=(
             "Path to <thread>.{N}/ containing the body file: <slug>.md "
-            "(slug-echo) or one of main.tex, report.md, deck.md, "
-            "proposal.tex, installation.tex, datasheet.tex, spec.tex."
+            "or <slug>.tex (slug-echo) or one of main.tex, report.md, "
+            "deck.md, proposal.tex, installation.tex, datasheet.tex, "
+            "spec.tex."
         ),
     )
     p.add_argument(
@@ -1043,11 +1047,11 @@ def _build_cli_parser():
         default=None,
         help=(
             "Override body-file discovery (e.g. for adopted-in-place "
-            "legacy threads whose entry point isn't <slug>.md or one of "
-            "the FIXED_BODY_NAMES, such as a paper.tex). Relative paths "
-            "resolve against version_dir; absolute paths are used as-is. "
-            "The resolved (portfolio-relative) path is recorded in the "
-            "printed JSON's body_path."
+            "legacy threads whose entry point isn't <slug>.md, <slug>.tex "
+            "or one of the FIXED_BODY_NAMES, such as a paper.tex). "
+            "Relative paths resolve against version_dir; absolute paths "
+            "are used as-is. The resolved (portfolio-relative) path is "
+            "recorded in the printed JSON's body_path."
         ),
     )
     return p
