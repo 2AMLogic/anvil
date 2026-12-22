@@ -167,6 +167,33 @@ def test_unindented_measurement_continues_its_intake_bullet(measurement):
     ]
 
 
+@pytest.mark.parametrize("wrap", ["\n", "\n  "])
+def test_wrapped_decimal_at_end_of_sentence_preserves_intake_queries(wrap):
+    def parse(separator):
+        return brief_features.parse_features(
+            _intake_brief(
+                "- Split-path network: balances excitation.\n"
+                f"- Gain limiter: caps the feedback gain at{separator}"
+                "3.3. This prevents saturation.\n"
+                "- Offset node: cancels drift.\n"
+            )
+        )
+
+    unwrapped = parse(" ")
+    wrapped = parse(wrap)
+    assert [(f.ident, f.label, f.text) for f in wrapped] == [
+        ("3.1", "Split-path network", "balances excitation."),
+        (
+            "3.2", "Gain limiter",
+            "caps the feedback gain at 3.3. This prevents saturation.",
+        ),
+        ("3.3", "Offset node", "cancels drift."),
+    ]
+    queries = query.build_queries(wrapped)
+    assert [q.ident for q in queries] == ["3.1", "3.2", "3.3", "union"]
+    assert queries == query.build_queries(unwrapped)
+
+
 @pytest.mark.parametrize("measurement", ["0.5", "3.7"])
 def test_bold_unit_in_intake_bullet_preserves_each_feature(measurement):
     feats = brief_features.parse_features(
@@ -453,14 +480,23 @@ def test_supporting_bullet_preserves_explicit_intake_ids(
 
 @pytest.mark.parametrize(
     "continuation",
-    ["", "\n3.7 mm of clearance.", "\n3.7 **mm**\nclearance: nominal."],
+    [
+        "",
+        "\n0.4. It prevents saturation.",
+        "\n3.7 mm of clearance.",
+        "\n3.7 **mm**\nclearance: nominal.",
+    ],
 )
-def test_list_item_followed_by_consecutive_bare_intake_ids(continuation):
+@pytest.mark.parametrize("delimiter", [")", "."])
+def test_list_item_followed_by_consecutive_bare_intake_ids(
+    continuation, delimiter
+):
     feats = brief_features.parse_features(
         _intake_brief(
-            f"- 3.1) Isolation slot. Decouples the sensor.{continuation}\n"
-            "3.4) Shield ring. Diverts leakage.\n"
-            "3.7) Offset node. Cancels drift.\n"
+            f"- 3.1{delimiter} Isolation slot. Decouples the sensor."
+            f"{continuation}\n"
+            f"3.4{delimiter} Shield ring. Diverts leakage.\n"
+            f"3.7{delimiter} Offset node. Cancels drift.\n"
         )
     )
     assert [q.ident for q in query.build_queries(feats)] == [
@@ -505,6 +541,32 @@ def test_plain_label_in_a_numbered_intake_inventory_keeps_its_query(
     ]
 
 
+@pytest.mark.parametrize(
+    ("labels", "bold_outer"),
+    [
+        (("Isolation slot", "pH compensation", "Offset node"), True),
+        (("ADC input", "DAC output", "PLL clock"), False),
+        (("eFuse trim", "pH compensation", "i-to-v converter"), False),
+    ],
+)
+def test_technical_labels_keep_the_numbered_inventory_ids(labels, bold_outer):
+    bodies = (
+        "Decouples the sensor.", "Corrects the response.", "Cancels drift.",
+    )
+    features = ""
+    for index, (ident, label, body) in enumerate(
+        zip(("3.1", "3.4", "3.7"), labels, bodies)
+    ):
+        heading = f"**{label}.**" if bold_outer and index != 1 else f"{label}."
+        features += f"- {ident} {heading} {body}\n"
+
+    feats = brief_features.parse_features(_intake_brief(features))
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    assert [(f.label, f.text) for f in feats] == list(zip(labels, bodies))
+
+
 @pytest.mark.parametrize("unit", ["VDC", "V", "A", "VAC"])
 def test_measurement_in_a_plain_label_keeps_all_queries(unit):
     feats = brief_features.parse_features(
@@ -535,6 +597,19 @@ def test_capitalised_unit_after_a_decimal_is_not_a_feature_id(unit):
     assert [(f.ident, f.label) for f in feats] == [
         ("3.1", f"3.3 {unit} supply rail"),
         ("3.2", "Shield ring"),
+    ]
+
+
+def test_intake_list_of_measurement_labels_keeps_their_decimal_prefixes():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- 3.3 VDC isolation switch. Disconnects the sensor.\n"
+            "- 3.7 mm clearance. Limits travel.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "3.3 VDC isolation switch"),
+        ("3.2", "3.7 mm clearance"),
     ]
 
 

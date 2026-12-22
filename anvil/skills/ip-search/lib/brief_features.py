@@ -23,7 +23,8 @@ A section with no numbered entries is read from its top-level bullets
 instead, numbered ``3.1``/``3.2``/... in document order — the ids
 ``ip-uspto`` itself cites a brief's features by. In an intake bullet, a
 leading measurement is part of the text. Neighbouring numbered headings
-help distinguish an ID such as "3.4 A shield ring" from a measurement.
+help distinguish an ID such as "3.4 pH compensation" from a measurement
+or a decimal at the beginning of a wrapped line.
 Explicit section 3 IDs retain their numbers across supporting bullets. The
 provisional heading retains the original numbered entry syntax.
 
@@ -158,7 +159,8 @@ _BULLET_RE = re.compile(
 _LABEL_COLON_RE = re.compile(r":(?=\s|$)")
 # Common unit symbols in decimal-leading labels ("3.3 V", "3.5 GHz").
 _UNIT_RE = re.compile(
-    r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V|A|W|F|H|N|J|K|C|S|T|\u03a9|B|bps))"
+    r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V(?:AC|DC)?|A|W|F|H|N|J|K|C|S|T|"
+    r"\u03a9|B|bps|m))"
     r"|Torr|Ohms?)(?![\w-])"
 )
 _MAX_LABEL_LEN = 90
@@ -316,6 +318,14 @@ def _opening_paragraph(
     return " ".join(parts), index
 
 
+def _numbered_sentence_label(rest: str) -> bool:
+    """A plain 'Label. Body' heading can corroborate a neighbouring ID."""
+    if rest.startswith("**"):
+        return False
+    label, _ = _split_text(rest)
+    return bool(label and not _LABEL_COLON_RE.search(label))
+
+
 def _explicit_intake_number(
     entry: re.Match, *, mixed: bool, numbered_inventory: bool = False
 ) -> bool:
@@ -327,17 +337,18 @@ def _explicit_intake_number(
     rest = entry["rest"]
     bold = _BOLD_LABEL_RE.match(rest)
     if not bold:
-        if not rest[0].isupper():
-            return False
+        # An established inventory can use unit-shaped labels such as
+        # "pH compensation". Require a complete label before taking that ID.
+        if numbered_inventory and _numbered_sentence_label(rest):
+            return True
         word = rest.split(maxsplit=1)[0]
         # A can open a numbered label ("A shield ring") or denote amperes.
-        # Other abbreviations can likewise name a component or a unit.
         if word != "A" and _UNIT_RE.match(rest):
             return False
+        if not rest[0].isupper():
+            return False
         if word.isupper():
-            return numbered_inventory and (
-                not mixed or bool(_split_text(rest)[0])
-            )
+            return numbered_inventory and not mixed
         return numbered_inventory or not mixed
     # A bold fragment may be part of a longer colon-delimited label,
     # e.g. "3.7 **mm** clearance: ...". A complete bold label still
@@ -359,16 +370,6 @@ def _explicit_intake_number(
         colon is None
         or colon.start() == 0
         or 0 <= sentence_end < colon.start()
-    )
-
-
-def _numbered_sentence_label(entry: re.Match) -> bool:
-    """A plain '3.N Label. Body' heading can corroborate a neighbouring ID."""
-    label, _ = _split_text(entry["rest"])
-    return bool(
-        label
-        and not _LABEL_COLON_RE.search(label)
-        and _explicit_intake_number(entry, mixed=False)
     )
 
 
@@ -397,6 +398,8 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
     bullet_starts = set()
     marked_bullet = False
     plain_numbered_heading = False
+    plain_numbered_ids = set()
+    plain_label_without_unit = False
     labelled_unnumbered_bullet = False
     ambiguous_bare = {}
     content_indent = None
@@ -415,11 +418,17 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             paragraph, _ = _opening_paragraph(lines, start, stop)
             rest = _BULLET_RE.match(paragraph)["rest"]
             entry = _ENTRY_RE.match(rest)
-            if entry:
+            if entry and entry["ident"].startswith("3."):
                 if _explicit_intake_number(entry, mixed=True):
                     marked_bullet = True
-                elif _numbered_sentence_label(entry):
-                    plain_numbered_heading = True
+                elif _numbered_sentence_label(entry["rest"]):
+                    plain_numbered_ids.add(entry["ident"])
+                    plain_numbered_heading |= _explicit_intake_number(
+                        entry, mixed=False
+                    )
+                    plain_label_without_unit |= not _UNIT_RE.match(
+                        entry["rest"]
+                    )
             elif _split_text(rest, colon_label=True)[0]:
                 labelled_unnumbered_bullet = True
             continue
@@ -430,7 +439,13 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             paragraph, after_opening = _opening_paragraph(lines, start, stop)
             entry = _ENTRY_RE.match(paragraph)
             continues_bullet = bool(lines[start - 1].strip())
-            if not _explicit_intake_number(entry, mixed=continues_bullet):
+            # A period can end the preceding sentence ("gain at\n3.3.").
+            # Give a bare decimal in a soft wrap independent numbering
+            # evidence before using it to split the bullet.
+            period_in_paragraph = continues_bullet and entry["end"] == "."
+            if period_in_paragraph or not _explicit_intake_number(
+                entry, mixed=continues_bullet
+            ):
                 if _explicit_intake_number(
                     entry, mixed=continues_bullet, numbered_inventory=True
                 ):
@@ -440,9 +455,16 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
         content_indent = None
 
     # An independently labelled intake bullet weighs against interpreting a
-    # plain decimal as an ID. Marked IDs can span ordinary supporting items.
+    # plain decimal as an ID. A list of distinct IDs and sentence labels
+    # can establish numbering without relying on the labels' capitalization.
+    consistently_numbered = (
+        len(plain_numbered_ids) > 1
+        and len(plain_numbered_ids) == len(bullet_starts)
+        and plain_label_without_unit
+    )
     numbered_inventory = bool(numbered) or marked_bullet or (
-        plain_numbered_heading and not labelled_unnumbered_bullet
+        (plain_numbered_heading or consistently_numbered)
+        and not labelled_unnumbered_bullet
     )
     if numbered_inventory:
         numbered.update(ambiguous_bare)
