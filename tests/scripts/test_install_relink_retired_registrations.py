@@ -316,7 +316,7 @@ def test_partial_destination_listing_leaves_the_linked_consumer_untouched(
     assert real_find is not None
     monkeypatch.setenv("REAL_FIND", real_find)
     shims = two_channel_root / "anvil" / NARROW / "claude-skills"
-    monkeypatch.setenv("PARTIAL_SCAN_DIR", str(shims))
+    monkeypatch.setenv("PARTIAL_SCAN_DIR", str(shims.resolve()))
     find = tmp_path / "find"
     find.write_text(
         "#!/bin/sh\n"
@@ -451,11 +451,27 @@ channel="$(sed -n 's/^  "channel": "\([^"]*\)".*/\1/p' "$manifest")"
     assert _host_state(root) == host_before
 
 
-@pytest.mark.parametrize("name", [r"Tools\new", r"Tools\Studio", 'Tools "Studio"'])
-def test_upgrade_from_legacy_manifest(two_channel_root: Path, tmp_path: Path, name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "formatting"),
+    [
+        (r"Tools\new", "original"),
+        (r"Tools\new", "crlf"),
+        (r"Tools\new", "compact"),
+        (r"Tools\Studio", "original"),
+        ('Tools "Studio"', "original"),
+    ],
+)
+def test_upgrade_from_legacy_manifest(
+    two_channel_root: Path, tmp_path: Path, name: str, formatting: str
+) -> None:
     root = tmp_path / name
     shutil.copytree(two_channel_root, root, symlinks=True)
     consumer = _legacy_consumer(root, tmp_path / "consumer")
+    manifest = consumer / ".anvil/install-metadata.json"
+    if formatting == "crlf":
+        manifest.write_bytes(manifest.read_bytes().replace(b"\n", b"\r\n"))
+    elif formatting == "compact":
+        manifest.write_text(json.dumps(_metadata(consumer), separators=(",", ":"), sort_keys=True))
     before = _snapshot(consumer)
     host_before = _host_state(root)
 
@@ -475,12 +491,14 @@ def test_upgrade_from_legacy_manifest(two_channel_root: Path, tmp_path: Path, na
 
 
 @pytest.mark.parametrize("evidence", ["conflicting", "absent"])
-def test_ambiguous_legacy_root_stops_before_writes(
+def test_ambiguous_compact_legacy_root_stops_before_writes(
     two_channel_root: Path, tmp_path: Path, evidence: str
 ) -> None:
     root = tmp_path / r"Tools\new"
     shutil.copytree(two_channel_root, root, symlinks=True)
     consumer = _legacy_consumer(root, tmp_path / "consumer")
+    manifest = consumer / ".anvil/install-metadata.json"
+    manifest.write_text(json.dumps(_metadata(consumer), separators=(",", ":")))
     if evidence == "conflicting":
         link = consumer / ".anvil/skills"
         link.unlink()
@@ -492,10 +510,11 @@ def test_ambiguous_legacy_root_stops_before_writes(
             (consumer / rel).unlink()
     before = _snapshot(consumer)
 
-    result = _link(root, consumer, NARROW)
-    assert result.returncode != 0
-    assert "link_root" in result.stderr
-    assert _snapshot(consumer) == before
+    for flags in [("--dry-run",), ()]:
+        result = _link(root, consumer, NARROW, *flags)
+        assert result.returncode != 0
+        assert "link_root" in result.stderr
+        assert _snapshot(consumer) == before
 
 
 def _check_channel_scripts(consumer: Path, root: Path) -> None:
@@ -661,10 +680,17 @@ def test_relink_leaves_consumer_owned_registrations_alone(
     assert _host_state(two_channel_root) == host_before
 
 
-def test_relink_preserves_registrations_retargeted_during_confirmation(
-    two_channel_root: Path, wide_consumer: Path
+@pytest.mark.parametrize("change", ["retarget-registrations", "move-destination"])
+def test_relink_rechecks_plan_after_confirmation(
+    two_channel_root: Path, tmp_path: Path, change: str
 ) -> None:
-    links = _registrations(two_channel_root, WIDE, RETIRED_SKILL)
+    root = tmp_path / "link-root"
+    shutil.copytree(two_channel_root, root, symlinks=True)
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    assert_ok(_link(root, consumer, WIDE))
+    before = _snapshot(consumer)
+    links = _registrations(root, WIDE, RETIRED_SKILL)
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
@@ -672,8 +698,8 @@ def test_relink_preserves_registrations_retargeted_during_confirmation(
                 "bash",
                 str(INSTALLER),
                 f"--link={NARROW}",
-                f"--root={two_channel_root}",
-                str(wide_consumer),
+                f"--root={root}",
+                str(consumer),
             ],
             stdin=slave,
             stdout=subprocess.PIPE,
@@ -688,13 +714,26 @@ def test_relink_preserves_registrations_retargeted_during_confirmation(
                     assert chunk, output
                     output += chunk
 
-                for rel, target in links.items():
-                    path = wide_consumer / rel
-                    path.unlink()
-                    path.symlink_to(target + "\n")
+                if change == "move-destination":
+                    assert_ok(
+                        _run(
+                            "--host",
+                            f"--root={root}",
+                            "--activate",
+                            WIDE_VERSION,
+                            "--channel",
+                            NARROW,
+                        )
+                    )
+                else:
+                    for rel, target in links.items():
+                        path = consumer / rel
+                        path.unlink()
+                        path.symlink_to(target + "\n")
                 os.write(master, b"y\n")
                 tail, _ = process.communicate(timeout=30)
-                assert process.returncode == 0, output + tail
+                returncode = process.returncode
+                output += tail
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -702,9 +741,18 @@ def test_relink_preserves_registrations_retargeted_during_confirmation(
         os.close(master)
         os.close(slave)
 
-    assert _metadata(wide_consumer)["channel"] == NARROW
-    for rel, target in links.items():
-        assert os.readlink(wide_consumer / rel) == target + "\n"
+    if change == "move-destination":
+        assert returncode != 0, output
+        assert b"channel 'narrow' changed" in output and b"rerun --link" in output
+        assert _snapshot(consumer) == before
+        assert_ok(_link(root, consumer, NARROW))
+        assert _links(consumer) == _expected_links(root, NARROW, CHANNEL_SKILLS[WIDE])
+        assert_ok(_uninstall(consumer, "--dry-run"))
+    else:
+        assert returncode == 0, output
+        assert _metadata(consumer)["channel"] == NARROW
+        for rel, target in links.items():
+            assert os.readlink(consumer / rel) == target + "\n"
 
 
 def test_leftovers_of_an_earlier_cross_channel_relink_go_after_a_round_trip(

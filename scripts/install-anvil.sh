@@ -2637,6 +2637,8 @@ LINK_PRIOR_LINKED=false
 # not linked, or its manifest names no link_root / channel.
 LINK_PRIOR_CHANNEL_DIR=""
 LINK_CHANNEL_DIR=""
+LINK_CHANNEL_TREE=""
+LINK_CHANNEL_TREE_ID=""
 LINK_CHANNEL_VERSION=""
 LINK_CHANNEL_LAYOUT=""
 LINK_BLOCK_CLAUDE=""
@@ -2708,6 +2710,20 @@ link_check_pure_shim() {
   return 0
 }
 
+# Identify the directory behind the channel so an activation during preflight
+# or confirmation cannot apply a layout from a different version tree.
+link_channel_tree_id() {
+  python3 -c 'import os, sys; tree = os.stat(sys.argv[1]); print(f"{tree.st_dev}:{tree.st_ino}")' "$1"
+}
+
+link_require_same_channel_tree() {
+  local current
+  if ! current="$(link_channel_tree_id "$LINK_CHANNEL_DIR" 2>/dev/null)" ||
+    [[ "$current" != "$LINK_CHANNEL_TREE_ID" ]]; then
+    error "channel '$LINK_CHANNEL' changed since preflight started; rerun --link for a fresh plan. No consumer files were written"
+  fi
+}
+
 # Resolve the channel and refuse, naming what is missing and the host command
 # that would provide it, when it is not installed, carries no readable VERSION
 # or layout_version, or lacks any subdirectory the layout links.
@@ -2715,24 +2731,31 @@ link_verify_channel() {
   local sub legacy_root
   [[ -d "$LINK_CHANNEL_DIR" ]] \
     || error "channel '$LINK_CHANNEL' is not installed under $HOST_TOOL_DIR (nothing at $LINK_CHANNEL_DIR); install and activate it first: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  [[ -r "$LINK_CHANNEL_DIR/VERSION" ]] \
+  # Read the immutable version tree throughout preflight. Consumer links still
+  # point through the channel.
+  LINK_CHANNEL_TREE="$(cd -P -- "$LINK_CHANNEL_DIR" && printf '%s.' "$PWD")" \
+    || error "cannot resolve channel '$LINK_CHANNEL'; rerun --link for a fresh plan"
+  LINK_CHANNEL_TREE="${LINK_CHANNEL_TREE%.}"
+  LINK_CHANNEL_TREE_ID="$(link_channel_tree_id "$LINK_CHANNEL_TREE")" \
+    || error "cannot identify the version tree for channel '$LINK_CHANNEL'; rerun --link for a fresh plan"
+  [[ -r "$LINK_CHANNEL_TREE/VERSION" ]] \
     || error "channel '$LINK_CHANNEL' has no readable VERSION file at $LINK_CHANNEL_DIR/VERSION; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  LINK_CHANNEL_VERSION="$(tr -d '[:space:]' < "$LINK_CHANNEL_DIR/VERSION")"
+  LINK_CHANNEL_VERSION="$(tr -d '[:space:]' < "$LINK_CHANNEL_TREE/VERSION")"
   [[ "$LINK_CHANNEL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || error "channel '$LINK_CHANNEL' carries an invalid VERSION at $LINK_CHANNEL_DIR/VERSION (got: '$LINK_CHANNEL_VERSION'); re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  [[ -r "$LINK_CHANNEL_DIR/layout_version" ]] \
+  [[ -r "$LINK_CHANNEL_TREE/layout_version" ]] \
     || error "channel '$LINK_CHANNEL' has no readable layout_version file at $LINK_CHANNEL_DIR/layout_version; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  LINK_CHANNEL_LAYOUT="$(tr -d '[:space:]' < "$LINK_CHANNEL_DIR/layout_version")"
+  LINK_CHANNEL_LAYOUT="$(tr -d '[:space:]' < "$LINK_CHANNEL_TREE/layout_version")"
   [[ "$LINK_CHANNEL_LAYOUT" =~ ^[0-9]+$ ]] \
     || error "channel '$LINK_CHANNEL' carries an invalid layout_version at $LINK_CHANNEL_DIR/layout_version (got: '$LINK_CHANNEL_LAYOUT'); re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   for sub in "${LINK_REQUIRED_SUBDIRS[@]}"; do
-    [[ -d "$LINK_CHANNEL_DIR/$sub" ]] \
+    [[ -d "$LINK_CHANNEL_TREE/$sub" ]] \
       || error "channel '$LINK_CHANNEL' ($LINK_CHANNEL_DIR) has no $sub/ directory, so a linked consumer could not resolve it$( [[ "$sub" == ".venv" ]] && printf ' -- the version tree was installed with --no-sync; install a venv-bearing tree and point the channel at it' ); nothing was linked. Re-install the channel: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   done
   # The consumer runs the destination's uninstaller through .anvil/scripts.
   # Releases before the JSON reader took link_root literally up to the next
   # quote and stripped a trailing slash. Check the manifest we would write.
-  if [[ ! -r "$LINK_CHANNEL_DIR/scripts/read-linked-manifest.py" ]]; then
+  if [[ ! -r "$LINK_CHANNEL_TREE/scripts/read-linked-manifest.py" ]]; then
     legacy_root="$(write_linked_manifest | sed -n 's/^  "link_root": "\([^"]*\)".*/\1/p')"
     [[ "${legacy_root%/}" == "$HOST_ROOT" ]] \
       || error "update channel '$LINK_CHANNEL' under $HOST_ROOT before linking: its installed uninstaller cannot read this link root from the new manifest"
@@ -2754,12 +2777,12 @@ link_derive_layout() {
     IFS= read -r -d '' dir || error "cannot scan $LINK_CHANNEL_DIR/claude-skills for channel registrations"
     [[ -n "$dir" ]] || break
     LINK_SHIM_DIRS+=("${dir##*/}")
-  done < <(link_list_shims "$LINK_CHANNEL_DIR/claude-skills" d)
+  done < <(link_list_shims "$LINK_CHANNEL_TREE/claude-skills" d)
   [[ ${#LINK_SHIM_DIRS[@]} -gt 0 ]] \
     || error "channel '$LINK_CHANNEL' ships no claude-skills/anvil-<skill>/ directory; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   for dir in "${LINK_SHIM_DIRS[@]}"; do
     skill="${dir#anvil-}"
-    [[ -d "$LINK_CHANNEL_DIR/skills/$skill" && -f "$LINK_CHANNEL_DIR/codex-skills/$dir/SKILL.md" ]] \
+    [[ -d "$LINK_CHANNEL_TREE/skills/$skill" && -f "$LINK_CHANNEL_TREE/codex-skills/$dir/SKILL.md" ]] \
       || error "channel '$LINK_CHANNEL' is incomplete: $dir has no matching skills/$skill/ or codex-skills/$dir/SKILL.md; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
     LINK_SKILL_NAMES+=("$skill")
   done
@@ -2807,7 +2830,7 @@ link_check_skill_bodies() {
       if [[ -n "$recorded" ]]; then
         [[ "$recorded" == "$current" ]] \
           || link_problem ".anvil/skills/$name (consumer-modified since install: the recorded as-installed body hash no longer matches)"
-      elif dirs_identical_body_only "$LINK_CHANNEL_DIR/skills/$name" "$entry"; then
+      elif dirs_identical_body_only "$LINK_CHANNEL_TREE/skills/$name" "$entry"; then
         :
       else
         link_problem ".anvil/skills/$name (differs from the channel's copy and has no recorded as-installed hash to vouch for it -- treated as consumer-modified)"
@@ -2831,7 +2854,7 @@ link_check_skill_bodies() {
 # channel's, or identical to the recorded as-installed hash (source moved).
 # Anything else is a consumer override, which a linked directory cannot hold.
 link_check_lib_overrides() {
-  local dst_lib="$TARGET/.anvil/anvil/lib" src_lib="$LINK_CHANNEL_DIR/anvil/lib"
+  local dst_lib="$TARGET/.anvil/anvil/lib" src_lib="$LINK_CHANNEL_TREE/anvil/lib"
   local recorded current source t
   [[ -d "$dst_lib" && ! -L "$dst_lib" ]] || return 0
   current="$(lib_override_hash "$dst_lib")"
@@ -2978,7 +3001,7 @@ link_preflight_consumer() {
       .anvil/skills) link_check_skill_bodies ;;
       .anvil/anvil)
         link_check_lib_overrides
-        refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/anvil")
+        refs=("$LINK_CHANNEL_TREE/$sub" "$ANVIL_ROOT/anvil")
         while IFS= read -r f; do
           if [[ "$f" == skills/*/* ]]; then
             skill="${f#skills/}"
@@ -2990,18 +3013,18 @@ link_preflight_consumer() {
         ;;
       .anvil/.venv) ;;
       .anvil/roles)
-        refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/anvil/roles")
+        refs=("$LINK_CHANNEL_TREE/$sub" "$ANVIL_ROOT/anvil/roles")
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
           < <(link_foreign_files "$path" "${refs[@]}")
         ;;
       .anvil/scripts)
-        refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/scripts")
+        refs=("$LINK_CHANNEL_TREE/$sub" "$ANVIL_ROOT/scripts")
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
           < <(link_foreign_files "$path" "${refs[@]}")
         ;;
       .claude/agents/anvil)
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
-          < <(link_foreign_files "$path" "$LINK_CHANNEL_DIR/$sub")
+          < <(link_foreign_files "$path" "$LINK_CHANNEL_TREE/$sub")
         ;;
       .claude/skills/anvil-*|.agents/skills/anvil-*)
         link_check_pure_shim "$rel" || true
@@ -3035,7 +3058,7 @@ link_preflight_consumer() {
   if [[ -d "$TARGET/.claude/agents" && ! -L "$TARGET/.claude/agents" ]]; then
     while IFS= read -r -d '' f; do
       base="${f##*/}"
-      if [[ -f "$LINK_CHANNEL_DIR/agents/$base" ]]; then
+      if [[ -f "$LINK_CHANNEL_TREE/agents/$base" ]]; then
         owner="shipped"
       else
         owner="$(agent_skill_for "$base" ${LINK_SKILL_NAMES[@]+"${LINK_SKILL_NAMES[@]}"} ${LINK_REMOVED_SKILLS[@]+"${LINK_REMOVED_SKILLS[@]}"})"
@@ -3311,6 +3334,7 @@ link_apply() {
   # A parent may have changed while the confirmation prompt was open.
   link_require_no_symlink ".claude/skills"
   link_require_no_symlink ".agents/skills"
+  link_require_same_channel_tree
   for rel in ${LINK_COPY_ONLY_FILES[@]+"${LINK_COPY_ONLY_FILES[@]}"}; do
     rm -f "$TARGET/$rel"
     note "removed $rel (copy-mode artifact)"
@@ -3388,6 +3412,7 @@ link_main() {
   info "consumer preflight: link targets, consumer-modified files, files Anvil did not ship"
   link_preflight_consumer
   if [[ "$DRY_RUN" == true ]]; then
+    link_require_same_channel_tree
     link_print_plan
     warn "DRY-RUN: no files were written"
     return 0

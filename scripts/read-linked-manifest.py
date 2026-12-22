@@ -16,26 +16,26 @@ LEGACY_MANIFEST = re.compile(
 )
 
 
-def read_manifest(path: Path) -> dict:
-    text = path.read_bytes().decode("utf-8")
-    legacy = LEGACY_MANIFEST.fullmatch(text)
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        if not legacy:
-            raise
-        data = {"mode": "linked", "channel": legacy["channel"]}
-    if not isinstance(data, dict):
-        raise TypeError("expected a JSON object")
-    if not legacy or data.get("link_root") == legacy["root"]:
-        return data
+def raw_link_root(text: str) -> str:
+    """Get the spelling inside the last top-level link_root string in valid JSON."""
+    decoder = json.JSONDecoder()
+    fields = text.lstrip()[1:].lstrip()
+    root = ""
+    while not fields.startswith("}"):
+        key, end = decoder.raw_decode(fields)
+        value_text = fields[end:].lstrip()[1:].lstrip()
+        value, end = decoder.raw_decode(value_text)
+        if key == "link_root" and isinstance(value, str):
+            root = value_text[1 : end - 1]
+        fields = value_text[end:].lstrip()
+        if fields.startswith(","):
+            fields = fields[1:].lstrip()
+    return root
 
-    # A literal backslash in the old path can be a valid JSON escape. Decide
-    # between the two spellings using fixed payload links, independently of
-    # the registrations we might remove. readlink also works for pruned hosts.
-    candidates = {legacy["root"]}
-    if isinstance(data.get("link_root"), str):
-        candidates.add(data["link_root"])
+
+def root_from_payload_links(path: Path, channel: str, candidates: set[str]) -> str:
+    # The fixed payload links give evidence independent of the registrations
+    # we might remove. readlink also works for pruned hosts.
     observed = False
     if not path.parent.is_symlink():
         for name in ("anvil", "skills", "roles", "scripts", ".venv"):
@@ -44,17 +44,42 @@ def read_manifest(path: Path) -> dict:
                 target = os.readlink(link)
                 observed = True
                 candidates = {
-                    root
-                    for root in candidates
-                    if target == f"{root}/anvil/{legacy['channel']}/{name}"
+                    root for root in candidates if target == f"{root}/anvil/{channel}/{name}"
                 }
     if not observed or len(candidates) != 1:
         raise ValueError("cannot establish link_root from the manifest and the fixed payload links")
-    if candidates.pop() == legacy["root"]:
+    return candidates.pop()
+
+
+def read_manifest(path: Path) -> dict:
+    text = path.read_bytes().decode("utf-8")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        legacy = LEGACY_MANIFEST.fullmatch(text)
+        if not legacy:
+            raise
         # Quote only the original writer's raw interpolation. Decode the rest
         # normally, including layout_version and min_version.
         start, end = legacy.span("root")
-        return json.loads(text[: start - 1] + json.dumps(legacy["root"]) + text[end + 1 :])
+        data = json.loads(text[: start - 1] + json.dumps(legacy["root"]) + text[end + 1 :])
+        candidates = {legacy["root"]}
+    else:
+        if not isinstance(data, dict):
+            raise TypeError("expected a JSON object")
+        decoded_root = data.get("link_root")
+        channel = data.get("channel")
+        if data.get("mode") != "linked" or not isinstance(decoded_root, str):
+            return data
+        if not isinstance(channel, str) or not channel or "\\" not in text:
+            return data
+        # A legacy writer's literal backslash can form a valid JSON escape.
+        # Compare spellings even if the document has since been reformatted.
+        raw_root = raw_link_root(text)
+        if raw_root == decoded_root or not raw_root.startswith("/"):
+            return data
+        candidates = {raw_root, decoded_root}
+    data["link_root"] = root_from_payload_links(path, data["channel"], candidates)
     return data
 
 
