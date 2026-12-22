@@ -78,10 +78,13 @@ anvil's own signals**, so "read the review JSON, then find the paragraph
 it means" becomes one screen:
 
 - **`.review/` sidecar** (`versions` mode only, unless `--no-review-overlay`):
-  every critic sibling of each version dir (`anvil.lib.critics
+  every critic sibling of each displayed revision (`anvil.lib.critics
   .discover_critics` / `load_review`) is translated into per-dimension
-  score notes and per-finding notes. A note sits inline on a line only
-  when the critic's `evidence_span` (the documented
+  score notes and per-finding notes. When a `.latest` symlink selects a
+  revision, each pane uses its numbered target for both the body and
+  critic discovery. The body and review stay on the selected revision
+  even if the symlink advances during the run (#1645).
+  A note sits inline on a line only when the critic's `evidence_span` (the documented
   `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`)
   names the body file that pane displays and that pane has a row for
   the start line. Every other note renders once as a document-level
@@ -173,7 +176,8 @@ pattern). Files (per the #58 distinct-filename convention):
   discipline.
 - `anvil/skills/diff/tests/test_diff_sources.py` — body-file resolution,
   version enumeration, version-pair resolution (including the pinned
-  `.latest` symlink case), deslop-pair resolution.
+  `.latest` symlink case), resolution of a selected version symlink,
+  deslop-pair resolution.
 - `anvil/skills/diff/tests/test_diff_overlay.py` — review-sidecar
   translation (scores + findings, evidence_span line-anchoring only for
   a span that names the displayed body, missing/malformed-sidecar
@@ -182,6 +186,7 @@ pattern). Files (per the #58 distinct-filename convention):
   ephemeral-port fetch (200 + body match), `serve_until_interrupt`'s
   print-then-close contract.
 - `anvil/skills/diff/tests/test_diff_cli.py` — all three modes end to
-  end, stdlib-only module-level imports, error paths.
+  end, stdlib-only module-level imports, error paths, and review selection
+  with default and explicit revisions or a symlink that advances during a run.
 - `anvil/skills/diff/tests/test_diff_readonly.py` — SHA-256 zero-mutation
   contract across all three modes and explicit `--out` handling.
