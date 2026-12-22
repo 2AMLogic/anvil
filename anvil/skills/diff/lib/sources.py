@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
 from anvil.lib.latest_resolution import resolve_latest
-from anvil.lib.tex_includes import resolve_tex_inputs
+from anvil.lib.tex_includes import TexInclude, resolve_tex_inputs
 
 __all__ = [
     "VersionPairError",
@@ -606,11 +606,15 @@ class TexTree:
     refer to the same unambiguous section path. ``unresolved`` carries one
     operator-facing message per ``\\input``/``\\include`` with no file behind
     it: the paper is not fully known on this side, and whatever those
-    includes held was not compared.
+    includes held was not compared. ``unreached`` is those same includes,
+    one per message and in the same order, under the path and include key
+    their file would be paired by; ``file`` is where the source is
+    expected, not one that was read.
     """
 
     sources: Tuple[TexSource, ...]
     unresolved: Tuple[str, ...]
+    unreached: Tuple[TexSource, ...] = ()
 
     @property
     def entry(self) -> TexSource:
@@ -625,14 +629,18 @@ class TexTree:
 class FilePair:
     """Two files to diff against each other, and the name the page gives them.
 
-    A ``None`` ``left`` or ``right`` means the file was not reachable on
-    that side. A ``None`` ``path`` is the single-file page, which names
-    no file.
+    A ``None`` ``left`` or ``right`` means the file was not read on that
+    side. ``left_unavailable`` / ``right_unavailable`` true say why: the
+    version includes it, but its source could not be read, so the other
+    side's copy is neither an addition nor a removal. A ``None`` ``path``
+    is the single-file page, which names no file.
     """
 
     path: Optional[str]
     left: Optional[Path]
     right: Optional[Path]
+    left_unavailable: bool = False
+    right_unavailable: bool = False
 
 
 def _version_relative(file: Path, version_dir: Path) -> str:
@@ -660,7 +668,8 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
     Invalid UTF-8 bytes are replaced, matching the diff CLI text reader.
     Raises :class:`VersionPairError` if the master cannot be read or the
     resolver raises an I/O error. Missing or unreadable children reported
-    by the resolver appear in ``unresolved``.
+    by the resolver appear in ``unresolved`` and, with the identity they
+    would have been paired under, in ``unreached``.
     """
 
     version_dir = Path(version_dir).resolve()
@@ -673,8 +682,8 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
     if not resolved.files:
         raise VersionPairError(f"could not read the TeX master: {entry}")
 
-    sources = tuple(
-        TexSource(
+    def source(include: TexInclude) -> TexSource:
+        return TexSource(
             path=_version_relative(include.name, version_dir),
             file=include.file,
             include_key=(
@@ -682,8 +691,7 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
                 *(part.as_posix() for part in include.key[1:]),
             ),
         )
-        for include in resolved.include_sources
-    )
+
     # The resolver reports the including file by its real path; show the
     # (first) name the author included it under.
     names = {file: name for name, file in reversed(resolved.includes)}
@@ -693,7 +701,11 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
         "unavailable on this side, not compared"
         for target, including in resolved.missing
     )
-    return TexTree(sources=sources, unresolved=unresolved)
+    return TexTree(
+        sources=tuple(source(include) for include in resolved.include_sources),
+        unresolved=unresolved,
+        unreached=tuple(source(include) for include in resolved.unreached),
+    )
 
 
 def pair_tex_trees(left: TexTree, right: TexTree) -> List[FilePair]:
@@ -705,7 +717,12 @@ def pair_tex_trees(left: TexTree, right: TexTree) -> List[FilePair]:
     within either version, or the same relationship acquires a different
     path across versions, use the include relationship on both sides.
     A section only one version reaches is still listed,
-    against ``None``, so the page can say it was added or removed.
+    against ``None``, so the page can say it was added or removed. A
+    section both versions include but one of them cannot read is paired
+    like any other, with the side that could not read it marked
+    unavailable. One that a version cannot read and the other does not
+    include is not listed: the page's list of sources not compared
+    already names it.
     The entry comes first, then the left version's sections in document
     order, then any section only the right version reaches.
     """
@@ -738,24 +755,37 @@ def pair_tex_trees(left: TexTree, right: TexTree) -> List[FilePair]:
             return source.include_key
         return (source.path,)
 
-    def sections_by_key(tree: TexTree) -> dict[Tuple[str, ...], TexSource]:
+    def sections_by_key(
+        tree: TexTree,
+    ) -> Tuple[dict[Tuple[str, ...], TexSource], dict[Tuple[str, ...], TexSource]]:
+        """The tree's sections by pairing key: those it read, then those it
+        includes but could not read."""
         entry_key = section_key(tree.entry)
-        sections = {}
+        read: dict[Tuple[str, ...], TexSource] = {}
+        unread: dict[Tuple[str, ...], TexSource] = {}
         for source in tree.sections:
             key = section_key(source)
             if key != entry_key:
-                sections.setdefault(key, source)
-        return sections
+                read.setdefault(key, source)
+        for source in tree.unreached:
+            key = section_key(source)
+            if key != entry_key:
+                unread.setdefault(key, source)
+        return read, unread
 
-    left_sections = sections_by_key(left)
-    right_sections = sections_by_key(right)
-    for key in dict.fromkeys((*left_sections, *right_sections)):
-        before, after = left_sections.get(key), right_sections.get(key)
+    left_read, left_unread = sections_by_key(left)
+    right_read, right_unread = sections_by_key(right)
+    both_unread = (key for key in left_unread if key in right_unread)
+    for key in dict.fromkeys((*left_read, *right_read, *both_unread)):
+        before = left_read.get(key)
+        after = right_read.get(key)
         pairs.append(
             FilePair(
                 " > ".join(key),
                 before.file if before else None,
                 after.file if after else None,
+                left_unavailable=before is None and key in left_unread,
+                right_unavailable=after is None and key in right_unread,
             )
         )
     return pairs

@@ -42,6 +42,9 @@ page can name the file an edit sits in. The one-file
 that could not read every source it expected reports the ones it missed
 (``left_unread`` / ``right_unread``); such a page never claims the
 documents are identical, because the unread sources were never compared.
+A file both sides include that one of them could not read is headed
+``unavailable`` on that side, never ``added`` or ``removed``: an
+unreadable source is not an edit.
 
 Stdlib only
 -----------
@@ -71,6 +74,7 @@ __all__ = [
     "FileDiff",
     "OverlayNote",
     "diff_prose",
+    "single_sided_prose",
     "render_html",
     "render_files_html",
 ]
@@ -204,8 +208,12 @@ class FileDiff:
     each one with it; a page with a single file shows no heading whatever
     its ``path``, which is what :func:`render_html` renders.
     ``left_present`` / ``right_present`` false mean the file was not
-    reachable on that side: the pane says so instead of showing lines,
-    whatever the other side holds.
+    read on that side: the pane says so instead of showing lines,
+    whatever the other side holds. ``left_unavailable`` /
+    ``right_unavailable`` true say which of those the document includes
+    but could not read: its counterpart on the other side is then
+    neither an addition nor a removal, and whether the two differ is
+    unknown.
 
     The overlays are this file's own notes, with ``line`` numbered inside
     this file.
@@ -215,6 +223,8 @@ class FileDiff:
     path: Optional[str] = None
     left_present: bool = True
     right_present: bool = True
+    left_unavailable: bool = False
+    right_unavailable: bool = False
     left_overlay: Optional[Sequence[OverlayNote]] = None
     right_overlay: Optional[Sequence[OverlayNote]] = None
 
@@ -309,6 +319,16 @@ def diff_prose(left_text: str, right_text: str) -> ProseDiffResult:
         right=_group_by_line(right_out),
         identical=identical,
     )
+
+
+def single_sided_prose(text: str) -> ProseDiffResult:
+    """``text`` as a comparison with nothing marked on either side.
+
+    For a file one side could not read: it is shown as it is, not as one
+    insertion or deletion, because nothing was compared against it.
+    """
+
+    return diff_prose(text, text)
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +442,10 @@ footer { color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--bor
 .panes.status-added .status,
 .panes.status-removed .status {
   color: var(--fg);
+  background: var(--line-changed-bg);
+}
+.panes.status-unavailable .status {
+  color: var(--del-fg);
   background: var(--line-changed-bg);
 }
 .absent {
@@ -581,39 +605,74 @@ _PANE_TEMPLATE = """  <section class="pane pane-{side}">
 
 
 def _file_status(section: FileDiff) -> str:
-    """``"unchanged"``, ``"changed"``, ``"added"`` or ``"removed"``.
+    """``"unchanged"``, ``"changed"``, ``"added"``, ``"removed"`` or
+    ``"unavailable"``.
 
-    A file reachable on one side only counts as a difference even when it
-    is empty there: the document's source tree changed.
+    A file reached on one side only counts as a difference even when it
+    is empty there: the document's source tree changed. A file both
+    sides reach that one of them could not read is unavailable: it is
+    neither an addition nor a removal, and whether it differs is
+    unknown, so it never counts as a change.
     """
 
-    if not section.right_present:
+    left_reached = section.left_present or section.left_unavailable
+    right_reached = section.right_present or section.right_unavailable
+    if not right_reached:
         return "removed"
-    if not section.left_present:
+    if not left_reached:
         return "added"
+    if section.left_unavailable or section.right_unavailable:
+        return "unavailable"
     return "unchanged" if section.result.identical else "changed"
+
+
+def _status_label(section: FileDiff, status: str) -> str:
+    """The heading's status text: an unavailable file names the side(s)
+    that could not read it."""
+
+    if status != "unavailable":
+        return status
+    sides = [
+        side
+        for side, unavailable in (
+            ("before", section.left_unavailable),
+            ("after", section.right_unavailable),
+        )
+        if unavailable
+    ]
+    return f"unavailable {' and '.join(sides)}"
 
 
 def _files_subtitle(sections: Sequence[FileDiff], complete: bool) -> str:
     """The page's verdict line for ``sections``.
 
     ``complete`` false means a side left sources unread, so whatever the
-    compared files show, the documents as a whole were not compared.
+    compared files show, the documents as a whole were not compared. A
+    file a side could not read makes the page incomplete by itself and
+    is tallied apart from the files compared: whether it differs is
+    unknown, so it is never one of the changed.
     """
 
     statuses = [_file_status(s) for s in sections]
-    changed = len(statuses) - statuses.count("unchanged")
+    unavailable = statuses.count("unavailable")
+    compared = len(sections) - unavailable
+    changed = compared - statuses.count("unchanged")
     identical = changed == 0
-    tally = f" · {len(sections)} files compared" if len(sections) > 1 else ""
+
+    tally = ""
+    if len(sections) > 1:
+        tally = f" · {compared} " + ("file" if compared == 1 else "files") + " compared"
+        if not identical:
+            tally += f", {changed} changed"
+        if unavailable:
+            tally += f", {unavailable} unavailable"
 
     if identical:
         summary = f"identical — no differences{tally}"
     else:
-        summary = "word-level diff (side-by-side)"
-        if tally:
-            summary = f"{summary}{tally}, {changed} changed"
+        summary = f"word-level diff (side-by-side){tally}"
 
-    if complete:
+    if complete and not unavailable:
         return summary
     if identical:
         summary = f"no differences in the files that could be compared{tally}"
@@ -642,13 +701,18 @@ def _pane_html(
     label: str,
     side_diff: SideDiff,
     present: bool,
+    unavailable: bool,
     by_line: "dict[int, List[OverlayNote]]",
 ) -> str:
     """One pane's HTML; ``present`` false states the file is missing here
-    rather than rendering the other side's text against nothing."""
+    rather than rendering the other side's text against nothing.
+    ``unavailable`` true says why: the document includes the file, but its
+    source could not be read."""
 
     if present:
         body = _render_side(side_diff, by_line)
+    elif unavailable:
+        body = '<p class="absent">could not be read on this side</p>'
     else:
         body = '<p class="absent">not present on this side</p>'
     return _PANE_TEMPLATE.format(side=side, label=_html.escape(label), body=body)
@@ -673,7 +737,9 @@ def render_files_html(
     per side, the sources that side could not read (issue #1663: an
     ``\\input`` with no file behind it). They are listed under that side's
     name at the top of the page and keep the verdict from saying the
-    documents are identical.
+    documents are identical. A file both sides include that one of them
+    could not read is headed ``unavailable`` on that side instead of
+    ``added`` or ``removed``, and is left out of the changed count.
 
     Raises ``ValueError`` for an empty ``sections``: there is no honest
     page for a comparison of nothing.
@@ -702,7 +768,7 @@ def render_files_html(
             classes = f"panes status-{status}"
             heading = (
                 f'<h2 class="file">{_html.escape(section.path)}'
-                f'<span class="status">{status}</span></h2>\n'
+                f'<span class="status">{_status_label(section, status)}</span></h2>\n'
             )
         blocks.append(
             f'<main class="{classes}">\n{heading}'
@@ -711,6 +777,7 @@ def render_files_html(
                 left_label,
                 section.result.left,
                 section.left_present,
+                section.left_unavailable,
                 left_inline,
             )
             + _pane_html(
@@ -718,6 +785,7 @@ def render_files_html(
                 right_label,
                 section.result.right,
                 section.right_present,
+                section.right_unavailable,
                 right_inline,
             )
             + "</main>"
