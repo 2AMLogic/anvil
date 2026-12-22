@@ -399,16 +399,7 @@ host_tool_dir() { printf '%s/anvil' "$1"; }
 # A missing, non-string or NUL-containing value gives no ownership evidence.
 read_linked_manifest_field() {
   command -v python3 >/dev/null 2>&1 || error "python3 is required to read the linked manifest"
-  python3 - "$1" "$2" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as manifest:
-    value = json.load(manifest).get(sys.argv[2])
-if not isinstance(value, str) or "\0" in value:
-    value = ""
-sys.stdout.write(value + ".")
-PY
+  python3 "$ANVIL_ROOT/scripts/read-linked-manifest.py" "$1" "$2"
 }
 
 # True when $1 (a path relative to $TARGET) is one of the directory symlinks
@@ -2194,6 +2185,7 @@ host_build_payload() {
   if [[ -f "$ANVIL_ROOT/scripts/uninstall-anvil.sh" ]]; then
     mkdir -p "$stage/scripts"
     cp "$ANVIL_ROOT/scripts/uninstall-anvil.sh" "$stage/scripts/uninstall-anvil.sh"
+    cp "$ANVIL_ROOT/scripts/read-linked-manifest.py" "$stage/scripts/"
     chmod 0755 "$stage/scripts/uninstall-anvil.sh"
   else
     warn "source checkout missing scripts/uninstall-anvil.sh -- skipping it"
@@ -2238,7 +2230,7 @@ host_print_plan() {
   echo "  [dry-run]     skills/<name>/ x ${#ALL_SKILLS[@]}       <- anvil/skills/<name>/ (lib/ included)"
   echo "  [dry-run]     roles/                   <- anvil/roles/"
   echo "  [dry-run]     scripts/resync-installed.sh (0755)"
-  echo "  [dry-run]     scripts/uninstall-anvil.sh (0755)"
+  echo "  [dry-run]     scripts/uninstall-anvil.sh (0755) and scripts/read-linked-manifest.py"
   echo "  [dry-run]     claude-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
   echo "  [dry-run]     codex-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
   echo "  [dry-run]     agents/anvil-*.md x $agent_count    <- anvil/agents/"
@@ -3118,13 +3110,16 @@ write_linked_manifest() {
 import json
 import sys
 
+# Older channel scripts read literal UTF-8 from this field. Keep their
+# spelling on disk while still escaping quotes, backslashes and controls.
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 json.dump({
     "mode": "linked",
     "link_root": sys.argv[1],
     "channel": sys.argv[2],
     "layout_version": int(sys.argv[3]),
     "min_version": sys.argv[4],
-}, sys.stdout, indent=2)
+}, sys.stdout, indent=2, ensure_ascii=False)
 print()
 PY
 }

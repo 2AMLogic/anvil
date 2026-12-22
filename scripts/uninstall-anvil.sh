@@ -146,18 +146,7 @@ MANIFEST="$REPO_ROOT/.anvil/install-metadata.json"
 
 # ----- what is being uninstalled ---------------------------------------------
 read_manifest_field() {
-  # Decode the value with the same rules as the linked installer, including
-  # the sentinel that preserves trailing newlines in command substitution.
-  python3 - "$MANIFEST" "$1" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as manifest:
-    value = json.load(manifest).get(sys.argv[2])
-if not isinstance(value, str) or "\0" in value:
-    value = ""
-sys.stdout.write(value + ".")
-PY
+  python3 "$(dirname "${BASH_SOURCE[0]}")/read-linked-manifest.py" "$MANIFEST" "$1"
 }
 
 command -v python3 >/dev/null 2>&1 || { err "python3 is required to read the linked manifest"; exit 1; }

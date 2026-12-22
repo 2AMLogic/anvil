@@ -173,6 +173,11 @@ no link root the committed links dangle, which is harmless unless a job walks th
 `--host`, `--link`, switching a linked install back with `--copy`, and uninstalling
 a linked consumer require `python3`. The linked manifest is read and written as JSON
 so Unicode, quotes and backslashes in the recorded root retain their meaning.
+The writer leaves Unicode in UTF-8 for older channel scripts. When a previous
+installer wrote a path verbatim and its JSON spelling is ambiguous or invalid,
+the installer and uninstaller check the fixed payload symlinks under `.anvil/`
+for the original path. Missing or conflicting evidence stops the operation before
+it changes the consumer.
 
 #### The linked layout (`layout_version = 4`)
 

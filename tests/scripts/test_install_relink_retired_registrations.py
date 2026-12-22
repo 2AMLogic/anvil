@@ -372,6 +372,7 @@ def test_relink_decodes_manifest_strings_and_uninstalls(
     encoded = json.dumps(recorded).replace('"linked"', r'"\u006cinked"')
     manifest.write_text(encoded.replace('"wide"', r'"\u0077ide"') + "\n")
     assert _metadata(consumer) == recorded
+    _check_channel_scripts(consumer, root)
     before = _snapshot(consumer)
     host_before = _host_state(root)
 
@@ -390,6 +391,103 @@ def test_relink_decodes_manifest_strings_and_uninstalls(
     assert_ok(_uninstall(consumer))
     assert _links(consumer) == {}
     assert _host_state(root) == host_before
+
+
+def _legacy_consumer(root: Path, consumer: Path) -> Path:
+    consumer.mkdir()
+    assert_ok(_link(root, consumer, WIDE))
+    manifest = consumer / ".anvil/install-metadata.json"
+    # The 0.11.80 heredoc interpolated this path verbatim between JSON quotes.
+    data = _metadata(consumer)
+    text = json.dumps(data, indent=2).replace(json.dumps(str(root)), f'"{root}"')
+    manifest.write_text(text + "\n")
+    return consumer
+
+
+@pytest.mark.parametrize("name", [r"Tools\new", r"Tools\Studio", 'Tools "Studio"'])
+def test_upgrade_from_legacy_manifest(two_channel_root: Path, tmp_path: Path, name: str) -> None:
+    root = tmp_path / name
+    shutil.copytree(two_channel_root, root, symlinks=True)
+    consumer = _legacy_consumer(root, tmp_path / "consumer")
+    before = _snapshot(consumer)
+    host_before = _host_state(root)
+
+    dry = _link(root, consumer, NARROW, "--dry-run")
+    assert_ok(dry)
+    for rel, target in _registrations(root, WIDE, RETIRED_SKILL).items():
+        assert _removal_line(rel, target) in dry.stdout, rel
+    assert_ok(_uninstall(consumer, "--dry-run"))
+    assert _snapshot(consumer) == before
+
+    assert_ok(_link(root, consumer, NARROW))
+    assert _links(consumer) == _expected_links(root, NARROW, CHANNEL_SKILLS[NARROW])
+    assert _metadata(consumer)["link_root"] == str(root)
+    assert_ok(_uninstall(consumer))
+    assert _links(consumer) == {}
+    assert _host_state(root) == host_before
+
+
+@pytest.mark.parametrize("evidence", ["conflicting", "absent"])
+def test_ambiguous_legacy_root_stops_before_writes(
+    two_channel_root: Path, tmp_path: Path, evidence: str
+) -> None:
+    root = tmp_path / r"Tools\new"
+    shutil.copytree(two_channel_root, root, symlinks=True)
+    consumer = _legacy_consumer(root, tmp_path / "consumer")
+    if evidence == "conflicting":
+        link = consumer / ".anvil/skills"
+        link.unlink()
+        # JSON decoding turns the legacy path's literal backslash-n into a newline.
+        decoded_root = Path(str(root).replace(r"\n", "\n"))
+        link.symlink_to(decoded_root / "anvil" / WIDE / "skills")
+    else:
+        for rel in FIXED_LINKS:
+            (consumer / rel).unlink()
+    before = _snapshot(consumer)
+
+    result = _link(root, consumer, NARROW)
+    assert result.returncode != 0
+    assert "link_root" in result.stderr
+    assert _snapshot(consumer) == before
+
+
+def _check_channel_scripts(consumer: Path, root: Path) -> None:
+    before = _snapshot(consumer)
+    resync = subprocess.run(
+        [consumer / ".anvil/scripts/resync-installed.sh", "--dry-run"],
+        cwd=consumer,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_ok(resync)
+    assert WIDE_VERSION in resync.stdout
+    stale = subprocess.run(
+        [REPO_ROOT / "scripts/check-install-staleness.sh", consumer, "--json"],
+        cwd=consumer,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_ok(stale)
+    report = json.loads(stale.stdout)
+    assert report["link_root"] == str(root)
+    assert report["anvil_version"] == WIDE_VERSION
+    assert report["uniformly_current"]
+    assert _snapshot(consumer) == before
+
+
+def test_channel_checks_work_with_an_installer_written_unicode_root(
+    two_channel_root: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "Atelier Montréal"
+    shutil.copytree(two_channel_root, root, symlinks=True)
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    assert_ok(_link(root, consumer, WIDE))
+    # Older channel scripts use the literal UTF-8 spelling as the path.
+    assert str(root) in (consumer / ".anvil/install-metadata.json").read_text()
+    _check_channel_scripts(consumer, root)
 
 
 def test_uninstall_uses_the_recorded_slash_root_spelling(
