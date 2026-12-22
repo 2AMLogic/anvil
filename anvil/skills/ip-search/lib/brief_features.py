@@ -22,9 +22,10 @@ bullet list, one labelled sentence per bullet::
 A section with no numbered entries is read from its top-level bullets
 instead, numbered ``3.1``/``3.2``/... in document order — the ids
 ``ip-uspto`` itself cites a brief's features by. In an intake bullet, a
-leading measurement is part of the text. Explicit section 3 IDs retain
-their numbers across supporting bullets. The provisional heading retains
-the original numbered entry syntax.
+leading measurement is part of the text. Neighbouring numbered headings
+help distinguish an ID such as "3.4 A shield ring" from a measurement.
+Explicit section 3 IDs retain their numbers across supporting bullets. The
+provisional heading retains the original numbered entry syntax.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -155,10 +156,9 @@ _BULLET_RE = re.compile(
     r"(?P<rest>\S.*)$"
 )
 _LABEL_COLON_RE = re.compile(r":(?=\s|$)")
-# A capitalised unit symbol after a decimal ("3.3 V", "3.5 GHz") marks a
-# measurement, not a plain-text feature label.
+# Common unit symbols in decimal-leading labels ("3.3 V", "3.5 GHz").
 _UNIT_RE = re.compile(
-    r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V|A(?= [a-z])|W|F|H|N|J|K|C|S|T|\u03a9|B|bps))"
+    r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V|A|W|F|H|N|J|K|C|S|T|\u03a9|B|bps))"
     r"|Torr|Ohms?)(?![\w-])"
 )
 _MAX_LABEL_LEN = 90
@@ -316,7 +316,9 @@ def _opening_paragraph(
     return " ".join(parts), index
 
 
-def _explicit_intake_number(entry: re.Match, *, mixed: bool) -> bool:
+def _explicit_intake_number(
+    entry: re.Match, *, mixed: bool, numbered_inventory: bool = False
+) -> bool:
     """Distinguish a section ID from a decimal in an intake label."""
     if not entry["ident"].startswith("3."):
         return False
@@ -325,7 +327,18 @@ def _explicit_intake_number(entry: re.Match, *, mixed: bool) -> bool:
     rest = entry["rest"]
     bold = _BOLD_LABEL_RE.match(rest)
     if not bold:
-        return rest[:1].isupper() and not _UNIT_RE.match(rest)
+        if not rest[0].isupper():
+            return False
+        word = rest.split(maxsplit=1)[0]
+        # A can open a numbered label ("A shield ring") or denote amperes.
+        # Other abbreviations can likewise name a component or a unit.
+        if word != "A" and _UNIT_RE.match(rest):
+            return False
+        if word.isupper():
+            return numbered_inventory and (
+                not mixed or bool(_split_text(rest)[0])
+            )
+        return numbered_inventory or not mixed
     # A bold fragment may be part of a longer colon-delimited label,
     # e.g. "3.7 **mm** clearance: ...". A complete bold label still
     # provides evidence of an explicit ID.
@@ -346,6 +359,16 @@ def _explicit_intake_number(entry: re.Match, *, mixed: bool) -> bool:
         colon is None
         or colon.start() == 0
         or 0 <= sentence_end < colon.start()
+    )
+
+
+def _numbered_sentence_label(entry: re.Match) -> bool:
+    """A plain '3.N Label. Body' heading can corroborate a neighbouring ID."""
+    label, _ = _split_text(entry["rest"])
+    return bool(
+        label
+        and not _LABEL_COLON_RE.search(label)
+        and _explicit_intake_number(entry, mixed=False)
     )
 
 
@@ -372,6 +395,10 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
     ]
     numbered = {}
     bullet_starts = set()
+    marked_bullet = False
+    plain_numbered_heading = False
+    labelled_unnumbered_bullet = False
+    ambiguous_bare = {}
     content_indent = None
     for start, stop in pairwise([*candidates, len(lines)]):
         line = lines[start].expandtabs(4)
@@ -383,6 +410,18 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
         if bullet:
             content_indent = bullet.start("rest")
             bullet_starts.add(start)
+            # Keep numbering evidence from both sides of a bare opening
+            # before deciding whether that line belongs to its parent.
+            paragraph, _ = _opening_paragraph(lines, start, stop)
+            rest = _BULLET_RE.match(paragraph)["rest"]
+            entry = _ENTRY_RE.match(rest)
+            if entry:
+                if _explicit_intake_number(entry, mixed=True):
+                    marked_bullet = True
+                elif _numbered_sentence_label(entry):
+                    plain_numbered_heading = True
+            elif _split_text(rest, colon_label=True)[0]:
+                labelled_unnumbered_bullet = True
             continue
 
         entry = _ENTRY_RE.match(lines[start])
@@ -392,9 +431,21 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             entry = _ENTRY_RE.match(paragraph)
             continues_bullet = bool(lines[start - 1].strip())
             if not _explicit_intake_number(entry, mixed=continues_bullet):
+                if _explicit_intake_number(
+                    entry, mixed=continues_bullet, numbered_inventory=True
+                ):
+                    ambiguous_bare[start] = (entry, after_opening)
                 continue
         numbered[start] = (entry, after_opening)
         content_indent = None
+
+    # An independently labelled intake bullet weighs against interpreting a
+    # plain decimal as an ID. Marked IDs can span ordinary supporting items.
+    numbered_inventory = bool(numbered) or marked_bullet or (
+        plain_numbered_heading and not labelled_unnumbered_bullet
+    )
+    if numbered_inventory:
+        numbered.update(ambiguous_bare)
 
     bullets = {}
     bullet_numbers = {}
@@ -406,17 +457,16 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             bullets[start] = (bullet, end)
             entry = _ENTRY_RE.match(bullet["rest"])
             if entry and (
-                not heading["key"]
-                or _explicit_intake_number(entry, mixed=False)
+                not heading["key"] or _explicit_intake_number(
+                    entry, mixed=False, numbered_inventory=numbered_inventory
+                )
             ):
                 bullet_numbers[start] = (entry, end)
 
     mixed = len(bullet_numbers) < len(bullets)
     for start, (entry, end) in bullet_numbers.items():
-        if (
-            not mixed
-            or not heading["key"]
-            or _explicit_intake_number(entry, mixed=True)
+        if not mixed or not heading["key"] or _explicit_intake_number(
+            entry, mixed=True, numbered_inventory=numbered_inventory
         ):
             numbered[start] = (entry, end)
 
