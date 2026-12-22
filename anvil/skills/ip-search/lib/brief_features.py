@@ -22,10 +22,9 @@ bullet list, one labelled sentence per bullet::
 A section with no numbered entries is read from its top-level bullets
 instead, numbered ``3.1``/``3.2``/... in document order — the ids
 ``ip-uspto`` itself cites a brief's features by. In an intake bullet, a
-leading decimal is part of the text. A list explicitly numbered throughout
-with section 3 IDs (punctuation after each ID or a following bold label)
-retains those IDs. The provisional heading retains the original numbered
-entry syntax, including supporting bullets between numbered features.
+leading measurement is part of the text. Explicit section 3 IDs retain
+their numbers across supporting bullets. The provisional heading retains
+the original numbered entry syntax.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -294,33 +293,24 @@ def _numbered_starts(lines: List[str]) -> dict[int, tuple[re.Match, int]]:
     }
 
 
-def _bullet_paragraph(
-    lines: List[str], start: int, *, bare_entry_indent: Optional[int] = None
+def _opening_paragraph(
+    lines: List[str], start: int, stop: int
 ) -> tuple[str, int]:
-    """Return the opening paragraph and the index of the next block.
-
-    Once bare numbering is established, a numbered entry outside the
-    bullet's content indentation also ends its opening paragraph.
-    """
+    """Fold soft line breaks up to a block boundary or the next entry."""
     parts = [lines[start].rstrip()]
     index = start + 1
-    while index < len(lines):
+    while index < stop:
         line = lines[index].strip()
         if not line or _BULLET_RE.match(line) or line.startswith(
             (">", "```", "~~~")
         ):
             break
-        if bare_entry_indent is not None and _ENTRY_RE.match(line):
-            expanded = lines[index].expandtabs(4)
-            indent = len(expanded) - len(expanded.lstrip(" "))
-            if indent < bare_entry_indent:
-                break
         parts.append(line)
         index += 1
     return " ".join(parts), index
 
 
-def _explicit_intake_number(entry: re.Match) -> bool:
+def _explicit_intake_number(entry: re.Match, *, mixed: bool) -> bool:
     """Distinguish a section ID from a decimal in an intake label."""
     if not entry["ident"].startswith("3."):
         return False
@@ -334,12 +324,18 @@ def _explicit_intake_number(entry: re.Match) -> bool:
     # e.g. "3.7 **mm** clearance: ...". A complete bold label still
     # provides evidence of an explicit ID.
     if (
-        bold["label"].endswith(".")
+        bold["label"].endswith((".", ":"))
         or rest[bold.end("label") + 2 :].startswith(".")
     ):
         return True
-    colon = _LABEL_COLON_RE.search(bold["body"])
-    sentence_end = bold["body"].find(". ")
+    body = bold["body"]
+    # In a mixed list, bold text followed by lowercase prose could be an
+    # inline unit ("3.7 **mm** clearance limits travel."). Reserve that
+    # ambiguous spelling for lists numbered throughout.
+    if mixed and body[:1].islower():
+        return False
+    colon = _LABEL_COLON_RE.search(body)
+    sentence_end = body.find(". ")
     return (
         colon is None
         or colon.start() == 0
@@ -360,51 +356,64 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
         if numbered:
             return _read_entries(lines, numbered, numbered=True)
 
+    # Locate top-level item boundaries before folding any bullet's text.
+    # An apparent bare ID can be a wrapped measurement. Look at its own
+    # paragraph, including a wrapped bold label, to decide whether it
+    # starts a feature or stays in the preceding bullet.
+    candidates = [
+        index for index, line in enumerate(lines)
+        if _BULLET_RE.match(line) or _ENTRY_RE.match(line)
+    ]
     numbered = {}
-    bullets = {}
-    bullet_numbers = {}
+    bullet_starts = set()
     content_indent = None
-
-    for index, line in enumerate(lines):
-        expanded = line.expandtabs(4)
-        indent = len(expanded) - len(expanded.lstrip(" "))
+    for start, stop in pairwise([*candidates, len(lines)]):
+        line = lines[start].expandtabs(4)
+        indent = len(line) - len(line.lstrip(" "))
         if content_indent is not None and indent >= content_indent:
             continue
 
         bullet = _BULLET_RE.match(line)
         if bullet:
-            content_indent = len(line[: bullet.start("rest")].expandtabs(4))
-            # Fold the opening paragraph before reading the ID or label.
-            # Nested blocks and later paragraphs keep their physical lines.
-            paragraph, after_opening = _bullet_paragraph(
-                lines, index,
-                bare_entry_indent=content_indent if numbered else None,
-            )
+            content_indent = bullet.start("rest")
+            bullet_starts.add(start)
+            continue
+
+        entry = _ENTRY_RE.match(lines[start])
+        after_opening = start + 1
+        if bullet_starts and not numbered:
+            paragraph, after_opening = _opening_paragraph(lines, start, stop)
+            entry = _ENTRY_RE.match(paragraph)
+            continues_bullet = bool(lines[start - 1].strip())
+            if not _explicit_intake_number(entry, mixed=continues_bullet):
+                continue
+        numbered[start] = (entry, after_opening)
+        content_indent = None
+
+    bullets = {}
+    bullet_numbers = {}
+    boundaries = sorted([*numbered, *bullet_starts, len(lines)])
+    for start, stop in pairwise(boundaries):
+        if start in bullet_starts:
+            paragraph, end = _opening_paragraph(lines, start, stop)
             bullet = _BULLET_RE.match(paragraph)
-            bullets[index] = (bullet, after_opening)
+            bullets[start] = (bullet, end)
             entry = _ENTRY_RE.match(bullet["rest"])
             if entry and (
-                not heading["key"] or _explicit_intake_number(entry)
+                not heading["key"]
+                or _explicit_intake_number(entry, mixed=False)
             ):
-                bullet_numbers[index] = (entry, after_opening)
-        elif (
-            numbered or content_indent is None or not lines[index - 1].strip()
-        ):
-            # A nonblank line can lazily continue an intake list item,
-            # even at column zero. Once bare numbering is established,
-            # supporting bullets do not hide subsequent numbered entries.
-            entry = _ENTRY_RE.match(line)
-            if entry and (
-                not bullets or numbered or _explicit_intake_number(entry)
-            ):
-                content_indent = None
-                numbered[index] = (entry, index + 1)
+                bullet_numbers[start] = (entry, end)
 
-    # A bold unit after a decimal is not sufficient evidence of numbering.
-    # In an intake list, require explicit IDs throughout before treating the
-    # list as numbered; otherwise every top-level bullet is a feature.
-    if not heading["key"] or len(bullet_numbers) == len(bullets):
-        numbered.update(bullet_numbers)
+    mixed = len(bullet_numbers) < len(bullets)
+    for start, (entry, end) in bullet_numbers.items():
+        if (
+            not mixed
+            or not heading["key"]
+            or _explicit_intake_number(entry, mixed=True)
+        ):
+            numbered[start] = (entry, end)
+
     if numbered:
         return _read_entries(lines, numbered, numbered=True)
     return _read_entries(lines, bullets, numbered=False)

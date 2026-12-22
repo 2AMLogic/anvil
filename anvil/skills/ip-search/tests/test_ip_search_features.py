@@ -423,6 +423,69 @@ def test_intake_mixed_numbered_entries_keep_separate_opening_paragraphs():
     ]
 
 
+@pytest.mark.parametrize(
+    ("first_marker", "support_indent", "last_marker"),
+    [("", "  ", ""), ("- ", "", "- ")],
+)
+def test_supporting_bullet_preserves_explicit_intake_ids(
+    first_marker, support_indent, last_marker
+):
+    detail = f"{support_indent}- Clearance keeps the lead stationary."
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"{first_marker}3.1 **Isolation slot.** Decouples the sensor.\n"
+            f"{detail}\n"
+            "- 3.4) Shield ring. Diverts leakage.\n"
+            f"{last_marker}3.7) Offset node. Cancels drift.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Isolation slot", f"Decouples the sensor.\n{detail}"),
+        ("Shield ring", "Diverts leakage."),
+        ("Offset node", "Cancels drift."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "continuation",
+    ["", "\n3.7 mm of clearance.", "\n3.7 **mm**\nclearance: nominal."],
+)
+def test_list_item_followed_by_consecutive_bare_intake_ids(continuation):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.1) Isolation slot. Decouples the sensor.{continuation}\n"
+            "3.4) Shield ring. Diverts leakage.\n"
+            "3.7) Offset node. Cancels drift.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    body = f"Decouples the sensor.{continuation}".replace("\n", " ")
+    assert [(f.label, f.text) for f in feats] == [
+        ("Isolation slot", body),
+        ("Shield ring", "Diverts leakage."),
+        ("Offset node", "Cancels drift."),
+    ]
+
+
+def test_mixed_bullets_keep_an_inline_bold_unit_in_a_feature_sentence():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Excitation network: balances drift.\n"
+            "- 3.7 **mm** clearance limits travel. Decouples the sensor.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Excitation network"),
+        ("3.2", "3.7 **mm** clearance limits travel"),
+    ]
+    assert feats[1].text == "Decouples the sensor."
+
+
 def test_empty_feature_section_falls_back_to_the_title_not_the_document():
     feats = brief_features.parse_features(
         _intake_brief("To be confirmed with the inventor.\n")
