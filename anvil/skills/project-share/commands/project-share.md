@@ -111,7 +111,11 @@ Hard errors at this step: `export.order` naming a slug not in `documents:`;
 (including through a symlink);
 `export.cover_as` colliding with a reserved top-level export-root name —
 the `EXPORT.md` marker, `research/`, or a planned `NN-<slug>/` doc
-directory.
+directory; two distinct source files mapped to the same export path
+(issue #1662) — typically a version-dir `refs/<name>` and a thread-root
+`refs/<name>`, which both land at `NN-<slug>/refs/<name>`. The error
+names the shared destination and every source claiming it, so the author
+chooses which one the recipient gets instead of a copy-over deciding.
 
 Per-doc resolution failures (unstarted thread; a dangling pinned symlink
 with no fallback) are NOT hard errors — they become findings; the other
@@ -187,6 +191,10 @@ the rebuild was refused, verification failed, or any doc failed to resolve
 - `export.cover_as` colliding with the `EXPORT.md` marker, `research/`, or
   a planned `NN-<slug>/` doc directory (issue #757): hard-fail at plan
   time, no writes.
+- Two distinct source files mapped to the same export path (issue #1662)
+  — a version-dir `refs/<name>` and a thread-root `refs/<name>` of the
+  same name: hard-fail at plan time naming the shared destination and
+  both sources, no writes; a previous export is left intact.
 - Non-empty out dir without the `EXPORT.md` marker: refusal, no deletion,
   nonzero exit.
 - Unresolvable doc: finding + nonzero exit; other docs still export.
