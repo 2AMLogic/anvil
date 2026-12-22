@@ -65,7 +65,8 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   through the canonical resolver (`anvil.lib.latest_resolution.resolve_latest`), which tolerates every on-disk shape (pinned symlink, real directory, or walk-to-highest), so an operator's pin is honored.
   `--to` defaults to the highest resolvable version; `--from` defaults
   to the version immediately before it.
-  `resolve_body_file` then locates each version dir's body file
+  `resolve_version_dir` follows each selected version symlink once.
+  `resolve_body_file` then locates each resolved version dir's body file
   (`<slug>.md`, then `<slug>.tex`, then a size-based fallback). A
   single-version thread with no explicit `--from` raises a clean error
   naming the flag to pass, rather than crashing.
@@ -89,13 +90,20 @@ replacement. Each side is tagged with its OWN 1-based line numbers
 
 ### 3. Assemble the overlay(s)
 
-- `versions` mode (unless `--no-review-overlay`): for BOTH resolved
-  version dirs, `lib/overlay.py::load_review_overlay(version_dir)`
-  discovers every `.review`-shaped critic sibling
+- `versions` mode (unless `--no-review-overlay`): discover critics beside
+  the same resolved directory used for each pane's body. The body and
+  review stay on the selected revision even if a version symlink advances
+  during the run. Default selection and an explicit `--to N` of the same
+  revision show the same review (#1645). See the review-sidecar section
+  of `../SKILL.md`. `lib/overlay.py::load_review_overlay(version_dir,
+  body_file)` discovers every `.review`-shaped critic sibling
   (`anvil.lib.critics.discover_critics` / `load_review`) and translates
   scores (skipping unowned/`None` dims) and findings into overlay
-  notes, anchored to a line when `evidence_span` carries one
-  (`<path>:L<start>-L<end>`), else rendered as a document-level note.
+  notes. A note is anchored to a line only when its `evidence_span`
+  (`<path>:L<start>-L<end>`, path relative to the version dir) names
+  `body_file` and its start line has a row in that pane. Other
+  references, including slide and page locators, appear in a
+  document-level note with the supplied span as its location (#1651).
   Non-throwing: a missing sibling or malformed `_review.json` degrades
   to fewer notes, never an exception.
 - `--lint {left,right,both,none}`: for the selected side(s),
@@ -109,7 +117,11 @@ replacement. Each side is tagged with its OWN 1-based line numbers
 ### 4. Render + serve
 
 `anvil.lib.prose_diff.render_html(...)` produces one self-contained
-HTML string (no CDN assets, no `<script>`). Then:
+HTML string (no CDN assets, no `<script>`). Each overlay note is
+rendered exactly once: inline when its pane has a row for the note's
+line, otherwise with that side's document-level notes — so a reference
+that starts past the body's end is listed there with its span rather
+than dropped (#1651). Then:
 
 - Default (interactive): `lib/server.py::build_server` binds `127.0.0.1` on an
   OS-assigned ephemeral port (or `--port`) and

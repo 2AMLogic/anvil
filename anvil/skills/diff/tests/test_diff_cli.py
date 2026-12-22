@@ -14,6 +14,10 @@ Covered:
 - ``files`` mode with ``--out``: the HTML lands at the given path.
 - ``versions`` mode happy path against two real version dirs (with a
   ``.review`` sidecar on the newer one) — exit 0, overlay content present.
+- ``versions`` mode review-note placement (issue #1651): a note is inline
+  only when its evidence span names the displayed body and that line has a
+  row; a span in an included file, or past the body's end, is a
+  document-level note on the same side, shown exactly once with its span.
 - ``deslop`` mode happy path against a real ``emit/`` dir.
 - Missing-file / missing-version error paths: exit 1, diagnostic on
   stderr, nothing written.
@@ -28,6 +32,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -37,6 +42,12 @@ from tempfile import TemporaryDirectory
 _HERE = Path(__file__).resolve().parent
 _LIB_DIR = _HERE.parent / "lib"
 _CLI_PY = _LIB_DIR / "cli.py"
+
+
+_PANE_NOTE_RE = re.compile(
+    r'<li class="note-[^"]+"><strong>\[review:[^\]]+\]</strong>(.*?)</li>',
+    re.DOTALL,
+)
 
 
 def _load_cli():
@@ -199,6 +210,337 @@ class TestCliVersionsMode(unittest.TestCase):
                 rc = cli.main(["versions", td, "acme", "--no-serve"])
             self.assertEqual(rc, 1)
             self.assertTrue(buf_err.getvalue())
+
+
+# Review placements from issue #1651, as ``marker -> evidence_span``. The
+# body is ``paper.tex`` (three lines); it includes ``sections/method.tex``
+# (six lines).
+_SPANS = {
+    "BODY-L3": "paper.tex:L3",
+    "LEADING-SPACE": " paper.tex:L1",
+    "INCLUDED-L2": "sections/method.tex:L2",
+    "INCLUDED-L6": "sections/method.tex:L6",
+    "BODY-PAST-EOF": "paper.tex:L40-L42",
+    "THREAD-ONLY": "alias.tex:L2",
+    "SLIDE": "deck.pdf:slide=7",
+    "PAGE": "paper.pdf:page=2",
+}
+
+
+def _write_paper_version(version_dir: Path, closing: str) -> None:
+    (version_dir / "sections").mkdir(parents=True)
+    (version_dir / "paper.tex").write_text(
+        "\\section{Method}\n\\input{sections/method}\n" + closing + "\n",
+        encoding="utf-8",
+    )
+    (version_dir / "sections" / "method.tex").write_text(
+        "".join(f"Method sentence {n}.\n" for n in range(1, 7)),
+        encoding="utf-8",
+    )
+
+
+def _write_placement_review(critic_dir: Path, spans: dict) -> None:
+    """One scored dimension and one finding per ``marker -> span``."""
+
+    critic_dir.mkdir()
+    payload = {
+        "schema_version": "1",
+        "kind": "judgment",
+        "version_dir": critic_dir.name.rsplit(".", 1)[0],
+        "critic_id": "diff-test",
+        "scores": [
+            {
+                "dimension": f"dim_{n}",
+                "score": 4,
+                "max": 7,
+                "evidence_span": span,
+                "justification": f"SCORE-{marker}",
+            }
+            for n, (marker, span) in enumerate(spans.items(), start=1)
+        ],
+        "findings": [
+            {
+                "severity": "minor",
+                "evidence_span": span,
+                "rationale": f"FINDING-{marker}",
+                "suggested_fix": "Fix it.",
+            }
+            for marker, span in spans.items()
+        ],
+    }
+    (critic_dir / "_review.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+
+
+def _page_regions(page: str) -> dict:
+    """Cut a rendered page into the four places a note can be shown."""
+
+    rail, sep, panes = page.partition('<main class="panes">')
+    assert sep, "page has no panes"
+    left, sep, right = panes.partition('<section class="pane pane-right">')
+    assert sep, "page has no right pane"
+    before, _, after = rail.partition("Document-level notes (after)")
+    return {
+        "rail_before": before,
+        "rail_after": after,
+        "pane_left": left,
+        "pane_right": right,
+    }
+
+
+def _row(pane: str, line: int) -> str:
+    match = re.search(
+        rf'<div class="line[^"]*" data-line="{line}">(.*?)</div>', pane, re.S
+    )
+    assert match, f"pane has no row for line {line}"
+    return match.group(1)
+
+
+class TestCliVersionsReviewNotePlacement(unittest.TestCase):
+    """Issue #1651: place a review note by the file its span names."""
+
+    def _render(self, td: str, *, review_on: str) -> str:
+        thread_dir = Path(td)
+        _write_paper_version(thread_dir / "paper.1", "The closing claim holds.")
+        _write_paper_version(
+            thread_dir / "paper.2", "The closing claim holds broadly."
+        )
+        # Neither a colliding thread-relative path nor a thread-only
+        # alias makes the review's version-relative path name the body.
+        body = thread_dir / review_on / "paper.tex"
+        (body.parent / " paper.tex").write_text("Separate file.\n", encoding="utf-8")
+        (thread_dir / "sections").mkdir()
+        (thread_dir / "sections" / "method.tex").symlink_to(body)
+        (thread_dir / "alias.tex").symlink_to(body)
+        _write_placement_review(thread_dir / f"{review_on}.review", _SPANS)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(
+                [
+                    "versions",
+                    str(thread_dir),
+                    "paper",
+                    "--from",
+                    "1",
+                    "--to",
+                    "2",
+                    "--lint",
+                    "none",
+                    "--no-serve",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        return buf.getvalue()
+
+    def test_numbered_span_is_inline_for_explicit_and_latest_destination(self) -> None:
+        from anvil.lib.latest_resolution import update_latest_symlinks
+
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            _write_paper_version(thread / "paper.1", "First closing.")
+            _write_paper_version(thread / "paper.2", "Revised closing.")
+            _write_placement_review(
+                thread / "paper.2.review", {"NUMBERED": "paper.2/paper.tex:L2-L3"}
+            )
+            update_latest_symlinks(thread, "paper")
+            self.assertTrue((thread / "paper.latest").samefile(thread / "paper.2"))
+            args = ["versions", td, "paper", "--from", "1", "--lint", "none", "--no-serve"]
+            for destination in (["--to", "2"], []):
+                with self.subTest(destination=destination):
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = cli.main([*args, *destination])
+                    self.assertEqual(rc, 0)
+                    page = buf.getvalue()
+                    row = _row(_page_regions(page)["pane_right"], 2)
+                    for note in ("SCORE-NUMBERED", "FINDING-NUMBERED"):
+                        self.assertEqual(page.count(note), 1)
+                        self.assertIn(note, row)
+
+    def test_every_note_is_shown_once_and_only_the_body_anchor_is_inline(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as td:
+            page = self._render(td, review_on="paper.2")
+        regions = _page_regions(page)
+
+        # Scored dimensions and findings follow the same rule.
+        for kind in ("SCORE", "FINDING"):
+            for marker in _SPANS:
+                note = f"{kind}-{marker}"
+                with self.subTest(note=note):
+                    self.assertEqual(page.count(note), 1, "visible exactly once")
+                    if marker == "BODY-L3":
+                        self.assertIn(note, _row(regions["pane_right"], 3))
+                    else:
+                        self.assertIn(note, regions["rail_after"])
+
+        # Nothing sits beside the include directive, or anywhere on the
+        # side that was not reviewed.
+        self.assertNotIn('class="notes"', _row(regions["pane_right"], 2))
+        self.assertNotIn('class="notes"', regions["pane_left"])
+        self.assertNotIn("Document-level notes (before)", page)
+
+        # A note that is not inline keeps its original evidence span --
+        # once for the scored dimension, once for the finding.
+        for marker, span in _SPANS.items():
+            if marker != "BODY-L3":
+                with self.subTest(span=span):
+                    self.assertEqual(regions["rail_after"].count(span), 2)
+
+    def test_notes_stay_on_the_side_of_the_reviewed_version(self) -> None:
+        with TemporaryDirectory() as td:
+            page = self._render(td, review_on="paper.1")
+        regions = _page_regions(page)
+
+        for kind in ("SCORE", "FINDING"):
+            for marker in _SPANS:
+                note = f"{kind}-{marker}"
+                with self.subTest(note=note):
+                    self.assertEqual(page.count(note), 1, "visible exactly once")
+                    if marker == "BODY-L3":
+                        self.assertIn(note, _row(regions["pane_left"], 3))
+                    else:
+                        self.assertIn(note, regions["rail_before"])
+
+        self.assertNotIn('class="notes"', regions["pane_right"])
+        self.assertNotIn("Document-level notes (after)", page)
+
+
+def _write_review(critic_dir: Path, version_dir: str) -> None:
+    critic_dir.mkdir(parents=True, exist_ok=True)
+    (critic_dir / "_review.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "kind": "judgment",
+                "version_dir": version_dir,
+                "critic_id": "diff-test",
+                "scores": [
+                    {
+                        "dimension": "9_rhetorical_economy",
+                        "score": 6,
+                        "max": 7,
+                        "evidence_span": "acme.md:L1",
+                        "justification": f"Reviewed {version_dir}.",
+                    }
+                ],
+                "findings": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _make_thread(thread_dir: Path, revisions: int, reviewed: tuple) -> None:
+    for n in range(1, revisions + 1):
+        version_dir = thread_dir / f"acme.{n}"
+        version_dir.mkdir()
+        (version_dir / "acme.md").write_text(
+            f"Revision {n} opening line.\nSecond line.\n", encoding="utf-8"
+        )
+        if n in reviewed:
+            _write_review(thread_dir / f"acme.{n}.review", f"acme.{n}")
+
+
+def _render_versions(thread_dir: Path, *extra: str) -> str:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = cli.main(
+            ["versions", str(thread_dir), "acme", "--no-serve", "--lint", "none", *extra]
+        )
+    assert rc == 0
+    return buf.getvalue()
+
+
+def _note(version_dir: str) -> str:
+    return f" 9_rhetorical_economy: 6/7 -- Reviewed {version_dir}."
+
+
+def _pane_notes(html: str) -> dict:
+    """Map each pane (``left``/``right``) to the review notes rendered in it."""
+
+    regions = _page_regions(html)
+    return {
+        side: _PANE_NOTE_RE.findall(regions[f"pane_{side}"])
+        for side in ("left", "right")
+    }
+
+
+class TestCliVersionsModeReviewSelection(unittest.TestCase):
+    """A pane shows the review of the revision it displays, however that
+    revision was selected (#1645)."""
+
+    def test_review_alias_behind_body_symlink_is_not_shown(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=3, reviewed=(1, 2))
+            os.symlink("acme.3", thread_dir / "acme.latest")
+            os.symlink("acme.2.review", thread_dir / "acme.latest.review")
+
+            default = _pane_notes(_render_versions(thread_dir))
+            explicit = _pane_notes(_render_versions(thread_dir, "--to", "3"))
+
+            self.assertEqual(default, {"left": [_note("acme.2")], "right": []})
+            self.assertEqual(default, explicit)
+
+    def test_pinned_body_symlink_shows_its_own_review(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=3, reviewed=(2,))
+            os.symlink("acme.2", thread_dir / "acme.latest")
+
+            default = _pane_notes(_render_versions(thread_dir))
+            explicit = _pane_notes(_render_versions(thread_dir, "--to", "2"))
+
+            self.assertEqual(default, {"left": [], "right": [_note("acme.2")]})
+            self.assertEqual(default, explicit)
+
+    def test_advancing_body_symlink_keeps_body_and_review_on_same_revision(self) -> None:
+        from unittest import mock
+
+        from anvil.lib.latest_resolution import update_latest_symlinks
+
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=2, reviewed=(2,))
+            update_latest_symlinks(thread_dir, "acme")
+            new_version = thread_dir / "acme.3"
+            read_text = cli._read_text
+
+            def publish_before_read(path: Path) -> str:
+                if not new_version.exists():
+                    new_version.mkdir()
+                    (new_version / "acme.md").write_text(
+                        "Revision 3 opening line.\nSecond line.\n", encoding="utf-8"
+                    )
+                    update_latest_symlinks(thread_dir, "acme")
+                return read_text(path)
+
+            with mock.patch.object(cli, "_read_text", side_effect=publish_before_read):
+                html = _render_versions(thread_dir)
+
+            self.assertEqual((thread_dir / "acme.latest").resolve(), new_version.resolve())
+            self.assertEqual(_pane_notes(html), {"left": [], "right": [_note("acme.2")]})
+            right_row = _row(_page_regions(html)["pane_right"], 1)
+            right_text = re.sub(r"<[^>]+>", "", right_row)
+            self.assertIn("Revision 2 opening line.", right_text)
+            self.assertNotIn("Revision 3 opening line.", right_text)
+
+    def test_real_latest_directory_keeps_discovery_beside_it(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            _make_thread(thread_dir, revisions=2, reviewed=())
+            latest = thread_dir / "acme.latest"
+            latest.mkdir()
+            (latest / "acme.md").write_text("Pinned opening line.\n", encoding="utf-8")
+            _write_review(thread_dir / "acme.latest.review", "acme.latest")
+
+            notes = _pane_notes(_render_versions(thread_dir))
+
+            self.assertEqual(notes, {"left": [], "right": [_note("acme.latest")]})
 
 
 class TestCliDeslopMode(unittest.TestCase):

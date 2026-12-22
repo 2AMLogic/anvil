@@ -37,9 +37,9 @@ Detailed contracts, fallbacks, calibration notes, and `_summary.md` field specif
   - `"estimated"`: apply `rubric.md` §"Dim 6 — `cost_basis` calibration" (full weight requires every priced figure captioned as an estimate with a named, internally-consistent basis and correct arithmetic; unsourced figures are NOT a defect).
   - `"none"`: full weight by default; deduct only for stray un-deferred priced claims outside §10 Open Decisions.
 - **Pending-marker gate (step 4l, issue #841)**:
-  - `--body proposal.tex` is required (`proposal.tex` only, not `\input`-ed figure standalones).
+  - `--body proposal.tex` is required to select the entry file. The gate also covers every file it includes, including figure standalones.
   - `pending_dependency` never deducts dimension scores and never forces `advance: false`; `ready = advance AND (step 4l pending gate passed)` holds `REVIEWED` (not `READY`) while active `[PENDING <source>]` markers remain.
-  - Manual fallback when `uv` is unavailable: scan `proposal.tex` for `[PENDING <source>]` / `[PENDING: <source>]` (never bare `[PENDING]`), list in `verdict.md` without fabricating values, and log fallback in `comments.md`.
+  - When `uv` is unavailable, start at `proposal.tex` and follow each active `\input` or `\include` recursively in reading order, including the brace-less `\input` form. Default to `.tex` and try the entry directory first, then the including directory. Visit each resolved file once and ignore commented-out includes. Scan for `[PENDING <source>]` and `[PENDING: <source>]` outside code spans, fenced examples, and LaTeX comments. A bare `[PENDING]` has no source and does not gate. A `pending_marker` lint-disable directive covers its line and the immediately following line in the same file. List each active marker with its file and line in `verdict.md`, hold the terminal gate, and record the fallback in `comments.md`.
 
 ## `_summary.md` field contracts & `## Rubric version transition` (step 9b)
 

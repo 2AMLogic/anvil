@@ -78,13 +78,19 @@ anvil's own signals**, so "read the review JSON, then find the paragraph
 it means" becomes one screen:
 
 - **`.review/` sidecar** (`versions` mode only, unless `--no-review-overlay`):
-  every critic sibling of each version dir (`anvil.lib.critics
+  every critic sibling of each displayed revision (`anvil.lib.critics
   .discover_critics` / `load_review`) is translated into per-dimension
-  score notes and per-finding notes. A note anchors to a line when the
-  critic's `evidence_span` carries one (the documented
-  `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`);
-  otherwise it renders as a document-level note in an "unanchored"
-  rail at the top of the page.
+  score notes and per-finding notes. When a `.latest` symlink selects a
+  revision, each pane uses its numbered target for both the body and
+  critic discovery. The body and review stay on the selected revision
+  even if the symlink advances during the run (#1645).
+  A note sits inline on a line only when the critic's `evidence_span` (the documented
+  `<path>:L<start>-L<end>` format — see `anvil/lib/review_schema.py`)
+  names the body file that pane displays and that pane has a row for
+  the start line. Every other note renders once as a document-level
+  note on its own side at the top of the page. It keeps the original
+  evidence span, including references to included files, lines past
+  the body's end, slides, and PDF pages (#1651).
 - **`rhetoric_lint`** (`--lint {left,right,both,none}`, default
   `right`): runs the deterministic `anvil.lib.rhetoric_lint` pass over
   the selected side(s) and renders each finding inline on the line it
@@ -170,14 +176,17 @@ pattern). Files (per the #58 distinct-filename convention):
   discipline.
 - `anvil/skills/diff/tests/test_diff_sources.py` — body-file resolution,
   version enumeration, version-pair resolution (including the pinned
-  `.latest` symlink case), deslop-pair resolution.
+  `.latest` symlink case), resolution of a selected version symlink,
+  deslop-pair resolution.
 - `anvil/skills/diff/tests/test_diff_overlay.py` — review-sidecar
-  translation (scores + findings, evidence_span line-anchoring, missing/
-  malformed-sidecar graceful degradation), rhetoric-lint translation.
+  translation (scores + findings, evidence_span line-anchoring only for
+  a span that names the displayed body, missing/malformed-sidecar
+  graceful degradation), rhetoric-lint translation.
 - `anvil/skills/diff/tests/test_diff_server.py` — loopback bind + real
   ephemeral-port fetch (200 + body match), `serve_until_interrupt`'s
   print-then-close contract.
 - `anvil/skills/diff/tests/test_diff_cli.py` — all three modes end to
-  end, stdlib-only module-level imports, error paths.
+  end, stdlib-only module-level imports, error paths, and review selection
+  with default and explicit revisions or a symlink that advances during a run.
 - `anvil/skills/diff/tests/test_diff_readonly.py` — SHA-256 zero-mutation
   contract across all three modes and explicit `--out` handling.

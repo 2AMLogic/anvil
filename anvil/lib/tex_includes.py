@@ -40,6 +40,20 @@ Resolver behavior (each verified explicitly in ``tests/lib/test_tex_includes.py`
 - Cycle guard: two files ``\input``-ing each other (malformed but possible)
   do NOT infinite-loop — visited real paths are tracked.
 
+Reading order and source lines (issue #1634)
+---------------------------------------------
+
+``ResolvedTex.body`` joins whole files end to end, master first. That is
+enough to find a quote, but it is not the order a reader meets the text
+in: master text that follows an ``\input`` lands ahead of the included
+section, and a line number in the joined text names no file.
+:func:`flatten_tex_inputs` is the walk for a check that depends on either.
+It expands each ``\input``/``\include`` where it stands, under the same
+rules as above, and maps character offsets back to source files and lines.
+``numeric_consistency.py`` and ``pending_marker.py`` scan that text, so a
+section file is compared against its neighbours and a finding cites
+the file it is in.
+
 The module is pure-stdlib (no third-party deps), mirroring
 ``numeric_consistency.py``'s subprocess-free posture.
 """
@@ -48,9 +62,10 @@ from __future__ import annotations
 
 import re
 import sys
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -95,23 +110,27 @@ _BRACED_INCLUDE_RE = re.compile(r"\\(?:input|include)\s*\{([^}]*)\}")
 _BARE_INPUT_RE = re.compile(r"\\input(?!\s*\{)\s+([^\s%{}]+)")
 
 
-def _extract_targets(text: str) -> List[str]:
-    """Return the raw ``\\input``/``\\include`` target strings in document order.
+def _include_spans(text: str) -> List[Tuple[int, int, str]]:
+    """Return ``(start, end, target)`` for each include command, in document order.
 
-    Comments are masked first so a commented-out include is invisible.
+    ``start``/``end`` are the command's offsets in ``text``. Comments are
+    masked first so a commented-out include is invisible; masking keeps
+    offsets, so the spans index the original text.
     """
     masked = _strip_latex_comments(text)
-    hits: List[tuple[int, str]] = []
-    for m in _BRACED_INCLUDE_RE.finditer(masked):
-        target = m.group(1).strip()
-        if target:
-            hits.append((m.start(), target))
-    for m in _BARE_INPUT_RE.finditer(masked):
-        target = m.group(1).strip()
-        if target:
-            hits.append((m.start(), target))
-    hits.sort(key=lambda pair: pair[0])
-    return [target for _, target in hits]
+    hits: List[Tuple[int, int, str]] = []
+    for pattern in (_BRACED_INCLUDE_RE, _BARE_INPUT_RE):
+        for m in pattern.finditer(masked):
+            target = m.group(1).strip()
+            if target:
+                hits.append((m.start(), m.end(), target))
+    hits.sort(key=lambda hit: hit[0])
+    return hits
+
+
+def _extract_targets(text: str) -> List[str]:
+    """Return the raw ``\\input``/``\\include`` target strings in document order."""
+    return [target for _start, _end, target in _include_spans(text)]
 
 
 def _candidate_paths(target: str, including_dir: Path, job_dir: Path) -> List[Path]:
@@ -248,6 +267,183 @@ def resolve_tex_inputs(
 
 
 # ---------------------------------------------------------------------------
+# Reading-order flattening with a source map (issue #1634)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SourceLine:
+    """Where one line of a flattened document came from."""
+
+    path: Path
+    """The resolved file the line was read from."""
+
+    lineno: int
+    """Its 1-based line number in that file."""
+
+
+@dataclass
+class FlattenedTex:
+    r"""A master ``.tex`` file with every ``\input``/``\include`` expanded in place.
+
+    Attributes:
+        text: The document in reading order. Each expanded include command
+            is replaced by its file's lines; a command that is not expanded
+            (missing target, or a file already expanded earlier) is left as
+            written. With nothing to expand, ``text`` is the master's text
+            unchanged.
+        starts, origins: Each source-line fragment begins at a character
+            offset in ``starts`` and comes from the corresponding ``origins``
+            entry. One output line can contain fragments from several files.
+        files: The files read, master first, in first-seen order — the
+            same list as :attr:`ResolvedTex.files`.
+        missing: Dangling includes, as in :attr:`ResolvedTex.missing`.
+        sources: The raw text of each file in ``files``.
+    """
+
+    text: str = ""
+    starts: List[int] = field(default_factory=list)
+    origins: List[SourceLine] = field(default_factory=list)
+    files: List[Path] = field(default_factory=list)
+    missing: List[tuple] = field(default_factory=list)
+    sources: Dict[Path, str] = field(default_factory=dict)
+
+    def origin_at(self, offset: int) -> SourceLine:
+        """File and 1-based line containing the character at ``offset``."""
+        if not 0 <= offset < len(self.text):
+            raise IndexError(offset)
+        return self.origins[bisect_right(self.starts, offset) - 1]
+
+    def selected_lines(self, select: Callable[[str], Iterable[int]]) -> frozenset:
+        """Apply a line selector independently to each original file."""
+        return frozenset(
+            SourceLine(path, line)
+            for path, text in self.sources.items()
+            for line in select(text)
+        )
+
+
+def flatten_tex_inputs(
+    master: Path,
+    *,
+    encoding: str = "utf-8",
+) -> FlattenedTex:
+    r"""Expand a master ``.tex`` file's ``\input``/``\include`` tree in reading order.
+
+    Follows the same rules as :func:`resolve_tex_inputs` — ``.tex``
+    defaulting, job-directory then including-directory lookup, comment
+    awareness, one expansion per file — and reads the same files. Where
+    that function returns whole files end to end, this one puts each
+    child's lines at its include command and records every line's file
+    and line number.
+
+    Lines are split on ``"\n"`` only. A child's final newline ends its
+    last line and adds no blank line; blank lines inside it are kept, so
+    its paragraph breaks survive. An include command alone on its line
+    leaves no line behind.
+
+    Args:
+        master: Path to the master file (e.g. ``<thread>.{N}/main.tex``).
+        encoding: Text encoding for reads (default ``utf-8``).
+
+    Raises:
+        FileNotFoundError: only when ``master`` itself does not exist. A
+        missing CHILD is surfaced in ``missing``, never raised.
+    """
+    master = Path(master).resolve()
+    if not master.is_file():
+        raise FileNotFoundError(
+            f"tex_includes: master file {master!s} does not exist."
+        )
+
+    result = FlattenedTex()
+    job_dir = master.parent
+    visited: set = {master}
+    pieces: List[str] = []
+    # Include the newline in the preceding source line. Do not split on
+    # other whitespace, which the scanners count as part of the line.
+    source_line = re.compile(r"[^\n]*\n|[^\n]+")
+    line_end = re.compile(r"[ \t]*(?:\n|\Z)")
+
+    def emit(real: Path, text: str, start: int, end: int) -> None:
+        lineno = text.count("\n", 0, start) + 1
+        for match in source_line.finditer(text, start, end):
+            piece = match.group()
+            # A comment at the start of a source fragment must stay a
+            # comment. Check the actual emitted neighbours, including
+            # adjacent or nested includes, before a trailing backslash
+            # turns the following percent delimiter into an escaped \%.
+            if piece.startswith("%") and pieces and pieces[-1].endswith("\\"):
+                pieces[-1] += "\n"
+            pieces.append(piece)
+            result.origins.append(SourceLine(real, lineno))
+            lineno += 1
+
+    def walk(real: Path, text: str) -> None:
+        result.files.append(real)
+        result.sources[real] = text
+        cursor = 0
+        for start, end, target in _include_spans(text):
+            candidates = _candidate_paths(target, real.parent, job_dir)
+            hit = next((c for c in candidates if c.is_file()), None)
+            if hit is None:
+                result.missing.append((target, str(real)))
+                continue
+            child = hit.resolve()
+            if child in visited:
+                # Expanded once already (a repeat or a cycle): the command
+                # stays as written.
+                continue
+            visited.add(child)
+            try:
+                child_text = child.read_text(encoding=encoding)
+            except OSError:
+                result.missing.append((str(child), str(hit)))
+                continue
+            line_start = text.rfind("\n", 0, start) + 1
+            tail = line_end.match(text, end)
+            standalone = (
+                tail is not None and line_start >= cursor and not text[line_start:start].strip()
+            )
+            emit(real, text, cursor, line_start if standalone else max(cursor, start))
+            first_piece = len(pieces)
+            walk(child, child_text)
+            cursor = max(cursor, end)  # brace-less and braced spans can overlap
+            if standalone:
+                cursor = tail.end()
+                # A standalone command lends its newline to an unterminated
+                # child. An empty child leaves no line, and a terminated
+                # child already supplies its own newline.
+                if (
+                    len(pieces) > first_piece
+                    and not pieces[-1].endswith("\n")
+                    and text[end:cursor].endswith("\n")
+                ):
+                    emit(real, text, cursor - 1, cursor)
+            elif len(pieces) > first_piece:
+                # At an inline boundary retain adjoining tokens and keep a
+                # child's last comment from swallowing the parent's suffix.
+                last = pieces[-1]
+                next_char = text[end:end + 1]
+                if next_char == "\n" and last.endswith("\n"):
+                    pieces[-1] = last[:-1]
+                elif _LATEX_COMMENT_RE.search(last):
+                    if next_char and next_char != "\n" and not last.endswith("\n"):
+                        pieces[-1] += "\n"
+                elif next_char.isspace() and last.strip() and last.endswith("\n"):
+                    pieces[-1] = last[:-1]
+        emit(real, text, cursor, len(text))
+
+    walk(master, master.read_text(encoding=encoding))
+    offset = 0
+    for piece in pieces:
+        result.starts.append(offset)
+        offset += len(piece)
+    result.text = "".join(pieces)
+    return result
+
+
+# ---------------------------------------------------------------------------
 # CLI entry-point
 # ---------------------------------------------------------------------------
 
@@ -307,6 +503,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 __all__ = [
     "ResolvedTex",
     "resolve_tex_inputs",
+    "SourceLine",
+    "FlattenedTex",
+    "flatten_tex_inputs",
     "main",
 ]
 
