@@ -25,9 +25,14 @@ measurement, or a wrapped sentence — is not an ID, so a list without IDs
 is read from its top-level bullets, numbered ``3.1``/``3.2``/... in
 document order — the ids ``ip-uspto`` itself cites a brief's features
 by. In an intake bullet, a leading measurement is part of the text.
-Neighbouring numbered entries help distinguish an ID such as "3.4 pH
-compensation" from a measurement or a decimal at the beginning of a
-wrapped line. The heading's spelling never decides between the two.
+What follows the decimal tells the two apart: a label opens with a
+capitalised word ("3.4 Isolation slot"), a unit is lower case or a
+symbol ("3.5 ms", "3.3 V"). Two such labels establish the numbering, and
+neighbouring numbered entries then help distinguish an ID such as "3.4
+pH compensation" from a measurement or a decimal at the beginning of a
+wrapped line. Where neither reading is established, every bullet stays a
+feature with its text whole. The heading's spelling never decides
+between the two.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -327,6 +332,17 @@ def _numbered_sentence_label(rest: str) -> bool:
     return bool(label and not _LABEL_COLON_RE.search(label))
 
 
+def _label_led(text: str) -> bool:
+    """Whether the text after a decimal opens like a label, not a unit.
+
+    A unit follows its number in lower case ("ms", "dB", "mm-wide") or as
+    a symbol ("V", "GHz"). A label opens with a capitalised word, bold or
+    not, so the test does not depend on a complete list of units.
+    """
+    text = text.lstrip("*")
+    return text[:1].isupper() and not _UNIT_RE.match(text)
+
+
 def _explicit_intake_number(
     entry: re.Match, *, mixed: bool, numbered_inventory: bool = False
 ) -> bool:
@@ -399,8 +415,8 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
     plain_numbered_heading = False
     plain_numbered_ids = set()
     plain_label_without_unit = False
+    label_led_ids = set()
     labelled_unnumbered_bullet = False
-    unnumbered_bullets = 0
     ambiguous_bare = {}
     content_indent = None
     for start, stop in pairwise([*candidates, len(lines)]):
@@ -421,7 +437,12 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             if entry and entry["ident"].startswith("3."):
                 if _explicit_intake_number(entry, mixed=True):
                     marked_bullet = True
-                elif _numbered_sentence_label(entry["rest"]):
+                    continue
+                if _label_led(entry["rest"]) and _explicit_intake_number(
+                    entry, mixed=False, numbered_inventory=True
+                ):
+                    label_led_ids.add(entry["ident"])
+                if _numbered_sentence_label(entry["rest"]):
                     plain_numbered_ids.add(entry["ident"])
                     plain_numbered_heading |= _explicit_intake_number(
                         entry, mixed=False
@@ -429,12 +450,8 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                     plain_label_without_unit |= not _UNIT_RE.match(
                         entry["rest"]
                     )
-            else:
-                label, _ = _split_text(rest, colon_label=True)
-                labelled_unnumbered_bullet |= bool(label)
-                # A bullet with no section-3 decimal can be a note on a
-                # numbered item, whatever its own label looks like.
-                unnumbered_bullets += 1
+            elif _split_text(rest, colon_label=True)[0]:
+                labelled_unnumbered_bullet = True
             continue
 
         entry = _ENTRY_RE.match(lines[start])
@@ -458,16 +475,19 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
         numbered[start] = (entry, after_opening)
         content_indent = None
 
-    # Distinct sentence-labelled IDs corroborate each other across the
-    # list's unnumbered bullets, labelled or not. Unit-shaped labels alone
-    # cannot establish numbering.
+    # Two distinct label-led IDs corroborate each other, so the list's
+    # other bullets are notes on them, labelled or not. A decimal followed
+    # by a unit establishes nothing: that bullet keeps its measurement and
+    # its neighbours stay features. A list numbered throughout needs only
+    # distinct IDs and one label outside the unit symbols.
     consistently_numbered = (
         len(plain_numbered_ids) > 1
-        and len(plain_numbered_ids) + unnumbered_bullets == len(bullet_starts)
+        and len(plain_numbered_ids) == len(bullet_starts)
         and plain_label_without_unit
     )
     numbered_inventory = (
         bool(numbered) or marked_bullet or consistently_numbered
+        or len(label_led_ids) > 1
         or (plain_numbered_heading and not labelled_unnumbered_bullet)
     )
     if numbered_inventory:
@@ -487,10 +507,17 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             ):
                 bullet_numbers[start] = (entry, end)
 
+    # Among unnumbered bullets, an established inventory keeps the ID of
+    # every label-led bullet, however its label is punctuated: a bold
+    # label run into its sentence, a colon label, an acronym.
     mixed = len(bullet_numbers) < len(bullets)
     for start, (entry, end) in bullet_numbers.items():
-        if not mixed or _explicit_intake_number(
-            entry, mixed=True, numbered_inventory=numbered_inventory
+        if (
+            not mixed
+            or (numbered_inventory and _label_led(entry["rest"]))
+            or _explicit_intake_number(
+                entry, mixed=True, numbered_inventory=numbered_inventory
+            )
         ):
             numbered[start] = (entry, end)
 

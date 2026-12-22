@@ -378,6 +378,130 @@ def test_labelled_bullet_between_measurement_labels_stays_a_feature(heading):
     ]
 
 
+# Units the symbol list does not name: lower case, or joined to a word.
+_UNLISTED_UNITS = ("ms", "dB", "psi", "mm-wide", "mm-deep")
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("first_unit", ["VDC", "mm-wide"])
+@pytest.mark.parametrize("last_unit", ["mA", *_UNLISTED_UNITS])
+@pytest.mark.parametrize(
+    ("neighbour", "neighbour_label", "neighbour_text"),
+    [
+        ("Shield ring: diverts leakage.", "Shield ring", "diverts leakage."),
+        (
+            "Clearance is measured at room temperature.",
+            "",
+            "Clearance is measured at room temperature.",
+        ),
+    ],
+)
+def test_measurement_labels_leave_their_neighbour_a_feature(
+    heading, first_unit, last_unit, neighbour, neighbour_label, neighbour_text
+):
+    """Two decimals followed by units are measurements, not numbering."""
+
+    first = f"3.3 {first_unit} isolation switch"
+    last = f"3.5 {last_unit} sampling window"
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- {first}. Disconnects the sensor.\n"
+            f"- {neighbour}\n"
+            f"- {last}. Averages the bridge output.\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        ("3.1", first, "Disconnects the sensor."),
+        ("3.2", neighbour_label, neighbour_text),
+        ("3.3", last, "Averages the bridge output."),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+# An explicit feature whose label is not a plain "Label. Body" sentence:
+# the entry's text, then the label and the body the parser reads from it.
+_LABEL_FORMS = (
+    ("**{}** decouples the sensor.", "{}", "decouples the sensor."),
+    ("{}: decouples the sensor.", "", "{}: decouples the sensor."),
+    ("{} decouples the sensor.", "", "{} decouples the sensor."),
+)
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(("entry", "label", "body"), _LABEL_FORMS)
+@pytest.mark.parametrize(
+    ("first_label", "last_label"),
+    [("Isolation slot", "Shield ring"), ("ADC input", "DAC output")],
+)
+@pytest.mark.parametrize(
+    "note",
+    ["- Clearance is measured at room temperature.", *_LABELLED_NOTES[:2]],
+)
+def test_explicit_features_keep_ids_whatever_form_their_label_takes(
+    heading, entry, label, body, first_label, last_label, note
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.4 {entry.format(first_label)}\n"
+            f"{note}\n"
+            f"- 3.7 {entry.format(last_label)}\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        (
+            "3.4",
+            label.format(first_label),
+            f"{body.format(first_label)}\n{note}",
+        ),
+        ("3.7", label.format(last_label), body.format(last_label)),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.4", "3.7", "union"
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize(
+    ("entry", "label", "body"),
+    [
+        (
+            "**Shield ring** diverts leakage.",
+            "Shield ring",
+            "diverts leakage.",
+        ),
+        (
+            "DAC output: drives the trim node.",
+            "",
+            "DAC output: drives the trim node.",
+        ),
+    ],
+)
+def test_established_inventory_keeps_a_label_led_bullet_after_a_note(
+    heading, entry, label, body
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- 3.1 **Isolation slot.** Decouples the sensor.\n"
+            "- Clearance is measured at room temperature.\n"
+            f"- 3.4 {entry}\n",
+            heading,
+        )
+    )
+    assert [(f.ident, f.label, f.text) for f in feats] == [
+        (
+            "3.1",
+            "Isolation slot",
+            "Decouples the sensor.\n"
+            "- Clearance is measured at room temperature.",
+        ),
+        ("3.4", label, body),
+    ]
+
+
 def test_intake_bullet_label_runs_to_the_first_colon():
     feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
     assert feats[0].text == (
