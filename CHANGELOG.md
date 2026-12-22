@@ -152,6 +152,8 @@
 
 ### Removed
 
+- Removed the source-checkout `html` extra (#1673). If you used `.[html]` for memo PDF rendering, install WeasyPrint separately with `pip install weasyprint` on Python <3.14 and make sure `weasyprint` is on your `PATH`.
+
 - **The deck and slides `marp_lint` re-export shims (#1620).** `anvil/skills/deck/lib/marp_lint.py` and `anvil/skills/slides/lib/marp_lint.py` are gone. They were thin re-exports left behind when the Marp overflow lint moved to `anvil/lib/marp_lint.py` (#318), and nothing in Anvil imported either path: every deck and slides command, the deck `lib/` modules and the tests already use `anvil.lib.marp_lint`, which exposes the same objects. **Breaking for consumer scripts that imported a shim:** the installer mirrors each skill's `lib/` into the importable package, so `anvil.skills.deck.lib.marp_lint` and `anvil.skills.slides.lib.marp_lint` resolved in a consumer install until now and raise `ImportError` after the next install. Replace either with `from anvil.lib.marp_lint import …`. The shared module exports the same public names and three the slides shim lacked — `ThemeCapacityContract`, `geometry_from_theme_contract` and `geometry_from_theme_css` (#1151). The lint itself, its fixtures and its behaviour are unchanged.
 
 ### Fixed
