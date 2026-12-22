@@ -22,10 +22,15 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from typing import Optional
+
+import pytest
 
 from anvil.lib.prose_diff import (
+    FileDiff,
     OverlayNote,
     diff_prose,
+    render_files_html,
     render_html,
 )
 
@@ -258,6 +263,257 @@ def test_render_html_no_overlay_degrades_gracefully() -> None:
     page = render_html(result)  # no overlay at all
     assert "<!DOCTYPE html>" in page
     assert "Document-level notes" not in page
+
+
+# ---------------------------------------------------------------------------
+# Multi-file pages (issue #1663)
+# ---------------------------------------------------------------------------
+
+
+_IDENTICAL = "identical — no differences"
+
+
+def _file(left: str, right: str, path: Optional[str] = None, **kwargs) -> FileDiff:
+    return FileDiff(result=diff_prose(left, right), path=path, **kwargs)
+
+
+def _blocks(page: str) -> list:
+    """The per-file ``<main class="panes">`` blocks of a multi-file page."""
+
+    return page.split('<main class="panes')[1:]
+
+
+def test_render_files_html_names_each_file_and_marks_the_changed_one() -> None:
+    page = render_files_html(
+        [
+            _file("\\documentclass{article}\n", "\\documentclass{article}\n", "main.tex"),
+            _file(
+                "The result is provisional.\n",
+                "The result is confirmed.\n",
+                "sections/results.tex",
+            ),
+        ],
+        left_label="acme.1",
+        right_label="acme.2",
+    )
+
+    assert (
+        '<h2 class="file">main.tex<span class="status">unchanged</span></h2>' in page
+    )
+    assert (
+        '<h2 class="file">sections/results.tex<span class="status">changed</span>'
+        "</h2>" in page
+    )
+    main_block, results_block = _blocks(page)
+    assert "<del>" not in main_block and "<ins>" not in main_block
+    assert re.search(
+        r"<del>[^<]*provisional", results_block.split('pane-left">')[1]
+    )
+    assert re.search(
+        r"<ins>[^<]*confirmed", results_block.split('pane-right">')[1]
+    )
+    assert _IDENTICAL not in page
+    assert "2 files compared, 1 changed" in page
+
+
+def test_render_files_html_keeps_line_numbers_local_to_each_file() -> None:
+    page = render_files_html(
+        [
+            _file("a\nb\nc\nd\ne\n", "a\nb\nc\nd\ne\n", "main.tex"),
+            _file("x\ny\n", "x\nz\n", "sections/late.tex"),
+        ]
+    )
+
+    first, second = _blocks(page)
+    # Each pane numbers its own file from 1: the late edit is line 2 of
+    # its file, not line 7 of a concatenation.
+    assert re.findall(r'data-line="(\d+)"', first) == [str(n) for n in range(1, 6)] * 2
+    assert re.findall(r'data-line="(\d+)"', second) == ["1", "2", "1", "2"]
+    assert 'class="line changed" data-line="2"' in second.split('pane-right">')[1]
+
+
+def test_render_files_html_one_file_is_the_single_file_page() -> None:
+    result = diff_prose("hello world\n", "hello there\n")
+    overlay = [OverlayNote(line=1, severity="warning", message="note", source="test")]
+
+    page = render_files_html(
+        [FileDiff(result, right_overlay=overlay)], left_label="v1", right_label="v2"
+    )
+
+    assert page == render_html(
+        result, left_label="v1", right_label="v2", right_overlay=overlay
+    )
+    assert 'class="file"' not in page
+    assert "word-level diff (side-by-side)" in page
+    # A lone TeX master is the same page: one file needs no heading.
+    named = render_files_html([FileDiff(result, path="main.tex")])
+    assert named == render_html(result)
+
+
+def test_render_files_html_verdict_covers_every_file() -> None:
+    same = "same text\n"
+    both_identical = [
+        _file(same, same, "main.tex"),
+        _file(same, same, "sections/results.tex"),
+    ]
+
+    identical_page = render_files_html(both_identical)
+    assert _IDENTICAL in identical_page
+    assert "2 files compared" in identical_page
+    assert not re.search(r"<del>|<ins>", identical_page)
+
+    edited_page = render_files_html(
+        [both_identical[0], _file(same, "edited\n", "sections/results.tex")]
+    )
+    assert _IDENTICAL not in edited_page
+
+
+def test_render_files_html_unread_sources_withhold_the_identical_verdict() -> None:
+    unread = ["sections/results, included from main.tex, not found on this side"]
+    sections = [_file("same\n", "same\n", "main.tex")]
+
+    left_page = render_files_html(sections, left_unread=unread)
+    assert _IDENTICAL not in left_page
+    assert "comparison incomplete" in left_page
+    assert "Sources not compared (before)" in left_page
+    assert "Sources not compared (after)" not in left_page
+    assert unread[0] in left_page
+
+    right_page = render_files_html(sections, right_unread=unread)
+    assert "Sources not compared (after)" in right_page
+    assert "Sources not compared (before)" not in right_page
+
+    complete_page = render_files_html(sections)
+    assert _IDENTICAL in complete_page
+    assert "Sources not compared" not in complete_page
+
+
+def test_render_files_html_unread_sources_qualify_a_differring_page() -> None:
+    page = render_files_html(
+        [_file("old\n", "new\n", "main.tex")], right_unread=["sections/gone"]
+    )
+
+    assert "word-level diff (side-by-side)" in page
+    assert "comparison incomplete" in page
+
+
+def test_render_files_html_names_a_file_missing_on_one_side() -> None:
+    page = render_files_html(
+        [
+            _file("same\n", "same\n", "main.tex"),
+            FileDiff(
+                diff_prose("", "new section\n"), "sections/new.tex", left_present=False
+            ),
+        ]
+    )
+
+    added = _blocks(page)[1]
+    assert (
+        '<h2 class="file">sections/new.tex<span class="status">added</span></h2>'
+        in added
+    )
+    left_pane, right_pane = added.split('pane-left">')[1].split('pane-right">')
+    assert "not present on this side" in left_pane
+    assert "<ins>new" not in left_pane
+    assert "not present on this side" not in right_pane
+    assert "<ins>new" in right_pane
+
+    removed = render_files_html(
+        [
+            _file("same\n", "same\n", "main.tex"),
+            FileDiff(
+                diff_prose("old section\n", ""), "sections/old.tex", right_present=False
+            ),
+        ]
+    )
+    removed_block = _blocks(removed)[1]
+    assert (
+        '<h2 class="file">sections/old.tex<span class="status">removed</span></h2>'
+        in removed_block
+    )
+    left_pane, right_pane = removed_block.split('pane-left">')[1].split('pane-right">')
+    assert "not present on this side" not in left_pane
+    assert "<del>old" in left_pane
+    assert "not present on this side" in right_pane
+
+
+def test_render_files_html_an_added_empty_file_is_still_a_difference() -> None:
+    page = render_files_html(
+        [
+            _file("same\n", "same\n", "main.tex"),
+            FileDiff(diff_prose("", ""), "sections/empty.tex", left_present=False),
+        ]
+    )
+
+    assert (
+        '<h2 class="file">sections/empty.tex<span class="status">added</span></h2>'
+        in page
+    )
+    assert "1 changed" in page
+    assert _IDENTICAL not in page
+
+
+def test_render_files_html_anchors_a_note_inside_its_own_file() -> None:
+    note = OverlayNote(line=2, severity="warning", message="weak claim", source="test")
+
+    page = render_files_html(
+        [
+            _file("l1\nl2\n", "l1\nl2\n", "first.tex"),
+            FileDiff(
+                diff_prose("l1\nl2\n", "l1\nl2\n"), "second.tex", right_overlay=[note]
+            ),
+        ]
+    )
+
+    first, second = _blocks(page)
+    assert "weak claim" not in first
+    right_pane = second.split('pane-right">')[1]
+    assert re.search(
+        r'class="line" data-line="2"><span class="ln">2</span>.*weak claim',
+        right_pane,
+        re.DOTALL,
+    )
+
+
+def test_render_files_html_shows_every_unanchored_note_once() -> None:
+    past_end = OverlayNote(line=9, severity="warning", message="past end", source="test")
+    absent = OverlayNote(line=1, severity="info", message="no pane", source="test")
+
+    page = render_files_html(
+        [
+            _file("a\n", "a\n", "main.tex"),
+            FileDiff(
+                diff_prose("gone\n", "new\n"),
+                "added.tex",
+                left_present=False,
+                left_overlay=[absent],
+                right_overlay=[past_end],
+            ),
+        ]
+    )
+
+    assert page.count("past end") == 1
+    assert page.count("no pane") == 1
+    rail = page.split("<main")[0]
+    assert "past end" in rail and "no pane" in rail
+
+
+def test_render_files_html_is_self_contained_and_escapes_paths() -> None:
+    page = render_files_html(
+        [
+            _file("a\n", "a\n", "main.tex"),
+            _file("a\n", "b\n", '<script src="http://x/y">.tex'),
+        ]
+    )
+
+    assert "<script" not in page
+    assert "&lt;script" in page
+    assert not re.search(r'src="https?://', page)
+
+
+def test_render_files_html_without_a_file_is_an_error() -> None:
+    with pytest.raises(ValueError):
+        render_files_html([])
 
 
 # ---------------------------------------------------------------------------
