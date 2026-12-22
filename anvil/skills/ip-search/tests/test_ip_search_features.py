@@ -380,6 +380,49 @@ def test_numbered_entries_in_the_section_take_precedence_over_bullets():
     assert "room temperature" in feats[1].text
 
 
+@pytest.mark.parametrize("indent", ["  ", ""])
+def test_intake_bare_numbered_features_with_supporting_bullets(indent):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 **Split-path network.** Divides bridge excitation.\n"
+            f"{indent}- A separate leg cancels drift.\n"
+            "3.2 **Shield ring.** Diverts leakage.\n"
+            f"{indent}- Grounding it reduces noise.\n"
+            "3.3 **Offset node.** Tracks the dummy bridge.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Split-path network"),
+        ("3.2", "Shield ring"),
+        ("3.3", "Offset node"),
+    ]
+    assert "separate leg" in feats[0].text
+    assert "Grounding" in feats[1].text
+    assert "Grounding" not in feats[0].text
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+def test_intake_mixed_numbered_entries_keep_separate_opening_paragraphs():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 **Split-path network.** Divides bridge excitation.\n"
+            "- 3.4 **Shield ring.** Diverts leakage.\n"
+            "3.7 Offset node. Tracks the dummy bridge.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Split-path network"),
+        ("3.4", "Shield ring"),
+        ("3.7", "Offset node"),
+    ]
+    assert feats[1].text == "Diverts leakage."
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+
+
 def test_empty_feature_section_falls_back_to_the_title_not_the_document():
     feats = brief_features.parse_features(
         _intake_brief("To be confirmed with the inventor.\n")

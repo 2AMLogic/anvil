@@ -294,8 +294,14 @@ def _numbered_starts(lines: List[str]) -> dict[int, tuple[re.Match, int]]:
     }
 
 
-def _bullet_paragraph(lines: List[str], start: int) -> tuple[str, int]:
-    """Return the opening paragraph and the index of the next block."""
+def _bullet_paragraph(
+    lines: List[str], start: int, *, bare_entry_indent: Optional[int] = None
+) -> tuple[str, int]:
+    """Return the opening paragraph and the index of the next block.
+
+    Once bare numbering is established, a numbered entry outside the
+    bullet's content indentation also ends its opening paragraph.
+    """
     parts = [lines[start].rstrip()]
     index = start + 1
     while index < len(lines):
@@ -304,6 +310,11 @@ def _bullet_paragraph(lines: List[str], start: int) -> tuple[str, int]:
             (">", "```", "~~~")
         ):
             break
+        if bare_entry_indent is not None and _ENTRY_RE.match(line):
+            expanded = lines[index].expandtabs(4)
+            indent = len(expanded) - len(expanded.lstrip(" "))
+            if indent < bare_entry_indent:
+                break
         parts.append(line)
         index += 1
     return " ".join(parts), index
@@ -365,7 +376,10 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             content_indent = len(line[: bullet.start("rest")].expandtabs(4))
             # Fold the opening paragraph before reading the ID or label.
             # Nested blocks and later paragraphs keep their physical lines.
-            paragraph, after_opening = _bullet_paragraph(lines, index)
+            paragraph, after_opening = _bullet_paragraph(
+                lines, index,
+                bare_entry_indent=content_indent if numbered else None,
+            )
             bullet = _BULLET_RE.match(paragraph)
             bullets[index] = (bullet, after_opening)
             entry = _ENTRY_RE.match(bullet["rest"])
@@ -373,10 +387,12 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                 not heading["key"] or _explicit_intake_number(entry)
             ):
                 bullet_numbers[index] = (entry, after_opening)
-        elif content_indent is None or not lines[index - 1].strip():
-            # A nonblank line can lazily continue a Markdown list item,
-            # even at column zero. Only consider bare entries outside
-            # the list paragraph.
+        elif (
+            numbered or content_indent is None or not lines[index - 1].strip()
+        ):
+            # A nonblank line can lazily continue an intake list item,
+            # even at column zero. Once bare numbering is established,
+            # supporting bullets do not hide subsequent numbered entries.
             entry = _ENTRY_RE.match(line)
             if entry and (
                 not bullets or numbered or _explicit_intake_number(entry)
