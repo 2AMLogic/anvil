@@ -122,6 +122,39 @@ def test_concurrent_inputs_keep_their_own_diffs(
         assert f"-{src.parent.name} draft\n+{src.parent.name} edited\n" in diff
 
 
+def test_long_same_basename_inputs_both_complete_the_loop(tmp_path: Path) -> None:
+    # The longest stem whose bare thread still fits "<slug>.1.critic".
+    stem = "a" * 246
+    scratch_root = tmp_path / "scratch"
+    results = []
+    for section in ("about", "pricing"):
+        src = tmp_path / section / f"{stem}.md"
+        src.parent.mkdir()
+        src.write_text(f"{section} draft\n", encoding="utf-8")
+        item = ingest.ingest_path(src)
+        thread_dir = orchestrate.init_thread(
+            scratch_root, orchestrate.slugify(item.label)
+        )
+        orchestrate.write_version(thread_dir, 1, item.prose)
+        review = orchestrate.new_review(
+            version_dir_name=orchestrate.version_dir_name(thread_dir, 1),
+            rhetorical_economy=9,
+            voice_adherence=None,
+        )
+        orchestrate.write_critic_review(thread_dir, 1, review)
+        assert orchestrate.aggregate_reviews(thread_dir, 1).total == 9
+        results.append(
+            orchestrate.emit(thread_dir, item, f"{section} edited\n", [])
+        )
+
+    about, pricing = results
+    assert about.thread_dir.name == stem
+    assert pricing.thread_dir.name.endswith("-2")
+    for section, result in zip(("about", "pricing"), results):
+        diff = result.diff_path.read_text(encoding="utf-8")
+        assert f"-{section} draft\n+{section} edited\n" in diff
+
+
 def test_same_stem_different_suffix_inputs_get_separate_threads(tmp_path: Path) -> None:
     md_src = tmp_path / "about.md"
     html_src = tmp_path / "about.html"

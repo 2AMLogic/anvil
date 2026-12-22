@@ -79,7 +79,8 @@ the operator can inspect intermediate iterations.
 `init_thread` never reuses a thread: if `<scratch_root>/<slug>/` already
 exists (an earlier item in this invocation had the same basename, or the
 kept `--scratch` directory holds an earlier run), it returns the next free
-name instead — `<slug>-2`, `<slug>-3`, and so on. Always report the
+name instead — `<slug>-2`, `<slug>-3`, and so on (shortening a very long
+`<slug>` to fit the suffix). Always report the
 `thread_dir` that was returned rather than rebuilding the path from
 `slug`.
 

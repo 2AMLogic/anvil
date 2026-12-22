@@ -97,6 +97,11 @@ DEFAULT_CRITIC_TAG = "critic"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
+# A suffixed thread name must leave room, within the usual 255-byte filename
+# limit, for the longest name derived from it: ``<name>.<n>.critic``. Slugs
+# are ASCII, so characters and bytes are the same count.
+_MAX_SUFFIXED_NAME = 255 - len(f".999.{DEFAULT_CRITIC_TAG}")
+
 
 def slugify(label: str) -> str:
     """Derive a filesystem-safe thread slug from an ingested item's label."""
@@ -113,7 +118,8 @@ def init_thread(scratch_root: Union[str, Path], slug: str) -> Path:
     same basename slug, or a kept ``--scratch`` root holds an earlier run —
     the next free name is taken instead (``<slug>-2``, ``<slug>-3``, ...),
     so two inputs never share a thread and overwrite each other's
-    ``emit/`` deliverables (issue #1674).
+    ``emit/`` deliverables (issue #1674). A long slug is shortened to fit
+    the suffix, so use the returned path's name rather than ``slug``.
     """
     root = Path(scratch_root)
     root.mkdir(parents=True, exist_ok=True)
@@ -124,7 +130,8 @@ def init_thread(scratch_root: Union[str, Path], slug: str) -> Path:
             thread_dir.mkdir()
             return thread_dir
         except FileExistsError:
-            thread_dir = root / f"{slug}-{suffix}"
+            tail = f"-{suffix}"
+            thread_dir = root / f"{slug[:_MAX_SUFFIXED_NAME - len(tail)]}{tail}"
             suffix += 1
 
 

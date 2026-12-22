@@ -91,7 +91,8 @@ input. Each input gets its own thread: when `<scratch>/<slug>/` already
 exists (two inputs with the same basename in one run, or a kept `--scratch`
 directory from an earlier run), `init_thread` takes the next free name —
 `<slug>-2`, `<slug>-3`, and so on — so same-named inputs never overwrite
-each other's `emit/` deliverables.
+each other's `emit/` deliverables. A very long
+slug is shortened to make room for the suffix.
 
 Per iteration:
 
