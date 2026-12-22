@@ -31,6 +31,7 @@ from _scout_fixtures import (  # noqa: E402
     build_classic_project,
     build_loose_docs_dir,
     build_migrated_project,
+    build_nested_report_project,
 )
 
 
@@ -53,6 +54,34 @@ class TestAlreadyMigrated(unittest.TestCase):
             self.assertIsNone(c.recommended_command)
             self.assertEqual(
                 c.threads, [{"slug": "alpha-memo", "versions": [1, 2]}]
+            )
+
+    def test_nested_report_thread_buckets_already_migrated(self) -> None:
+        """Issue #1669: a nested project whose thread keeps ``report.md``
+        (the report skill's fixed body, e.g. after ``--adopt-vn
+        --apply``) is migrated — scout must not recommend a migration
+        that would rename the report bodies."""
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            build_nested_report_project(root)
+            result, clusters = _single_cluster(root)
+            self.assertEqual(len(clusters), 1)
+            c = clusters[0]
+            self.assertEqual(c.bucket, cluster.BUCKET_ALREADY_MIGRATED)
+            self.assertEqual(c.detected_shape, "fully_migrated")
+            self.assertIsNone(c.recommended_command)
+            self.assertEqual(c.confidence, "high")
+            self.assertEqual(
+                c.threads, [{"slug": "reports", "versions": [1, 2]}]
+            )
+            # The cluster is listed under ALREADY_MIGRATED only.
+            self.assertIn(
+                "## ALREADY_MIGRATED — nothing to do (1 cluster)",
+                result.markdown,
+            )
+            self.assertIn(
+                "## LEGACY_MIGRATABLE — run project-migrate (0 clusters)",
+                result.markdown,
             )
 
 
