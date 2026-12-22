@@ -35,25 +35,28 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check-changelog-entry.sh"
 
 
-def _run(tmp_path: Path, title: str, body: str = "", files: str = "") -> subprocess.CompletedProcess:
+def _run(
+    tmp_path: Path, title: str, body: str = "", files: str = "", commits: str | None = None
+) -> subprocess.CompletedProcess:
     body_file = tmp_path / "body.md"
     files_file = tmp_path / "files.txt"
     body_file.write_text(body, encoding="utf-8")
     files_file.write_text(files, encoding="utf-8")
-    return subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--title",
-            title,
-            "--body-file",
-            str(body_file),
-            "--files-file",
-            str(files_file),
-        ],
-        capture_output=True,
-        text=True,
-    )
+    command = [
+        "bash",
+        str(SCRIPT),
+        "--title",
+        title,
+        "--body-file",
+        str(body_file),
+        "--files-file",
+        str(files_file),
+    ]
+    if commits is not None:
+        commits_file = tmp_path / "commits.txt"
+        commits_file.write_text(commits, encoding="utf-8")
+        command += ["--commits-file", str(commits_file)]
+    return subprocess.run(command, capture_output=True, text=True)
 
 
 def test_script_exists_and_is_executable() -> None:
@@ -239,6 +242,86 @@ def test_fragment_alongside_a_changelog_md_edit_is_flagged(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
     assert "CHANGELOG.md" in result.stdout
     assert "changelog-fragments.py check" in result.stdout
+
+
+# --- a declared editorial edit to CHANGELOG.md is not a misplaced entry -------
+#
+# `scripts/changelog-fragments.py check` passes a CHANGELOG.md edit that carries
+# the changelog-edit marker in the PR body or in a commit message. This script
+# reads the same PR, so it has to give the same answer: reporting "its entry is
+# an edit to CHANGELOG.md" for a typo fix in a released section sends the Judge
+# to request a conversion that CI does not ask for.
+
+EDIT_MARKER = "<!-- anvil:changelog-edit -->"
+TYPO_TITLE = "fix: correct a typo in the 0.11.0 release notes"
+NO_CLAIM = "CHANGELOG: no — editorial correction to notes that are already released\n"
+
+
+@pytest.mark.parametrize("where", ["body", "commit"])
+def test_declared_editorial_edit_with_an_explicit_no_passes(tmp_path: Path, where: str) -> None:
+    """The marker counts in both places the CI check reads it."""
+    body = NO_CLAIM + (f"\n{EDIT_MARKER}\n" if where == "body" else "")
+    commits = f"fix the typo\n\n{EDIT_MARKER}\n" if where == "commit" else "fix the typo\n"
+    result = _run(tmp_path, TYPO_TITLE, body=body, files="CHANGELOG.md\n", commits=commits)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "OK" in result.stdout
+    assert "MISSING" not in result.stderr
+
+
+def test_undeclared_edit_with_an_explicit_no_still_fails(tmp_path: Path) -> None:
+    """Without the marker CI is red on the edit, so this check stays red too."""
+    result = _run(
+        tmp_path, TYPO_TITLE, body=NO_CLAIM, files="CHANGELOG.md\n", commits="fix the typo\n"
+    )
+    assert result.returncode == 1, result.stdout
+    assert "changelog.d/" in result.stderr
+    assert EDIT_MARKER in result.stderr, "the failure must name the way to declare the edit"
+
+
+def test_declared_editorial_edit_is_not_itself_an_entry(tmp_path: Path) -> None:
+    """The marker excuses the edit. A changelog-worthy PR still owes a fragment or a `no`."""
+    result = _run(
+        tmp_path,
+        "fix: give same-named inputs separate scratch threads",
+        body=f"{EDIT_MARKER}\n",
+        files="CHANGELOG.md\nanvil/skills/deslop/lib/ingest.py\n",
+    )
+    assert result.returncode == 1, result.stdout
+    assert "no 'CHANGELOG:' line" in result.stderr
+    assert "its entry is an edit to CHANGELOG.md" not in result.stderr
+
+
+def test_declared_editorial_edit_does_not_corroborate_a_yes(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        TYPO_TITLE,
+        body=f"CHANGELOG: yes — Fixed\n\n{EDIT_MARKER}\n",
+        files="CHANGELOG.md\n",
+    )
+    assert result.returncode == 1, result.stdout
+    assert "claims 'CHANGELOG: yes'" in result.stderr
+    assert "The diff edits CHANGELOG.md instead" not in result.stderr
+
+
+def test_fragment_alongside_a_declared_editorial_edit_is_not_flagged(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        "fix: something",
+        body=f"{EDIT_MARKER}\n",
+        files="CHANGELOG.md\nchangelog.d/1708-something.fixed.md\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "changelog.d/1708-something.fixed.md" in result.stdout
+    assert "NOTE" not in result.stdout
+
+
+def test_missing_commits_file_exits_2(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--title", "fix: x", "--commits-file", str(tmp_path / "nope.txt")],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2, result.stdout
 
 
 @pytest.mark.parametrize(

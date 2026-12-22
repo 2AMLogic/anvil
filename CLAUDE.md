@@ -176,13 +176,15 @@ Write the entry for the *reader of the release notes*, not for the diff: what ch
 |---|---|---|
 | `yes` | a `changelog.d/<slug>.<category>.md` file in the diff | pass (skim that the fragment reads as a release-note entry and that its category suffix names the right heading) |
 | `yes` | no fragment in the diff | **blocking finding** — a false `yes` is the same contradiction tier as a false `TDD: yes` |
-| any | `CHANGELOG.md` edited, no fragment | request the conversion below; the CI gate is red for the same reason |
+| any | `CHANGELOG.md` edited without the `<!-- anvil:changelog-edit -->` marker, no fragment | request the conversion below; the CI gate is red for the same reason |
 | `no — <reason>` | — | advisory; weigh the reason, block only if the change is plainly user-facing |
 | absent, `feat`/`fix`/`security` title | no fragment in the diff | request the entry — this is the silent skip that produced #1037 |
 | absent, exempt title | — | pass, no comment |
 | any, non-conventional title | — | exit 2 — the check declines to guess; classify by hand and fix the title (`builder-pr.md` § "PR Titles" already requires the format) |
 
 The claim is checked against the PR's own fragment. An entry that some other PR added to `CHANGELOG.md` or to `changelog.d/` is not in this PR's diff and does not count.
+
+A `CHANGELOG.md` edit declared with `<!-- anvil:changelog-edit -->` (PR body or commit message) is an editorial correction, not an entry. The check and the CI gate both let it through, and the other rows apply as if `CHANGELOG.md` were not in the diff: a `feat`/`fix`/`security` PR still needs a fragment or a `CHANGELOG: no — <reason>` line.
 
 The check is a deterministic pre-flight in the sense of "Pattern overview" above: run it *before* the expensive content review, and treat it as a reporter, not a merge gate. It renders no quality verdict on the entry's prose.
 

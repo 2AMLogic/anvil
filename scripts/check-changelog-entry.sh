@@ -21,6 +21,13 @@
 # after the merge. An edit to `CHANGELOG.md` therefore does not count as the
 # entry here, and the message says how to move it.
 #
+# The one `CHANGELOG.md` edit a PR may still make is an editorial correction to
+# notes already in the file, declared with `<!-- anvil:changelog-edit -->` in
+# the PR body or in a commit message. `scripts/changelog-fragments.py check`
+# passes that edit in CI, so this script does not report it as a misplaced
+# entry either: the PR is judged on its fragment and its `CHANGELOG:` line, as
+# if `CHANGELOG.md` were not in the diff.
+#
 # Contract (`CLAUDE.md` § "Changelog discipline"):
 #   - A PR whose title is a `feat`/`fix`/`security` conventional commit is
 #     changelog-worthy; every other type (docs, chore, test, refactor, ci,
@@ -41,7 +48,8 @@
 # Usage:
 #   check-changelog-entry.sh <pr-number> [repo]      # live mode (needs gh)
 #   check-changelog-entry.sh --title <t> \
-#       --body-file <f> --files-file <f>             # offline mode (tests, hooks)
+#       --body-file <f> --files-file <f> \
+#       [--commits-file <f>]                         # offline mode (tests, hooks)
 #
 # Exit codes (following .loom/scripts/require-complexity-marker.sh):
 #   0 = has an entry, or a valid exemption
@@ -56,6 +64,7 @@ usage() {
 usage:
   check-changelog-entry.sh <pr-number> [repo]
   check-changelog-entry.sh --title <title> [--body-file <path>] --files-file <path>
+                           [--commits-file <path>]
 
 exit: 0 = entry present or exempt, 1 = missing/contradicted, 2 = could not evaluate
 EOF
@@ -64,6 +73,7 @@ EOF
 TITLE=""
 BODY=""
 FILES=""
+COMMITS=""
 PR=""
 REPO=""
 MODE="live"
@@ -75,6 +85,8 @@ while [[ $# -gt 0 ]]; do
                   BODY="$(cat "$2")"; MODE="offline"; shift 2 ;;
     --files-file) [[ -f "${2:-}" ]] || { echo "no such files file: ${2:-}" >&2; exit 2; }
                   FILES="$(cat "$2")"; MODE="offline"; shift 2 ;;
+    --commits-file) [[ -f "${2:-}" ]] || { echo "no such commits file: ${2:-}" >&2; exit 2; }
+                  COMMITS="$(cat "$2")"; MODE="offline"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
     -*)           echo "unknown flag: $1" >&2; usage; exit 2 ;;
     *)            if [[ -z "$PR" ]]; then PR="$1"; else REPO="$1"; fi; shift ;;
@@ -150,6 +162,23 @@ edits_changelog=0
 if grep -qxF 'CHANGELOG.md' <<<"$FILES"; then
   edits_changelog=1
 fi
+
+# Unless it is a declared editorial correction. The marker counts in the PR body
+# or in a commit message, the two places scripts/changelog-fragments.py reads
+# it, so both checks give the same answer for the same PR. Commit messages cost
+# a second API call, made only when the diff edits CHANGELOG.md and the body
+# does not already settle it. A failed read leaves the edit undeclared.
+edit_marker='<!-- anvil:changelog-edit -->'
+undeclared_edit="$edits_changelog"
+if [[ "$edits_changelog" -eq 1 ]]; then
+  if [[ "$MODE" == "live" ]] && ! grep -qF -- "$edit_marker" <<<"$BODY"; then
+    COMMITS="$(gh pr view "$PR" -R "$REPO" --json commits \
+      -q '.commits[] | .messageHeadline + "\n" + .messageBody' 2>/dev/null || true)"
+  fi
+  if grep -qF -- "$edit_marker" <<<"$BODY"$'\n'"$COMMITS"; then
+    undeclared_edit=0
+  fi
+fi
 move_hint="         Move the entry into changelog.d/<issue>-<slug>.<category>.md and restore CHANGELOG.md (CLAUDE.md § \"Changelog discipline\" → \"Converting an open PR\")."
 
 # --- 3. What does the PR body claim? -----------------------------------------
@@ -171,7 +200,7 @@ if [[ "$claim" == "yes" && "$has_fragment" -eq 0 ]]; then
   # The contradiction case: claimed but not corroborated by the diff. Same shape
   # (and same severity tier) as a false `TDD: yes`.
   echo "MISSING: PR body claims 'CHANGELOG: yes' but the diff adds no changelog.d/ fragment." >&2
-  if [[ "$edits_changelog" -eq 1 ]]; then
+  if [[ "$undeclared_edit" -eq 1 ]]; then
     echo "         The diff edits CHANGELOG.md instead, which PRs no longer write (#1708)." >&2
     echo "$move_hint" >&2
   else
@@ -185,15 +214,16 @@ if [[ "$has_fragment" -eq 1 ]]; then
   while IFS= read -r fragment; do
     echo "  $fragment"
   done <<<"$fragments"
-  if [[ "$edits_changelog" -eq 1 ]]; then
+  if [[ "$undeclared_edit" -eq 1 ]]; then
     echo "NOTE: the diff also edits CHANGELOG.md, which PRs no longer write (#1708). 'scripts/changelog-fragments.py check' fails on it in CI unless the edit is declared."
   fi
   exit 0
 fi
 
-if [[ "$edits_changelog" -eq 1 ]]; then
+if [[ "$undeclared_edit" -eq 1 ]]; then
   echo "MISSING: '$TITLE' is changelog-worthy, and its entry is an edit to CHANGELOG.md, which PRs no longer write (#1708)." >&2
   echo "$move_hint" >&2
+  echo "         An editorial correction to notes already in CHANGELOG.md is declared with '$edit_marker' in the PR body or a commit message, next to 'CHANGELOG: no — <reason>'." >&2
   exit 1
 fi
 
