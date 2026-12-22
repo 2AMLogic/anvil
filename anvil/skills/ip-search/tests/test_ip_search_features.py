@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from _ip_search_fixtures import BRIEF_TEXT, make_thread
+from _ip_search_fixtures import BRIEF_TEXT, INTAKE_BRIEF_TEXT, make_thread
 from _ip_search_skill_lib import brief_features, query
 
 
@@ -59,6 +59,601 @@ def test_stopwords_and_patent_boilerplate_are_dropped():
 def test_max_terms_caps_the_vocabulary():
     feats = brief_features.parse_features(BRIEF_TEXT, max_terms=4)
     assert all(len(f.terms) <= 4 for f in feats)
+
+
+# ---------------------------------------------------------------------------
+# Non-provisional intake shape (``ip-uspto-intake`` bullet list)
+# ---------------------------------------------------------------------------
+
+_INTAKE_TITLE = (
+    "Passive thermal compensation network for a piezoresistive pressure sensor"
+)
+
+
+def _intake_brief(features: str) -> str:
+    """The intake's ``## 3. Key inventive features`` section over
+    ``features``, followed by a ranges section whose bullet opens with a
+    decimal."""
+
+    return (
+        "---\n"
+        "thread: acme-widget\n"
+        f"title: {_INTAKE_TITLE}\n"
+        "---\n"
+        "\n"
+        "## 3. Key inventive features\n"
+        f"{features}"
+        "\n"
+        "## 5. Ranges and alternatives\n"
+        "- 0.4 to 1.2 PTAT-to-constant-current ratio; preferred 0.7.\n"
+    )
+
+
+def test_intake_bullets_are_read_as_numbered_features():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    assert [f.ident for f in feats] == ["3.1", "3.2", "3.3"]
+    assert [f.label for f in feats] == [
+        "Split-path excitation network",
+        "Self-referencing offset node",
+        "Single trim-once span resistor",
+    ]
+
+
+def test_intake_range_bullet_in_a_later_section_is_not_a_feature():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    idents = [f.ident for f in feats]
+    assert "title" not in idents
+    assert all(ident.startswith("3.") for ident in idents)
+    assert all("ptat-to-constant-current" not in f.terms for f in feats)
+
+
+@pytest.mark.parametrize("measurement", ["0.5", "3.1"])
+def test_measurement_in_intake_list_preserves_each_feature(measurement):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Split-path excitation network: balances bridge drift.\n"
+            f"- {measurement} mm isolation slot: decouples the sensor.\n"
+            "  - 0.2 mm shim limits deflection.\n"
+            "  0.8 mm clearance permits movement.\n"
+            "- Self-referencing offset node: cancels offset drift.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Split-path excitation network"),
+        ("3.2", f"{measurement} mm isolation slot"),
+        ("3.3", "Self-referencing offset node"),
+    ]
+    assert "shim" in feats[1].terms and "clearance" in feats[1].terms
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+@pytest.mark.parametrize(
+    "measurement", ["3.7 mm", "0.5 **mm**", "3.7 **mm**"]
+)
+def test_single_decimal_leading_intake_bullet_keeps_its_measurement(
+    measurement,
+):
+    feats = brief_features.parse_features(
+        _intake_brief(f"- {measurement} isolation slot: decouples the sensor.\n")
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", f"{measurement} isolation slot")
+    ]
+
+
+@pytest.mark.parametrize(
+    "measurement", ["0.5 mm trench", "3.7 mm trench", "3.3 VDC barrier"]
+)
+def test_unindented_measurement_continues_its_intake_bullet(measurement):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Isolation slot: the sensor is separated from its carrier by a\n"
+            f"{measurement}. It reduces coupling.\n"
+            "- Shield ring: a grounded electrode protects the bridge.\n"
+            "- Offset node: a matched divider cancels drift.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Isolation slot"),
+        ("3.2", "Shield ring"),
+        ("3.3", "Offset node"),
+    ]
+    assert f"{measurement}" in feats[0].text
+    assert measurement not in feats[1].text
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+@pytest.mark.parametrize("wrap", ["\n", "\n  "])
+def test_wrapped_decimal_at_end_of_sentence_preserves_intake_queries(wrap):
+    def parse(separator):
+        return brief_features.parse_features(
+            _intake_brief(
+                "- Split-path network: balances excitation.\n"
+                f"- Gain limiter: caps the feedback gain at{separator}"
+                "3.3. This prevents saturation.\n"
+                "- Offset node: cancels drift.\n"
+            )
+        )
+
+    unwrapped = parse(" ")
+    wrapped = parse(wrap)
+    assert [(f.ident, f.label, f.text) for f in wrapped] == [
+        ("3.1", "Split-path network", "balances excitation."),
+        (
+            "3.2", "Gain limiter",
+            "caps the feedback gain at 3.3. This prevents saturation.",
+        ),
+        ("3.3", "Offset node", "cancels drift."),
+    ]
+    queries = query.build_queries(wrapped)
+    assert [q.ident for q in queries] == ["3.1", "3.2", "3.3", "union"]
+    assert queries == query.build_queries(unwrapped)
+
+
+@pytest.mark.parametrize("measurement", ["0.5", "3.7"])
+def test_bold_unit_in_intake_bullet_preserves_each_feature(measurement):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- {measurement} **mm** clearance: decouples the sensor.\n"
+            "- Shield ring: a grounded electrode protects the bridge.\n"
+            "- Offset node: a matched divider cancels drift.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", f"{measurement} **mm** clearance"),
+        ("3.2", "Shield ring"),
+        ("3.3", "Offset node"),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+def test_explicitly_numbered_bullets_keep_their_identifiers():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- 3.4 **Isolation slot.** Decouples the sensor.\n"
+            "- 3.7) Shield ring. Protects the bridge.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.4", "Isolation slot"), ("3.7", "Shield ring")
+    ]
+
+
+def test_plain_numbered_bullets_in_provisional_section_keep_their_ids():
+    feats = brief_features.parse_features(
+        "## §3 — Inventive features\n"
+        "- 3.4 Isolation slot. Decouples the sensor.\n"
+        "- 3.7 Shield ring. Protects the bridge.\n"
+    )
+    assert [f.ident for f in feats] == ["3.4", "3.7"]
+
+
+def test_provisional_numbered_bullets_with_supporting_bullet_keep_ids():
+    feats = brief_features.parse_features(
+        "## §3 — Inventive features\n"
+        "- 3.4 **Isolation slot.** Decouples the sensor.\n"
+        "- Clearance is measured at room temperature.\n"
+        "- 3.7 Shield ring. Protects the bridge.\n"
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.4", "Isolation slot"), ("3.7", "Shield ring")
+    ]
+    assert "Clearance is measured" in feats[0].text
+    assert "Protects the bridge" in feats[1].text
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.4", "3.7", "union"
+    ]
+
+
+def test_intake_bullet_label_runs_to_the_first_colon():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    assert feats[0].text == (
+        "the bridge supply is divided into a constant-current leg and a "
+        "PTAT leg. It cancels span drift without firmware."
+    )
+    assert feats[0].terms[:3] == ["split-path", "excitation", "network"]
+    assert "leg" in feats[0].terms
+
+
+def test_intake_bullet_without_a_colon_takes_its_leading_sentence_as_label():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Single trim-once span resistor sets span at room temperature. "
+            "No temperature soak is needed.\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1"]
+    assert feats[0].label == (
+        "Single trim-once span resistor sets span at room temperature"
+    )
+    assert feats[0].text == "No temperature soak is needed."
+
+
+@pytest.mark.parametrize(
+    ("opening", "continuation", "label"),
+    [
+        (
+            "Split-path excitation diverts current around the bridge.",
+            "Drift compensation improves calibration accuracy "
+            "across ambient conditions.",
+            "Split-path excitation diverts current around the bridge",
+        ),
+        (
+            "Split-path", "excitation network: balances drift.",
+            "Split-path excitation network",
+        ),
+        (
+            "**Split-path", "excitation network.** Balances drift.",
+            "Split-path excitation network",
+        ),
+        (
+            "3.7 **mm**", "clearance: decouples the sensor.",
+            "3.7 **mm** clearance",
+        ),
+        ("3.4 **Isolation", "slot.** Decouples the sensor.", "Isolation slot"),
+    ],
+)
+@pytest.mark.parametrize("wrap", ["\n  ", "\n"])
+def test_intake_wrap_preserves_label_and_query(
+    opening, continuation, label, wrap
+):
+    def parse(separator):
+        return brief_features.parse_features(
+            _intake_brief(f"- {opening}{separator}{continuation}\n")
+        )
+
+    unwrapped = parse(" ")
+    wrapped = parse(wrap)
+    assert wrapped[0].label == unwrapped[0].label == label
+    assert query.build_queries(wrapped) == query.build_queries(unwrapped)
+
+
+@pytest.mark.parametrize("boundary", ["\n\n  ", "\n  - ", "\n  > "])
+def test_intake_label_stays_within_the_opening_paragraph(boundary):
+    detail = "Rationale: reduces drift\n    across ambient conditions."
+    feats = brief_features.parse_features(
+        _intake_brief(f"- Isolation slot{boundary}{detail}\n")
+    )
+    assert len(feats) == 1
+    assert feats[0].label == ""
+    assert feats[0].text == f"Isolation slot{boundary}{detail}"
+
+
+def test_intake_bullet_label_stops_at_a_sentence_end():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- It cancels span drift. The supply splits: a constant-current "
+            "leg and a PTAT leg.\n"
+        )
+    )
+    assert feats[0].label == "It cancels span drift"
+    assert feats[0].text == (
+        "The supply splits: a constant-current leg and a PTAT leg."
+    )
+
+
+def test_intake_bullet_with_a_bold_label_keeps_it():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- **Split-path excitation network.** The bridge supply is "
+            "divided into a constant-current leg and a PTAT leg.\n"
+        )
+    )
+    assert feats[0].label == "Split-path excitation network"
+    assert feats[0].text == (
+        "The bridge supply is divided into a constant-current leg and a "
+        "PTAT leg."
+    )
+
+
+def test_intake_bullet_label_over_90_characters_is_not_a_label():
+    text = (
+        "The bridge supply is divided into a constant-current leg and a PTAT "
+        "leg whose ratio is set by a single ratio resistor: this cancels span "
+        "drift. No firmware is needed."
+    )
+    feats = brief_features.parse_features(_intake_brief(f"- {text}\n"))
+    assert feats[0].label == ""
+    assert feats[0].text == text
+
+
+def test_ratio_colon_inside_an_intake_bullet_does_not_end_the_label():
+    feats = brief_features.parse_features(
+        _intake_brief("- A 2:1 leg ratio: cancels span drift.\n")
+    )
+    assert feats[0].label == "A 2:1 leg ratio"
+    assert feats[0].text == "cancels span drift."
+
+
+def test_nested_intake_bullets_extend_their_parent_feature():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Split-path excitation network: the bridge supply is divided "
+            "into a constant-current leg and a PTAT leg.\n"
+            "  - Why it matters: it cancels span drift without firmware.\n"
+            "- Self-referencing offset node: a tap from a matched dummy "
+            "half-bridge is summed into the output.\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1", "3.2"]
+    assert "cancels span drift without firmware" in feats[0].text
+    assert "cancels span drift" not in feats[1].text
+
+
+def test_intake_numbered_list_items_are_read_like_bullets():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "1. Split-path excitation network: cancels span drift.\n"
+            "2. Self-referencing offset node: removes offset drift.\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1", "3.2"]
+
+
+def test_numbered_entries_in_the_section_take_precedence_over_bullets():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 **Split-path excitation network.** Cancels span drift.\n"
+            "3.2 **Self-referencing offset node.** Removes offset drift.\n"
+            "- Single trim-once span resistor: sets span at room temperature."
+            "\n"
+        )
+    )
+    assert [f.ident for f in feats] == ["3.1", "3.2"]
+    assert "room temperature" in feats[1].text
+
+
+@pytest.mark.parametrize("indent", ["  ", ""])
+def test_intake_bare_numbered_features_with_supporting_bullets(indent):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 **Split-path network.** Divides bridge excitation.\n"
+            f"{indent}- A separate leg cancels drift.\n"
+            "3.2 **Shield ring.** Diverts leakage.\n"
+            f"{indent}- Grounding it reduces noise.\n"
+            "3.3 **Offset node.** Tracks the dummy bridge.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Split-path network"),
+        ("3.2", "Shield ring"),
+        ("3.3", "Offset node"),
+    ]
+    assert "separate leg" in feats[0].text
+    assert "Grounding" in feats[1].text
+    assert "Grounding" not in feats[0].text
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+def test_intake_mixed_numbered_entries_keep_separate_opening_paragraphs():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "3.1 **Split-path network.** Divides bridge excitation.\n"
+            "- 3.4 **Shield ring.** Diverts leakage.\n"
+            "3.7 Offset node. Tracks the dummy bridge.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Split-path network"),
+        ("3.4", "Shield ring"),
+        ("3.7", "Offset node"),
+    ]
+    assert feats[1].text == "Diverts leakage."
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first_marker", "support_indent", "last_marker"),
+    [("", "  ", ""), ("- ", "", "- ")],
+)
+def test_supporting_bullet_preserves_explicit_intake_ids(
+    first_marker, support_indent, last_marker
+):
+    detail = f"{support_indent}- Clearance keeps the lead stationary."
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"{first_marker}3.1 **Isolation slot.** Decouples the sensor.\n"
+            f"{detail}\n"
+            "- 3.4) Shield ring. Diverts leakage.\n"
+            f"{last_marker}3.7) Offset node. Cancels drift.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Isolation slot", f"Decouples the sensor.\n{detail}"),
+        ("Shield ring", "Diverts leakage."),
+        ("Offset node", "Cancels drift."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "continuation",
+    [
+        "",
+        "\n0.4. It prevents saturation.",
+        "\n3.7 mm of clearance.",
+        "\n3.7 **mm**\nclearance: nominal.",
+    ],
+)
+@pytest.mark.parametrize("delimiter", [")", "."])
+def test_list_item_followed_by_consecutive_bare_intake_ids(
+    continuation, delimiter
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.1{delimiter} Isolation slot. Decouples the sensor."
+            f"{continuation}\n"
+            f"3.4{delimiter} Shield ring. Diverts leakage.\n"
+            f"3.7{delimiter} Offset node. Cancels drift.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    body = f"Decouples the sensor.{continuation}".replace("\n", " ")
+    assert [(f.label, f.text) for f in feats] == [
+        ("Isolation slot", body),
+        ("Shield ring", "Diverts leakage."),
+        ("Offset node", "Cancels drift."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "marker", "middle", "last"),
+    [
+        ("**Isolation slot.**", "- ", "Shield ring", "**Offset node.**"),
+        ("Isolation slot.", "- ", "Shield ring", "**Offset node.**"),
+        ("**Isolation slot.**", "- ", "A shield ring", "**Offset node.**"),
+        ("**Isolation slot.**", "", "A shield ring", "**Offset node.**"),
+        ("Isolation slot.", "- ", "A shield ring", "Offset node."),
+        ("Isolation slot.", "", "A shield ring", "Offset node."),
+    ],
+)
+def test_plain_label_in_a_numbered_intake_inventory_keeps_its_query(
+    first, marker, middle, last
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.1 {first} Decouples the sensor.\n"
+            f"{marker}3.4 {middle}. Diverts leakage.\n"
+            f"- 3.7 {last} Cancels drift.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Isolation slot", "Decouples the sensor."),
+        (middle, "Diverts leakage."),
+        ("Offset node", "Cancels drift."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("labels", "bold_outer"),
+    [
+        (("Isolation slot", "pH compensation", "Offset node"), True),
+        (("ADC input", "DAC output", "PLL clock"), False),
+        (("eFuse trim", "pH compensation", "i-to-v converter"), False),
+    ],
+)
+def test_technical_labels_keep_the_numbered_inventory_ids(labels, bold_outer):
+    bodies = (
+        "Decouples the sensor.", "Corrects the response.", "Cancels drift.",
+    )
+    features = ""
+    for index, (ident, label, body) in enumerate(
+        zip(("3.1", "3.4", "3.7"), labels, bodies)
+    ):
+        heading = f"**{label}.**" if bold_outer and index != 1 else f"{label}."
+        features += f"- {ident} {heading} {body}\n"
+
+    feats = brief_features.parse_features(_intake_brief(features))
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    assert [(f.label, f.text) for f in feats] == list(zip(labels, bodies))
+
+
+@pytest.mark.parametrize("unit", ["VDC", "V", "A", "VAC"])
+def test_measurement_in_a_plain_label_keeps_all_queries(unit):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Split-path network: balances excitation.\n"
+            f"- 3.3 {unit} isolation switch: disconnects the sensor.\n"
+            "- Offset node: cancels drift.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Split-path network", "balances excitation."),
+        (f"3.3 {unit} isolation switch", "disconnects the sensor."),
+        ("Offset node", "cancels drift."),
+    ]
+
+
+@pytest.mark.parametrize("unit", ["V", "GHz", "MPa", "\u03a9"])
+def test_capitalised_unit_after_a_decimal_is_not_a_feature_id(unit):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.3 {unit} supply rail: powers the bridge.\n"
+            "- Shield ring: diverts leakage.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", f"3.3 {unit} supply rail"),
+        ("3.2", "Shield ring"),
+    ]
+
+
+def test_intake_list_of_measurement_labels_keeps_their_decimal_prefixes():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- 3.3 VDC isolation switch. Disconnects the sensor.\n"
+            "- 3.7 mm clearance. Limits travel.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "3.3 VDC isolation switch"),
+        ("3.2", "3.7 mm clearance"),
+    ]
+
+
+def test_mixed_bullets_keep_an_inline_bold_unit_in_a_feature_sentence():
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Excitation network: balances drift.\n"
+            "- 3.7 **mm** clearance limits travel. Decouples the sensor.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Excitation network"),
+        ("3.2", "3.7 **mm** clearance limits travel"),
+    ]
+    assert feats[1].text == "Decouples the sensor."
+
+
+def test_empty_feature_section_falls_back_to_the_title_not_the_document():
+    feats = brief_features.parse_features(
+        _intake_brief("To be confirmed with the inventor.\n")
+    )
+    assert [f.ident for f in feats] == ["title"]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## 3. Key inventive features",
+        "## Key inventive features",
+        "## 3. KEY INVENTIVE FEATURES",
+    ],
+)
+def test_key_inventive_features_heading_is_recognised(heading):
+    brief = _intake_brief(
+        "- Split-path excitation network: cancels span drift.\n"
+    ).replace("## 3. Key inventive features", heading)
+    feats = brief_features.parse_features(brief)
+    assert [f.ident for f in feats] == ["3.1"]
+
+
+def test_one_query_is_built_per_intake_bullet():
+    feats = brief_features.parse_features(INTAKE_BRIEF_TEXT)
+    queries = query.build_queries(feats)
+    assert [q.ident for q in queries] == ["3.1", "3.2", "3.3", "union"]
 
 
 # ---------------------------------------------------------------------------

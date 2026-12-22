@@ -10,6 +10,24 @@ The provisional / non-provisional inventor brief (see
     3.1 **Split-path excitation network.** The bridge supply is divided
     into a constant-current leg and a PTAT leg ...
 
+The non-provisional intake (``ip-uspto-intake``) writes the same inventory
+in another shape: a ``## 3. Key inventive features`` heading over a plain
+bullet list, one labelled sentence per bullet::
+
+    ## 3. Key inventive features
+
+    - Split-path excitation network: the bridge supply is divided into a
+      constant-current leg and a PTAT leg ...
+
+A section with no numbered entries is read from its top-level bullets
+instead, numbered ``3.1``/``3.2``/... in document order — the ids
+``ip-uspto`` itself cites a brief's features by. In an intake bullet, a
+leading measurement is part of the text. Neighbouring numbered headings
+help distinguish an ID such as "3.4 pH compensation" from a measurement
+or a decimal at the beginning of a wrapped line.
+Explicit section 3 IDs retain their numbers across supporting bullets. The
+provisional heading retains the original numbered entry syntax.
+
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
 one query per inventive feature, and a per-feature relevance note on every
@@ -17,10 +35,10 @@ reference the search returns.
 
 Everything here is a pure function of the brief text — no network, no
 writes, no filesystem beyond reading the brief itself. Parsing is
-deliberately forgiving: a brief that does not follow the canonical section
-heading still yields features (whole-document numbered-entry scan), and a
-brief with no numbered entries at all degrades to a single feature derived
-from the frontmatter ``title``. A brief that yields nothing usable raises
+deliberately forgiving: a brief with no recognised feature section still
+yields features (whole-document numbered-entry scan), and a brief with no
+numbered entries at all degrades to a single feature derived from the
+frontmatter ``title``. A brief that yields nothing usable raises
 :class:`BriefFeatureError` so the caller can tell the operator to pass
 ``--query`` explicitly rather than silently searching for nothing.
 """
@@ -30,6 +48,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import List, Optional, Sequence
 
@@ -114,18 +133,37 @@ _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
 
 # "## §3 — Inventive features", "## 3. Inventive features",
-# "## Inventive features (the disclosure denominator)" all match.
+# "## Inventive features (the disclosure denominator)", and the
+# non-provisional intake's "## 3. Key inventive features" all match.
 _FEATURE_HEADING_RE = re.compile(
-    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*inventive\s+features?\b.*$",
+    r"^#{1,6}\s*(?:§\s*)?3?\W*\s*"
+    r"(?P<key>key\s+)?inventive\s+features?\b.*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _ANY_HEADING_RE = re.compile(r"^#{1,6}\s+\S.*$", re.MULTILINE)
 
 # "3.1 **Label.** body", "3.1 Label — body", "- 3.1 **Label.** body"
 _ENTRY_RE = re.compile(
-    r"^\s*[-*]?\s*(?P<ident>\d+\.\d+)[.)]?\s+(?P<rest>\S.*)$",
+    r"^\s*[-*]?\s*(?P<ident>\d+\.\d+)(?P<end>[.)])?\s+(?P<rest>\S.*)$",
 )
 _BOLD_LABEL_RE = re.compile(r"^\*\*(?P<label>[^*]+?)\*\*\.?\s*(?P<body>.*)$")
+
+# A list item of the feature section: "- Label: body", "* **Label.** body",
+# "1. Label — body", at any indentation.
+_BULLET_RE = re.compile(
+    r"^(?P<indent>[ \t]*)"
+    r"(?P<marker>[-*+]|\d{1,9}[.)])"
+    r"(?P<gap>[ \t]+)"
+    r"(?P<rest>\S.*)$"
+)
+_LABEL_COLON_RE = re.compile(r":(?=\s|$)")
+# Common unit symbols in decimal-leading labels ("3.3 V", "3.5 GHz").
+_UNIT_RE = re.compile(
+    r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V(?:AC|DC)?|A|W|F|H|N|J|K|C|S|T|"
+    r"\u03a9|B|bps|m))"
+    r"|Torr|Ohms?)(?![\w-])"
+)
+_MAX_LABEL_LEN = 90
 
 
 def _frontmatter_title(text: str) -> Optional[str]:
@@ -141,21 +179,6 @@ def _frontmatter_title(text: str) -> Optional[str]:
 def _strip_frontmatter(text: str) -> str:
     m = _FRONTMATTER_RE.match(text)
     return text[m.end():] if m else text
-
-
-def _feature_section(body: str) -> Optional[str]:
-    """Slice the ``§3 — Inventive features`` section out of ``body``.
-
-    Returns ``None`` when the brief has no such heading (the caller then
-    falls back to a whole-document numbered-entry scan).
-    """
-
-    m = _FEATURE_HEADING_RE.search(body)
-    if not m:
-        return None
-    start = m.end()
-    nxt = _ANY_HEADING_RE.search(body, start)
-    return body[start: nxt.start()] if nxt else body[start:]
 
 
 # ---------------------------------------------------------------------------
@@ -219,45 +242,259 @@ def rank_terms(
 # ---------------------------------------------------------------------------
 
 
-def _parse_entries(section: str) -> List[tuple]:
-    """Split ``section`` into ``(ident, label, body)`` triples."""
+def _split_text(rest: str, colon_label: bool = False) -> tuple:
+    """Split an entry's text into ``(label, body)``.
 
-    entries: List[tuple] = []
-    current_ident: Optional[str] = None
-    current_label = ""
-    current_body: List[str] = []
+    A bolded label wins. Otherwise, for a bullet (``colon_label``), the
+    text up to the first colon followed by a space is the label when no
+    sentence ends before it (a ratio such as ``2:1`` does not end one).
+    Failing that the leading sentence is the label when it is short
+    enough; a longer opening sentence leaves the entry unlabelled.
+    """
 
-    def flush() -> None:
-        if current_ident is not None:
-            entries.append(
-                (current_ident, current_label, "\n".join(current_body).strip())
-            )
+    bold = _BOLD_LABEL_RE.match(rest)
+    if bold:
+        label = bold.group("label").strip().rstrip(".")
+        return label, bold.group("body").strip()
 
-    for line in section.splitlines():
-        m = _ENTRY_RE.match(line)
-        if m:
-            flush()
-            current_ident = m.group("ident")
-            rest = m.group("rest").strip()
-            bold = _BOLD_LABEL_RE.match(rest)
-            if bold:
-                current_label = bold.group("label").strip().rstrip(".")
-                current_body = [bold.group("body").strip()]
-            else:
-                # No bolded label: take the leading sentence as the label.
-                head, sep, tail = rest.partition(". ")
-                if sep and len(head) <= 90:
-                    current_label = head.strip()
-                    current_body = [tail.strip()]
-                else:
-                    current_label = ""
-                    current_body = [rest]
-            continue
-        if current_ident is not None:
-            current_body.append(line)
+    if colon_label:
+        colon = _LABEL_COLON_RE.search(rest)
+        sentence_end = rest.find(". ")
+        if (
+            colon
+            and colon.start() <= _MAX_LABEL_LEN
+            and (sentence_end < 0 or colon.start() < sentence_end)
+        ):
+            return rest[: colon.start()].strip(), rest[colon.end() :].strip()
 
-    flush()
+    head, sep, tail = rest.partition(". ")
+    if sep and len(head) <= _MAX_LABEL_LEN:
+        return head.strip(), tail.strip()
+    return "", rest
+
+
+def _read_entries(
+    lines: List[str],
+    starts: dict[int, tuple[re.Match, int]],
+    *,
+    numbered: bool,
+) -> List[tuple]:
+    """Append the lines after each opening up to the next selected start."""
+    entries = []
+    boundaries = [*sorted(starts), len(lines)]
+    for ordinal, (start, stop) in enumerate(pairwise(boundaries), 1):
+        match, after_opening = starts[start]
+        ident = match["ident"] if numbered else f"3.{ordinal}"
+        label, body = _split_text(
+            match["rest"].strip(), colon_label=not numbered
+        )
+        text = "\n".join([body, *lines[after_opening:stop]]).strip()
+        entries.append((ident, label, text))
     return entries
+
+
+def _numbered_starts(lines: List[str]) -> dict[int, tuple[re.Match, int]]:
+    return {
+        index: (match, index + 1)
+        for index, line in enumerate(lines)
+        if (match := _ENTRY_RE.match(line))
+    }
+
+
+def _opening_paragraph(
+    lines: List[str], start: int, stop: int
+) -> tuple[str, int]:
+    """Fold soft line breaks up to a block boundary or the next entry."""
+    parts = [lines[start].rstrip()]
+    index = start + 1
+    while index < stop:
+        line = lines[index].strip()
+        if not line or _BULLET_RE.match(line) or line.startswith(
+            (">", "```", "~~~")
+        ):
+            break
+        parts.append(line)
+        index += 1
+    return " ".join(parts), index
+
+
+def _numbered_sentence_label(rest: str) -> bool:
+    """A plain 'Label. Body' heading can corroborate a neighbouring ID."""
+    if rest.startswith("**"):
+        return False
+    label, _ = _split_text(rest)
+    return bool(label and not _LABEL_COLON_RE.search(label))
+
+
+def _explicit_intake_number(
+    entry: re.Match, *, mixed: bool, numbered_inventory: bool = False
+) -> bool:
+    """Distinguish a section ID from a decimal in an intake label."""
+    if not entry["ident"].startswith("3."):
+        return False
+    if entry["end"]:
+        return True
+    rest = entry["rest"]
+    bold = _BOLD_LABEL_RE.match(rest)
+    if not bold:
+        # An established inventory can use unit-shaped labels such as
+        # "pH compensation". Require a complete label before taking that ID.
+        if numbered_inventory and _numbered_sentence_label(rest):
+            return True
+        word = rest.split(maxsplit=1)[0]
+        # A can open a numbered label ("A shield ring") or denote amperes.
+        if word != "A" and _UNIT_RE.match(rest):
+            return False
+        if not rest[0].isupper():
+            return False
+        if word.isupper():
+            return numbered_inventory and not mixed
+        return numbered_inventory or not mixed
+    # A bold fragment may be part of a longer colon-delimited label,
+    # e.g. "3.7 **mm** clearance: ...". A complete bold label still
+    # provides evidence of an explicit ID.
+    if (
+        bold["label"].endswith((".", ":"))
+        or rest[bold.end("label") + 2 :].startswith(".")
+    ):
+        return True
+    body = bold["body"]
+    # In a mixed list, bold text followed by lowercase prose could be an
+    # inline unit ("3.7 **mm** clearance limits travel."). Reserve that
+    # ambiguous spelling for lists numbered throughout.
+    if mixed and body[:1].islower():
+        return False
+    colon = _LABEL_COLON_RE.search(body)
+    sentence_end = body.find(". ")
+    return (
+        colon is None
+        or colon.start() == 0
+        or 0 <= sentence_end < colon.start()
+    )
+
+
+def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
+    """Read legacy numbered features or the intake's top-level list."""
+    next_heading = _ANY_HEADING_RE.search(body, heading.end())
+    stop = next_heading.start() if next_heading else len(body)
+    lines = body[heading.end() : stop].splitlines()
+
+    # The original provisional heading uses the legacy numbered-entry
+    # grammar even when numbered items have ordinary supporting bullets.
+    if not heading["key"]:
+        numbered = _numbered_starts(lines)
+        if numbered:
+            return _read_entries(lines, numbered, numbered=True)
+
+    # Locate top-level item boundaries before folding any bullet's text.
+    # An apparent bare ID can be a wrapped measurement. Look at its own
+    # paragraph, including a wrapped bold label, to decide whether it
+    # starts a feature or stays in the preceding bullet.
+    candidates = [
+        index for index, line in enumerate(lines)
+        if _BULLET_RE.match(line) or _ENTRY_RE.match(line)
+    ]
+    numbered = {}
+    bullet_starts = set()
+    marked_bullet = False
+    plain_numbered_heading = False
+    plain_numbered_ids = set()
+    plain_label_without_unit = False
+    labelled_unnumbered_bullet = False
+    ambiguous_bare = {}
+    content_indent = None
+    for start, stop in pairwise([*candidates, len(lines)]):
+        line = lines[start].expandtabs(4)
+        indent = len(line) - len(line.lstrip(" "))
+        if content_indent is not None and indent >= content_indent:
+            continue
+
+        bullet = _BULLET_RE.match(line)
+        if bullet:
+            content_indent = bullet.start("rest")
+            bullet_starts.add(start)
+            # Keep numbering evidence from both sides of a bare opening
+            # before deciding whether that line belongs to its parent.
+            paragraph, _ = _opening_paragraph(lines, start, stop)
+            rest = _BULLET_RE.match(paragraph)["rest"]
+            entry = _ENTRY_RE.match(rest)
+            if entry and entry["ident"].startswith("3."):
+                if _explicit_intake_number(entry, mixed=True):
+                    marked_bullet = True
+                elif _numbered_sentence_label(entry["rest"]):
+                    plain_numbered_ids.add(entry["ident"])
+                    plain_numbered_heading |= _explicit_intake_number(
+                        entry, mixed=False
+                    )
+                    plain_label_without_unit |= not _UNIT_RE.match(
+                        entry["rest"]
+                    )
+            elif _split_text(rest, colon_label=True)[0]:
+                labelled_unnumbered_bullet = True
+            continue
+
+        entry = _ENTRY_RE.match(lines[start])
+        after_opening = start + 1
+        if bullet_starts and not numbered:
+            paragraph, after_opening = _opening_paragraph(lines, start, stop)
+            entry = _ENTRY_RE.match(paragraph)
+            continues_bullet = bool(lines[start - 1].strip())
+            # A period can end the preceding sentence ("gain at\n3.3.").
+            # Give a bare decimal in a soft wrap independent numbering
+            # evidence before using it to split the bullet.
+            period_in_paragraph = continues_bullet and entry["end"] == "."
+            if period_in_paragraph or not _explicit_intake_number(
+                entry, mixed=continues_bullet
+            ):
+                if _explicit_intake_number(
+                    entry, mixed=continues_bullet, numbered_inventory=True
+                ):
+                    ambiguous_bare[start] = (entry, after_opening)
+                continue
+        numbered[start] = (entry, after_opening)
+        content_indent = None
+
+    # An independently labelled intake bullet weighs against interpreting a
+    # plain decimal as an ID. A list of distinct IDs and sentence labels
+    # can establish numbering without relying on the labels' capitalization.
+    consistently_numbered = (
+        len(plain_numbered_ids) > 1
+        and len(plain_numbered_ids) == len(bullet_starts)
+        and plain_label_without_unit
+    )
+    numbered_inventory = bool(numbered) or marked_bullet or (
+        (plain_numbered_heading or consistently_numbered)
+        and not labelled_unnumbered_bullet
+    )
+    if numbered_inventory:
+        numbered.update(ambiguous_bare)
+
+    bullets = {}
+    bullet_numbers = {}
+    boundaries = sorted([*numbered, *bullet_starts, len(lines)])
+    for start, stop in pairwise(boundaries):
+        if start in bullet_starts:
+            paragraph, end = _opening_paragraph(lines, start, stop)
+            bullet = _BULLET_RE.match(paragraph)
+            bullets[start] = (bullet, end)
+            entry = _ENTRY_RE.match(bullet["rest"])
+            if entry and (
+                not heading["key"] or _explicit_intake_number(
+                    entry, mixed=False, numbered_inventory=numbered_inventory
+                )
+            ):
+                bullet_numbers[start] = (entry, end)
+
+    mixed = len(bullet_numbers) < len(bullets)
+    for start, (entry, end) in bullet_numbers.items():
+        if not mixed or not heading["key"] or _explicit_intake_number(
+            entry, mixed=True, numbered_inventory=numbered_inventory
+        ):
+            numbered[start] = (entry, end)
+
+    if numbered:
+        return _read_entries(lines, numbered, numbered=True)
+    return _read_entries(lines, bullets, numbered=False)
 
 
 def parse_features(
@@ -268,9 +505,10 @@ def parse_features(
     Resolution order (each step is used only when the previous yields
     nothing):
 
-    1. Numbered entries inside the ``§3 — Inventive features`` section.
-    2. Numbered entries anywhere in the document (a brief that renamed or
-       dropped the canonical heading).
+    1. The feature section: its numbered ``N.M`` entries or, when it has
+       none, its top-level bullets (numbered ``3.1``/``3.2``/...).
+    2. Numbered entries anywhere in the document — only for a brief with
+       no feature section, one that renamed or dropped the heading.
     3. A single synthetic ``title`` feature from the frontmatter ``title``.
 
     Raises:
@@ -280,10 +518,13 @@ def parse_features(
     title = _frontmatter_title(brief_text)
     body = _strip_frontmatter(brief_text)
 
-    section = _feature_section(body)
-    entries = _parse_entries(section) if section is not None else []
-    if not entries:
-        entries = _parse_entries(body)
+    heading = _FEATURE_HEADING_RE.search(body)
+    if heading:
+        entries = _parse_feature_section(body, heading)
+    else:
+        lines = body.splitlines()
+        starts = _numbered_starts(lines)
+        entries = _read_entries(lines, starts, numbered=True)
 
     features: List[Feature] = []
     for ident, label, text in entries:
@@ -311,8 +552,10 @@ def parse_features(
 
     raise BriefFeatureError(
         "no inventive features could be parsed from the brief "
-        "(looked for a '§3 — Inventive features' section, then any "
-        "'N.M ...' numbered entries, then the frontmatter title). "
+        "(looked for a '§3 — Inventive features' or 'Key inventive features' "
+        "section of 'N.M ...' numbered entries or top-level bullets — without "
+        "one, such numbered entries anywhere in the document — then the "
+        "frontmatter title). "
         "Pass --query \"<terms>\" to search explicitly."
     )
 
