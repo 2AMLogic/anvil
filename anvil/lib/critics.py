@@ -486,7 +486,8 @@ _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
     # In ``39/44`` the cutoff is the numerator; never start after the slash.
     rf"(?<![\w./])(?<!/ ){_MEMO_THRESHOLD_POINTS}"
     rf"(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?{_MEMO_THRESHOLD_GAP}"
-    rf"(?:(?:≥|>=|>|<){_MEMO_THRESHOLD_GAP})?"
+    # A preceding comparison can describe a cutoff (``< 35 advance threshold``).
+    # A comparison after the number would instead compare a score to the cutoff.
     r"(?:advance|audit[-\s]?grade)\s+threshold_{0,2}\b"
     # A label with its own value belongs to the next field.
     rf"(?!{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}\d)",
@@ -496,8 +497,9 @@ _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
 # alternatives before boundaries so ``; ≥39`` can continue a tier list.
 _MEMO_THRESHOLD_FIELD_TOKEN = re.compile(
     rf"(?:(?:\bor\b|\band\b|\bvs\b\.?|[,;/]){_MEMO_THRESHOLD_GAP}(?:≥|>=){_MEMO_THRESHOLD_GAP}"
-    # A plain ``or 39`` can end the field or carry a tier qualifier or a unit.
-    rf"|\bor\b{_MEMO_THRESHOLD_GAP}(?=\d+{_MEMO_THRESHOLD_GAP}"
+    # Plain numbers in a tier list can end the field or carry a qualifier or unit.
+    # A slash can be part of a fraction and a semicolon can end the field.
+    rf"|(?:\bor\b|\band\b|\bvs\b\.?|,){_MEMO_THRESHOLD_GAP}(?=\d+{_MEMO_THRESHOLD_GAP}"
     rf"(?:(?:points?|for|to)\b|[/(),;|.!?·—]|$)))"
     rf"{_MEMO_THRESHOLD_POINTS}"
     r"|[();|·—]|[.!?](?=[`*_]*(?:\s|$))",
@@ -623,10 +625,14 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
         line = line.lstrip()
         # Try bare annotations only at the start or directly after a known
         # field. Intervening prose can introduce an unrelated quorum cutoff.
+        score_fields = list(_MEMO_SCORE_FIELD.finditer(line))
         annotation_starts = [0]
-        annotation_starts.extend(m.end() for m in _MEMO_SCORE_FIELD.finditer(line))
+        annotation_starts.extend(m.end() for m in score_fields)
         for pattern in (_MEMO_THRESHOLD_LABEL_FIRST, _MEMO_THRESHOLD_NUMBER_FIRST):
             for match in pattern.finditer(line):
+                # Skip cutoff matches that consume a number from a score field.
+                if any(field.start() <= match.start() < field.end() for field in score_fields):
+                    continue
                 values.update(_memo_threshold_field_values(line, match))
                 annotation_starts.append(match.end())
         for start in annotation_starts:

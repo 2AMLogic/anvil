@@ -857,6 +857,28 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
             Verdict.REVISE,
         ),
         (
+            "**Total: 40 / 44**\nAdvance threshold: 35 (general), 39 (customer-facing).",
+            44,
+            Verdict.REVISE,
+        ),
+        ("**Total: 40 / 44** (threshold ≥35, 39).", 44, Verdict.REVISE),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: 35 for general work and 39 for customer-facing work.",
+            44,
+            Verdict.REVISE,
+        ),
+        ("**Total: 40 / 44**\nAdvance threshold: 35 vs. 39.", 44, Verdict.REVISE),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: 39, 4 reviewers required.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: 39; 4 (quorum of reviewers).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
             "**Total: 40 / 44**. Advance threshold: ≥39. A quorum of 4 or 5 reviewers is required.",
             39,
             Verdict.ADVANCE,
@@ -877,6 +899,18 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
             Verdict.ADVANCE,
         ),
         ("**Total: 40 / 44**\n(≥ 39/44 advance threshold)", 39, Verdict.ADVANCE),
+        (
+            "Total: 40 / 44 < advance threshold\nDecision: advance: false",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44**\n40 >= advance threshold.",
+            44,
+            Verdict.REVISE,
+        ),
+        ("Total: 40 / 44 advance threshold", 44, Verdict.REVISE),
+        ("**Total: 40 / 44** (< 41 advance threshold)", 41, Verdict.REVISE),
         (
             "**Total: 40 / 44**\nThe advance threshold is **≥39/44** (customer-facing tier).",
             39,
@@ -900,9 +934,12 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
     ids=[
         "quorum", "same-line-quorum", "score-and-quorum", "conflicting-annotations",
         "dimension-score", "tiers-or", "bare-tiers-or", "bare-tiers-with-one-operator", "tiers-comma",
+        "plain-tiers-comma", "bare-plain-tiers-comma", "plain-tiers-and", "plain-tiers-vs",
+        "comma-reviewer-count", "reviewer-count-next-field",
         "quorum-in-next-sentence", "quorum-in-annotation", "quorum-after-annotation",
         "quorum-in-qualifier",
-        "number-first-fraction", "is-fraction", "is-points",
+        "number-first-fraction", "score-left-of-comparison", "scalar-left-of-comparison",
+        "score-field-adjacent-label", "number-first-below-cutoff", "is-fraction", "is-points",
         "colon-unicode", "colon-ascii", "adjacent-lines", "same-line-fields", "sentence-period",
     ],
 )
