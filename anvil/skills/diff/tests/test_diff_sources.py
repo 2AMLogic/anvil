@@ -3,8 +3,8 @@
 Covers ``resolve_body_file``, ``enumerate_versions``,
 ``resolve_version_pair`` (including the pinned-``.latest``-symlink case
 via ``anvil.lib.latest_resolution``), ``resolve_deslop_pair``, and the
-issue #1628 output guard (``version_dir_inputs``, ``deslop_inputs``,
-``check_output_path``).
+issue #1628 output guard (``version_dir_inputs``, ``thread_version_inputs``,
+``deslop_inputs``, ``check_output_path``).
 
 Test filename is distinct per the #58 packaging convention.
 """
@@ -725,6 +725,114 @@ def test_version_dir_inputs_follow_a_latest_symlink(tmp_path: Path) -> None:
     ]
 
 
+def test_thread_version_inputs_cover_every_version_dir_of_the_slug(
+    tmp_path: Path,
+) -> None:
+    _make_portfolio(tmp_path)
+    (tmp_path / "acme.3.review").mkdir()
+    (tmp_path / "acme.3.handout").mkdir()
+    (tmp_path / "acme.4.md").write_text("a file, not a version\n", encoding="utf-8")
+    try:
+        os.symlink("acme.2", tmp_path / "acme.latest")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+
+    inputs = sources.thread_version_inputs(tmp_path, "acme")
+
+    assert _protected_names(inputs) == [
+        "acme.1",
+        "acme.2",
+        "acme.3",
+        "acme.3.handout",
+        "acme.3.review",
+    ]
+    assert all(item.tree for item in inputs)
+    assert {item.why for item in inputs} == {
+        "every version directory of the thread and its critic siblings is "
+        "immutable once written, so anvil:diff never writes into one"
+    }
+    assert [item.role for item in inputs] == [
+        "unselected version directory",
+        "unselected version directory",
+        "unselected version directory",
+        "sibling directory of acme.3",
+        "sibling directory of acme.3",
+    ]
+
+
+def test_thread_version_inputs_names_the_unselected_dir_in_a_refusal(
+    tmp_path: Path,
+) -> None:
+    _make_portfolio(tmp_path)
+    protected = sources.thread_version_inputs(tmp_path, "acme")
+
+    with pytest.raises(sources.OutputConflictError) as excinfo:
+        sources.check_output_path(tmp_path / "acme.3" / "new.html", protected)
+
+    message = str(excinfo.value)
+    assert (
+        f"it is inside {tmp_path / 'acme.3'} (unselected version directory)" in message
+    )
+    assert "an input of this diff" not in message
+    sources.check_output_path(tmp_path / "report.html", protected)
+
+
+def test_thread_version_inputs_follow_a_version_symlink(
+    tmp_path: Path,
+) -> None:
+    draft = tmp_path / "drafts" / "third"
+    draft.mkdir(parents=True)
+    (draft / "acme.md").write_text("v3\n", encoding="utf-8")
+    for n in (1, 2):
+        _make_version(tmp_path, "acme", n, f"v{n}\n")
+    try:
+        (tmp_path / "acme.3").symlink_to(draft, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+
+    inputs = sources.thread_version_inputs(tmp_path, "acme")
+
+    assert _protected_names(inputs) == ["acme.1", "acme.2", "acme.3", "third"]
+
+
+def test_thread_version_inputs_fails_closed_on_an_unlistable_thread_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``enumerate_versions`` answers ``[]`` and lets a comparison proceed;
+    the export guard cannot afford the same silence."""
+
+    _make_portfolio(tmp_path)
+    real_iterdir = Path.iterdir
+
+    def deny(path: Path):
+        if path == tmp_path:
+            raise PermissionError(str(path))
+        return real_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", deny)
+
+    assert sources.enumerate_versions(tmp_path, "acme") == []
+    with pytest.raises(sources.OutputInspectionError, match="cannot list directory"):
+        sources.thread_version_inputs(tmp_path, "acme")
+
+
+def test_thread_version_inputs_fails_closed_on_an_uninspectable_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_portfolio(tmp_path)
+    real_stat = os.stat
+
+    def deny(path, *args, **kwargs):
+        if Path(path) == tmp_path / "acme.3":
+            raise PermissionError(str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", deny)
+
+    with pytest.raises(sources.OutputInspectionError, match="cannot inspect .*acme.3"):
+        sources.thread_version_inputs(tmp_path, "acme")
+
+
 def test_deslop_inputs_name_origin_cleaned_and_the_rationale_slot(
     tmp_path: Path,
 ) -> None:
@@ -833,3 +941,38 @@ def test_check_output_path_sees_through_symlinks_and_hard_links(
     ):
         with pytest.raises(sources.OutputConflictError):
             sources.check_output_path(out, protected)
+
+
+def test_check_output_path_inspects_a_directory_shared_by_trees_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The versions of a thread often link one figures directory. Protecting
+    every version (#1694) must not inspect that directory's files once per
+    version, and the shared directory must stay protected."""
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    figure = shared / "figure.svg"
+    figure.write_text("<svg/>\n", encoding="utf-8")
+    for n in (1, 2, 3):
+        version = _make_version(tmp_path, "acme", n, f"v{n}\n")
+        try:
+            os.symlink(os.path.relpath(shared, version), version / "figures")
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks not supported on this filesystem")
+    protected = sources.thread_version_inputs(tmp_path, "acme")
+    real_stat = os.stat
+    inspections: List[Path] = []
+
+    def counting_stat(path, *args, **kwargs):
+        if Path(path).name == figure.name:
+            inspections.append(Path(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counting_stat)
+
+    sources.check_output_path(tmp_path / "report.html", protected)
+
+    assert len(inspections) == 1
+    with pytest.raises(sources.OutputConflictError):
+        sources.check_output_path(shared / "new-report.html", protected)

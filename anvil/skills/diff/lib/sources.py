@@ -20,7 +20,10 @@ input used to be written anyway -- the compared draft became
 is this module's job, so the guard lives here: ``version_dir_inputs`` /
 ``deslop_inputs`` name the protected paths for a mode and
 ``check_output_path`` refuses a destination that is one of them, or lies
-inside one, before anything is written.
+inside one, before anything is written. Every version dir of the thread
+is immutable whether or not the comparison reads it, so
+``thread_version_inputs`` protects the unselected ones too (issue
+#1694).
 
 For a TeX thread the "file" of mode 1 is a tree: ``resolve_tex_tree``
 walks the entry file's ``\\input``/``\\include`` children through
@@ -60,11 +63,19 @@ __all__ = [
     "resolve_version_dir",
     "resolve_deslop_pair",
     "version_dir_inputs",
+    "thread_version_inputs",
     "deslop_inputs",
     "check_output_path",
     "resolve_tex_tree",
     "pair_tex_trees",
 ]
+
+_INPUT_WHY = "an input of this diff. anvil:diff never writes to an input path"
+_IMMUTABLE_WHY = (
+    "every version directory of the thread and its critic siblings is "
+    "immutable once written, so anvil:diff never writes into one"
+)
+_UNSELECTED_ROLE = "unselected version directory"
 
 
 class VersionPairError(ValueError):
@@ -95,7 +106,8 @@ class ProtectedInput:
 
     ``role`` is the operator-facing description printed beside the path
     in the refusal message ("left input file", "selected version
-    directory", ...).
+    directory", ...), and ``why`` is the clause after it that says why
+    the path is protected.
     ``tree=False`` protects exactly ``path``; ``tree=True`` protects
     ``path`` and everything at or under it, so a *new* file inside an
     immutable version dir or critic sibling is refused too.
@@ -107,6 +119,7 @@ class ProtectedInput:
     role: str
     tree: bool = False
     case_probe: Optional[Path] = None
+    why: str = _INPUT_WHY
 
 
 _VERSION_DIR_RE = re.compile(r"^(?P<slug>.+)\.(?P<n>\d+)$")
@@ -339,7 +352,34 @@ def resolve_deslop_pair(
 # ---------------------------------------------------------------------------
 
 
-def _sibling_dirs(version_dir: Path) -> List[Path]:
+def _directory_entries(parent: Path) -> dict[str, Path]:
+    try:
+        return {child.name: child for child in sorted(parent.iterdir())}
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot list directory {parent}: {exc.strerror or exc}"
+        ) from exc
+
+
+def _same_entry(parent: Path, first: str, second: str, entries: dict[str, Path]) -> bool:
+    """Whether the filesystem treats two names as spellings of one entry."""
+
+    if first == second:
+        return True
+    if first in entries:
+        if second in entries:
+            return False
+        first, second = second, first
+    # Probe the unlisted spelling first. Compare the entries themselves:
+    # distinct symlinks may lead to the same directory.
+    first_stat = _stat_if_present(parent / first, follow_symlinks=False)
+    if first_stat is None:
+        return False
+    second_stat = _stat_if_present(parent / second, follow_symlinks=False)
+    return second_stat is not None and os.path.samestat(first_stat, second_stat)
+
+
+def _sibling_dirs(version_dir: Path, entries: dict[str, Path]) -> List[Path]:
     """Every existing ``<version_dir>.<tag>/`` directory next to it.
 
     Same shape rule as ``anvil.lib.critics.discover_critics`` (one tag
@@ -352,29 +392,12 @@ def _sibling_dirs(version_dir: Path) -> List[Path]:
     """
 
     found: List[Path] = []
-    parent = version_dir.parent
-    try:
-        children = sorted(parent.iterdir())
-    except OSError as exc:
-        raise OutputInspectionError(
-            f"cannot list directory {parent}: {exc.strerror or exc}"
-        ) from exc
-
-    version_name = version_dir.name
-    version_entry = _stat_if_present(version_dir, follow_symlinks=False)
-    entry_names = {child.name for child in children}
-    for child in children:
+    for child in entries.values():
         stem, _, tag = child.name.rpartition(".")
         if stem in ("", ".", "..") or not tag:
             continue
-        if stem != version_name:
-            # Ask the filesystem whether the two spellings look up the same
-            # entry. Distinct entries can be links to the same version.
-            if version_entry is None or {stem, version_name} <= entry_names:
-                continue
-            stem_entry = _stat_if_present(parent / stem, follow_symlinks=False)
-            if stem_entry is None or not os.path.samestat(version_entry, stem_entry):
-                continue
+        if not _same_entry(version_dir.parent, version_dir.name, stem, entries):
+            continue
         try:
             if stat.S_ISDIR(child.stat().st_mode):
                 found.append(child)
@@ -388,9 +411,14 @@ def _sibling_dirs(version_dir: Path) -> List[Path]:
 
 
 def version_dir_inputs(
-    version_dir: Path, *, resolved_dir: Optional[Path] = None
+    version_dir: Path,
+    *,
+    resolved_dir: Optional[Path] = None,
+    role: str = "selected version directory",
+    why: str = _INPUT_WHY,
+    entries: Optional[dict[str, Path]] = None,
 ) -> List[ProtectedInput]:
-    """The protected trees for one selected version dir.
+    """The protected trees for one version dir.
 
     The version dir itself and each of its ``<version_dir>.<tag>/``
     siblings. When ``version_dir`` is a ``.latest`` pin (a symlink --
@@ -403,7 +431,10 @@ def version_dir_inputs(
 
     Siblings are protected whether or not this run reads them (i.e. also
     under ``--no-review-overlay``): the flag chooses what is rendered, not
-    which directories the framework treats as immutable.
+    which directories the framework treats as immutable. ``role`` names
+    the version dir and ``why`` the version dir and its siblings in a
+    refusal. A caller enumerating versions can reuse the entries it just
+    listed in ``version_dir.parent``.
     """
 
     version_dir = Path(version_dir)
@@ -416,14 +447,55 @@ def version_dir_inputs(
     if resolved.absolute() != version_dir.absolute():
         candidates.append(resolved)
     for candidate in candidates:
-        inputs.append(
-            ProtectedInput(candidate, "selected version directory", tree=True)
-        )
-        for sibling in _sibling_dirs(candidate):
+        inputs.append(ProtectedInput(candidate, role, tree=True, why=why))
+        siblings_in = entries
+        if siblings_in is None or candidate.parent != version_dir.parent:
+            siblings_in = _directory_entries(candidate.parent)
+        for sibling in _sibling_dirs(candidate, siblings_in):
             inputs.append(
                 ProtectedInput(
-                    sibling, f"sibling directory of {candidate.name}", tree=True
+                    sibling,
+                    f"sibling directory of {candidate.name}",
+                    tree=True,
+                    why=why,
                 )
+            )
+    return inputs
+
+
+def thread_version_inputs(thread_dir: Path, slug: str) -> List[ProtectedInput]:
+    """The protected trees for every ``<slug>.<N>`` dir under ``thread_dir``.
+
+    Each version dir of the thread and each of its ``<version_dir>.<tag>``
+    siblings, whether or not the comparison selected it (issue #1694): a
+    version dir is immutable once written whichever version is displayed,
+    so an export into one this diff never opens is refused like one into
+    a selected version. A selected dir is listed too, under the same
+    ``role``; a caller that adds the selected inputs first keeps their
+    message.
+
+    Unlike :func:`enumerate_versions` this is the export guard, so it
+    fails closed and asks the filesystem which directories belong to
+    ``slug``: :class:`OutputInspectionError` is raised when the thread
+    dir cannot be listed or a matching child cannot be inspected, and on a
+    case-folding filesystem ``acme.3`` is the directory ``ACME.3`` names,
+    which is where ``--out`` would land.
+    """
+
+    thread_dir = Path(thread_dir)
+    entries = _directory_entries(thread_dir)
+    inputs: List[ProtectedInput] = []
+    for child in entries.values():
+        _, dot, ordinal = child.name.rpartition(".")
+        if not dot or not ordinal.isdecimal():
+            continue
+        requested = f"{slug}.{ordinal}"
+        if not _same_entry(thread_dir, requested, child.name, entries):
+            continue
+        info = _stat_if_present(child)
+        if info is not None and stat.S_ISDIR(info.st_mode):
+            inputs += version_dir_inputs(
+                child, role=_UNSELECTED_ROLE, why=_IMMUTABLE_WHY, entries=entries
             )
     return inputs
 
@@ -528,6 +600,7 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     resolved = Path(os.path.realpath(out))
     ancestors = resolved.parents
     destination_ids = None
+    visited = set()
     for item in protected:
         path, role = item.path, item.role
         if _same_path(resolved, path, case_probe=item.case_probe):
@@ -543,7 +616,7 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
                     info = _stat_if_present(candidate)
                     if info is not None:
                         destination_ids.add((info.st_dev, info.st_ino))
-            match = _matching_tree_path(resolved, path, destination_ids)
+            match = _matching_tree_path(resolved, path, destination_ids, visited)
             if match is None:
                 continue
             alias, kind = match
@@ -553,15 +626,23 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
             path, role = alias, f"{kind} inside {path}"
         raise OutputConflictError(
             f"refusing to write --out {out}: {relation} {path} "
-            f"({role}), an input of this diff. anvil:diff never "
-            "writes to an input path -- pass a different --out location."
+            f"({role}), {item.why} -- pass a different --out location."
         )
 
 
 def _matching_tree_path(
-    out: Path, tree: Path, destination_ids: set[Tuple[int, int]]
+    out: Path,
+    tree: Path,
+    destination_ids: set[Tuple[int, int]],
+    visited: set[Tuple[int, int]],
 ) -> Optional[Tuple[Path, str]]:
-    """Find a protected file or directory that the export would write to or under."""
+    """Find a protected file or directory that the export would write to or under.
+
+    ``visited`` collects the identities of the directories inspected in
+    this check, across every protected tree: one reached from several
+    trees (a figures directory each version links) answers the same two
+    questions for each, so it is inspected once.
+    """
 
     def on_error(exc: OSError) -> None:
         raise OutputInspectionError(
@@ -570,7 +651,6 @@ def _matching_tree_path(
 
     # Follow linked subdirectories so their files are protected under all
     # names. Prune directories already visited to break symlink cycles.
-    visited = set()
     for directory, subdirectories, filenames in os.walk(
         tree, topdown=True, onerror=on_error, followlinks=True
     ):

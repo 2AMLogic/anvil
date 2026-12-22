@@ -33,7 +33,8 @@ It is the eighth utility skill (alongside `anvil:project-migrate`,
 dir, an origin file, or any other input path. Non-interactive runs write
 HTML to `--out` or print the path of an owner-only temporary file.
 Explicit `--no-serve` without `--out` prints the HTML itself. An `--out`
-that names an input is refused (see Constraints).
+that names an input, or lands inside a version dir of the compared
+thread, is refused (see Constraints).
 
 ## Why it exists
 
@@ -178,10 +179,12 @@ usable page with that section simply omitted — never an exception. See
   (`lib/sources.py::check_output_path`). Refused, with exit `1`, a
   message naming the conflicting input, and nothing written:
   - `files` — either compared file;
-  - `versions` — anything at or under a selected version dir or one of
-    its `<version>.<tag>/` siblings (a *new* file there too — those
-    directories are immutable — and with or without
-    `--no-review-overlay`), reached by its own name or through a
+  - `versions` — anything at or under a version dir of the compared
+    thread or one of its `<version>.<tag>/` siblings, selected for the
+    comparison or not (#1694: every version dir is immutable once
+    written, so a digit typo in `--out` cannot overwrite a revision the
+    diff never opens) — a *new* file there too, with or without
+    `--no-review-overlay`, reached by its own name or through a
     `.latest` pin. A directory linked from a protected tree is also
     protected, including when `--out` uses its storage path directly.
     In TeX comparisons this also protects external includes, even when
