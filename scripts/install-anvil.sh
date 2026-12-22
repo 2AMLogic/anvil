@@ -2712,7 +2712,7 @@ link_check_pure_shim() {
 # that would provide it, when it is not installed, carries no readable VERSION
 # or layout_version, or lacks any subdirectory the layout links.
 link_verify_channel() {
-  local sub
+  local sub legacy_root
   [[ -d "$LINK_CHANNEL_DIR" ]] \
     || error "channel '$LINK_CHANNEL' is not installed under $HOST_TOOL_DIR (nothing at $LINK_CHANNEL_DIR); install and activate it first: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   [[ -r "$LINK_CHANNEL_DIR/VERSION" ]] \
@@ -2729,6 +2729,14 @@ link_verify_channel() {
     [[ -d "$LINK_CHANNEL_DIR/$sub" ]] \
       || error "channel '$LINK_CHANNEL' ($LINK_CHANNEL_DIR) has no $sub/ directory, so a linked consumer could not resolve it$( [[ "$sub" == ".venv" ]] && printf ' -- the version tree was installed with --no-sync; install a venv-bearing tree and point the channel at it' ); nothing was linked. Re-install the channel: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   done
+  # The consumer runs the destination's uninstaller through .anvil/scripts.
+  # Releases before the JSON reader took link_root literally up to the next
+  # quote and stripped a trailing slash. Check the manifest we would write.
+  if [[ ! -r "$LINK_CHANNEL_DIR/scripts/read-linked-manifest.py" ]]; then
+    legacy_root="$(write_linked_manifest | sed -n 's/^  "link_root": "\([^"]*\)".*/\1/p')"
+    [[ "${legacy_root%/}" == "$HOST_ROOT" ]] \
+      || error "update channel '$LINK_CHANNEL' under $HOST_ROOT before linking: its installed uninstaller cannot read this link root from the new manifest"
+  fi
   ok "channel '$LINK_CHANNEL' -> v$LINK_CHANNEL_VERSION (layout_version $LINK_CHANNEL_LAYOUT)"
 }
 
@@ -3115,8 +3123,7 @@ PYPROJECT_EOF
 # repo is known to work with), and no machine-local field, so it is
 # byte-identical on every machine that links the same channel.
 write_linked_manifest() {
-  local manifest_path="$1" link_root="$2" channel="$3" layout_version="$4" min_version="$5"
-  python3 - "$link_root" "$channel" "$layout_version" "$min_version" > "$manifest_path" <<'PY'
+  python3 - "$HOST_ROOT" "$LINK_CHANNEL" "$LINK_CHANNEL_LAYOUT" "$LINK_CHANNEL_VERSION" <<'PY'
 import json
 import sys
 
@@ -3259,7 +3266,7 @@ link_step_manifest() {
     return 0
   fi
   mkdir -p "$TARGET/.anvil"
-  write_linked_manifest "$LINK_MANIFEST" "$HOST_ROOT" "$LINK_CHANNEL" "$LINK_CHANNEL_LAYOUT" "$LINK_CHANNEL_VERSION"
+  write_linked_manifest > "$LINK_MANIFEST"
   ok ".anvil/install-metadata.json written (mode: linked, channel $LINK_CHANNEL, min_version $LINK_CHANNEL_VERSION)"
 }
 

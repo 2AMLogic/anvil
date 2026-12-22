@@ -91,13 +91,15 @@ def _link(
     return _run(f"--link={channel}", f"--root={root}", *extra, str(consumer))
 
 
-def _uninstall(consumer: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+def _uninstall(
+    consumer: Path, *extra: str, script: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(UNINSTALLER), str(consumer), "--yes", *extra],
+        ["bash", str(script or consumer / ".anvil/scripts/uninstall-anvil.sh"), "--yes", *extra],
         check=False,
         capture_output=True,
         text=True,
-        cwd=REPO_ROOT,
+        cwd=consumer,
         stdin=subprocess.DEVNULL,
     )
 
@@ -404,6 +406,51 @@ def _legacy_consumer(root: Path, consumer: Path) -> Path:
     return consumer
 
 
+@pytest.mark.parametrize(
+    ("name", "compatible"),
+    [(r"Tools\new", False), ('Tools "Studio"', False), ("Atelier Montréal", True)],
+)
+def test_relink_checks_the_destination_uninstallers_manifest_reader(
+    two_channel_root: Path, tmp_path: Path, name: str, compatible: bool
+) -> None:
+    root = tmp_path / name
+    shutil.copytree(two_channel_root, root, symlinks=True)
+    scripts = root / "anvil" / NARROW / "scripts"
+    (scripts / "read-linked-manifest.py").unlink()
+    # The part of the 0.11.83 uninstall preview affected by the manifest writer:
+    # it reads the literal field and checks links against the resulting channel.
+    (scripts / "uninstall-anvil.sh").write_text(
+        r"""#!/usr/bin/env bash
+set -eu
+[[ "$*" == "--yes --dry-run" ]]
+consumer="${BASH_SOURCE[0]%/.anvil/scripts/*}"
+manifest="$consumer/.anvil/install-metadata.json"
+root="$(sed -n 's/^  "link_root": "\([^"]*\)".*/\1/p' "$manifest")"
+channel="$(sed -n 's/^  "channel": "\([^"]*\)".*/\1/p' "$manifest")"
+[[ "$(readlink "$consumer/.anvil/scripts")" == "${root%/}/anvil/$channel/scripts" ]]
+"""
+    )
+    consumer = _legacy_consumer(root, tmp_path / "consumer")
+    before = _snapshot(consumer)
+    host_before = _host_state(root)
+
+    for flags in [("--dry-run",), ()]:
+        result = _link(root, consumer, NARROW, *flags)
+        if compatible:
+            assert_ok(result)
+        else:
+            assert result.returncode != 0, result.stdout
+            assert f"channel '{NARROW}'" in result.stderr
+            assert "uninstall" in result.stderr and "update" in result.stderr
+        if flags or not compatible:
+            assert _snapshot(consumer) == before
+
+    expected = NARROW if compatible else WIDE
+    assert _links(consumer) == _expected_links(root, expected, CHANNEL_SKILLS[expected])
+    assert_ok(_uninstall(consumer, "--dry-run"))
+    assert _host_state(root) == host_before
+
+
 @pytest.mark.parametrize("name", [r"Tools\new", r"Tools\Studio", 'Tools "Studio"'])
 def test_upgrade_from_legacy_manifest(two_channel_root: Path, tmp_path: Path, name: str) -> None:
     root = tmp_path / name
@@ -502,7 +549,8 @@ def test_uninstall_uses_the_recorded_slash_root_spelling(
         link.unlink()
         link.symlink_to(target.replace(str(two_channel_root) + "/anvil/", "//anvil/", 1))
 
-    assert_ok(_uninstall(wide_consumer))
+    # The simulated //anvil host does not exist, so use the checkout entry point.
+    assert_ok(_uninstall(wide_consumer, str(wide_consumer), script=UNINSTALLER))
     assert _links(wide_consumer) == {}
 
 

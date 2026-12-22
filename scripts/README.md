@@ -173,9 +173,13 @@ no link root the committed links dangle, which is harmless unless a job walks th
 `--host`, `--link`, switching a linked install back with `--copy`, and uninstalling
 a linked consumer require `python3`. The linked manifest is read and written as JSON
 so Unicode, quotes and backslashes in the recorded root retain their meaning.
-The writer leaves Unicode in UTF-8 for older channel scripts. For roots containing
-a quote or backslash, use the current resync and staleness scripts, which decode
-those JSON escapes. When a previous installer wrote a path verbatim and its JSON spelling is ambiguous or invalid,
+The writer leaves Unicode in UTF-8 for older channel scripts. If the destination
+channel's uninstaller would misread the root (for example, a path containing a
+literal backslash), both preview and apply stop before changing the consumer.
+Update the channel named in the error, then run `--link` again.
+For roots containing a quote or backslash, use a staleness checker that decodes
+JSON escapes as well.
+When a previous installer wrote a path verbatim and its JSON spelling is ambiguous or invalid,
 the installer and uninstaller check the fixed payload symlinks under `.anvil/`
 for the original path. Missing or conflicting evidence stops the operation before
 it changes the consumer.
