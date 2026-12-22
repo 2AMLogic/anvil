@@ -2757,7 +2757,11 @@ $ANVIL_MARK_END"
 # hash matches (copy mode's auto-upgrade test), or -- for a legacy install
 # with no recorded hash -- the body is byte-identical to the channel's. A
 # directory Anvil never installed is foreign. A skill Anvil installed that the
-# channel no longer ships goes with the link (copy mode's Stage 7.6 prune).
+# channel no longer ships goes with the link (copy mode's Stage 7.6 prune),
+# under the same recorded-hash test: the channel has no copy of it, so an
+# edited body would be deleted with nothing left to recover it from (issue
+# #1616). A retired body with no recorded hash has nothing to be compared
+# with and is pruned.
 link_check_skill_bodies() {
   local dir="$TARGET/.anvil/skills" entry name recorded current
   [[ -d "$dir" && ! -L "$dir" ]] || return 0
@@ -2779,7 +2783,13 @@ link_check_skill_bodies() {
         link_problem ".anvil/skills/$name (differs from the channel's copy and has no recorded as-installed hash to vouch for it -- treated as consumer-modified)"
       fi
     elif link_in_list "$name" ${LINK_REMOVED_SKILLS[@]+"${LINK_REMOVED_SKILLS[@]}"}; then
-      :
+      recorded="$(read_recorded_hash "$LINK_MANIFEST" "$name")"
+      [[ -n "$recorded" ]] || continue
+      if [[ -L "$entry" || ! -d "$entry" ]]; then
+        link_problem ".anvil/skills/$name (not a skill directory Anvil installed)"
+      elif [[ "$recorded" != "$(dir_hash_body_only "$entry")" ]]; then
+        link_problem ".anvil/skills/$name (consumer-modified since install: the recorded as-installed body hash no longer matches, and channel '$LINK_CHANNEL' no longer ships this skill, so linking would delete your edits)"
+      fi
     else
       link_problem ".anvil/skills/$name (a skill directory Anvil did not install)"
     fi
