@@ -342,7 +342,7 @@ class TestCommentedOutDeclarations(unittest.TestCase):
         self.assertEqual([v.kind for v in result.violations], ["value-mismatch"])
 
     def test_later_marker_on_same_line_does_not_overwrite_live_value(self):
-        for gap in ("   ", ""):
+        for gap in ("   ", "", " " + "\\" * 2, " " + "\\" * 4):
             with self.subTest(gap=gap):
                 src = (
                     "% anvil-const: name=rate value=5" + gap
@@ -354,6 +354,7 @@ class TestCommentedOutDeclarations(unittest.TestCase):
                     [(d.name, d.value, d.line_no) for d in result.declarations],
                     [("rate", "5", 1), ("rate", "6", 2)],
                 )
+                self.assertFalse(result.passed)
                 self.assertEqual(
                     [v.kind for v in result.violations], ["value-mismatch"]
                 )

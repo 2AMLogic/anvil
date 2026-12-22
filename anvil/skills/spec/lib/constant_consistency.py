@@ -24,8 +24,8 @@ Only what TeX would see counts as a declaration (#1672). A marker counts when
 its ``%`` is the first unescaped ``%`` on its line — both placements above
 qualify, as does a row carrying a literal ``\\%`` before its marker — and
 marker text that sits inside an existing comment (a commented-out marker, or
-prose quoting the marker) is ignored. That includes a further comment after a
-live marker: its attributes end at a ``%`` that follows whitespace or opens
+prose quoting the marker) is ignored. A live marker's attributes end at an
+unescaped percent that starts the attribute text, follows whitespace, or opens
 another marker. A ``\\newcommand`` that follows an
 unescaped ``%`` on its line is ignored the same way.
 
@@ -113,6 +113,7 @@ Pure stdlib — no third-party deps.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 __all__ = [
@@ -131,12 +132,6 @@ __all__ = [
 # ``%`` of each line (see ``_live_text_and_comment_starts``). Whitespace in the
 # marker cannot include a newline, so every match stays on its own line.
 _MARKER_RE = re.compile(r"%[^\S\n]*anvil-const:[^\S\n]*(?P<attrs>[^\n]*)")
-# The marker's attributes end where a further comment starts on the same line:
-# a ``%`` after whitespace, or one that opens another marker. ``\\%`` and a
-# ``%`` inside a value (``unit=%``) stay part of the attributes.
-_TRAILING_COMMENT_RE = re.compile(
-    r"(?<=\s)%|(?<!\\)%(?=[^\S\n]*anvil-const:)"
-)
 _ATTR_RE = re.compile(r"(?P<key>[A-Za-z_][\w-]*)=(?P<value>\S+)")
 
 # \newcommand{\Name}{body}  /  \renewcommand{\Name}{body} — best-effort,
@@ -261,23 +256,20 @@ def _section_at(tex_source: str, pos: int) -> str | None:
     return best
 
 
-def _first_unescaped_percent(line: str) -> int:
-    """Index of the ``%`` that opens ``line``'s TeX comment, or ``-1``.
+def _unescaped_percents(line: str) -> Iterator[int]:
+    """Yield the positions of unescaped percent signs in a line.
 
-    A ``%`` preceded by a backslash (``\\%``) is a literal percent sign, not a
-    comment, so a table row may carry one before its marker. Backslash parity
-    is honored: ``\\\\%`` is a line break (``\\\\``) followed by a comment,
-    while ``\\\\\\%`` ends in a literal percent.
+    A backslash escapes the next character, including another backslash, so
+    an even run of backslashes leaves the percent that follows it unescaped.
     """
     i = 0
     while i < len(line):
         if line[i] == "\\":
             i += 2
-        elif line[i] == "%":
-            return i
         else:
+            if line[i] == "%":
+                yield i
             i += 1
-    return -1
 
 
 def _live_text_and_comment_starts(tex_source: str) -> tuple[str, list[int]]:
@@ -294,7 +286,7 @@ def _live_text_and_comment_starts(tex_source: str) -> tuple[str, list[int]]:
     lines: list[str] = []
     offset = 0
     for line in tex_source.split("\n"):
-        at = _first_unescaped_percent(line)
+        at = next(_unescaped_percents(line), -1)
         if at >= 0:
             comment_starts.append(offset + at)
             line = line[:at] + " " * (len(line) - at)
@@ -324,10 +316,16 @@ def _parse_one(
             continue
         found = True
         line_no = tex_source.count("\n", 0, match.start()) + 1
-        # The leading space lets a ``%`` that starts the attributes count.
-        attr_text = _TRAILING_COMMENT_RE.split(
-            " " + match.group("attrs"), maxsplit=1
-        )[0]
+        attr_text = match.group("attrs")
+        # A percent within an attribute value (e.g. unit=%) can be literal.
+        for at in _unescaped_percents(attr_text):
+            if (
+                at == 0
+                or attr_text[at - 1].isspace()
+                or _MARKER_RE.match(attr_text, at)
+            ):
+                attr_text = attr_text[:at]
+                break
         attrs = {
             m.group("key"): m.group("value")
             for m in _ATTR_RE.finditer(attr_text)
