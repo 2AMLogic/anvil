@@ -930,6 +930,15 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
             39,
             Verdict.ADVANCE,
         ),
+        ("**Total: 40 / 44**\nAdvance threshold: 35 (or 39 for customer-facing work).", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\nAdvance threshold: 35 (or ≥39 for customer-facing work).", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\n(≥35 or ≥39 advance threshold)", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\n(35 or 39 advance threshold)", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\n(≥35, ≥39 advance threshold)", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**, ≥39 advance threshold", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\nThe advance threshold is 39.", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\nThe advance threshold is 39 for customer-facing work.", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\nThe advance threshold is 35 or 39.", 44, Verdict.REVISE),
     ],
     ids=[
         "quorum", "same-line-quorum", "score-and-quorum", "conflicting-annotations",
@@ -941,6 +950,7 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
         "number-first-fraction", "score-left-of-comparison", "scalar-left-of-comparison",
         "score-field-adjacent-label", "number-first-below-cutoff", "is-fraction", "is-points",
         "colon-unicode", "colon-ascii", "adjacent-lines", "same-line-fields", "sentence-period",
+        "paren-or", "paren-or-marked", "number-first-tiers", "number-first-bare-tiers", "number-first-comma-tiers", "number-first-after-score", "is-sentence", "is-qualified", "is-tiers",
     ],
 )
 def test_legacy_threshold_fields_feed_aggregate(tmp_path, verdict_md, cutoff, verdict):
@@ -1645,7 +1655,8 @@ def test_parse_memo_verdict_threshold_number_first():
         "advance threshold ≥80%",
         "advance threshold: 39.5.",
         "advance threshold is 39.5 points",
-        "advance threshold is 39",
+        "advance threshold is 3 of 9",
+        "advance threshold is 39%",
         "39.5 advance threshold",
     ],
 )

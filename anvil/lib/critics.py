@@ -469,13 +469,18 @@ _MEMO_FLAG_NOT_RAISED = re.compile(
 # field's value. A period after a whole number can end a sentence.
 _MEMO_THRESHOLD_GAP = r"[\s`*_]*"
 _MEMO_THRESHOLD_POINTS = rf"(?P<value>\d+)(?!\d|\.\d|{_MEMO_THRESHOLD_GAP}%)"
-# ``is`` accepts a comparison, a fraction, or a value with a points unit.
+# ``is`` accepts a comparison, a fraction, a value with a points unit, or a
+# whole value that ends the clause or is qualified by ``for``.
 _MEMO_THRESHOLD_UNIT_VALUE = (
     rf"\d+\b{_MEMO_THRESHOLD_GAP}(?:/{_MEMO_THRESHOLD_GAP}\d|points?\b)"
 )
+_MEMO_THRESHOLD_CLAUSE_VALUE = (
+    r"\d+(?=[`*_]*(?:[.!?][`*_]*(?:\s|$)|\s*[(),;|]|\s+for\b|\s*$))"
+)
 _MEMO_THRESHOLD_SEPARATOR = (
     rf"(?::(?:{_MEMO_THRESHOLD_GAP}(?:≥|>=))?|≥|>="
-    rf"|is\b{_MEMO_THRESHOLD_GAP}(?:≥|>=|(?={_MEMO_THRESHOLD_UNIT_VALUE})))"
+    rf"|is\b{_MEMO_THRESHOLD_GAP}(?:≥|>=|(?={_MEMO_THRESHOLD_UNIT_VALUE})"
+    rf"|(?={_MEMO_THRESHOLD_CLAUSE_VALUE})))"
 )
 _MEMO_THRESHOLD_LABEL_FIRST = re.compile(
     r"(?<!\w)[*_`]*(?:advance|audit[-\s]?grade|general-work|customer-facing)\s+threshold"
@@ -503,6 +508,16 @@ _MEMO_THRESHOLD_FIELD_TOKEN = re.compile(
     rf"(?:(?:points?|for|to)\b|[/(),;|.!?·—]|$)))"
     rf"{_MEMO_THRESHOLD_POINTS}"
     r"|[();|·—]|[.!?](?=[`*_]*(?:\s|$))",
+    re.IGNORECASE,
+)
+# A number-first label (``≥35 or ≥39 advance threshold``) can follow the
+# first of its alternatives, which a scan from the label would not see.
+_MEMO_THRESHOLD_PRECEDING = re.compile(
+    rf"(?<![\w./])(?<!/ )(?P<marker>(?:≥|>=|[(\[]){_MEMO_THRESHOLD_GAP})?"
+    rf"(?P<value>\d+)(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?"
+    r"[^();|,\d.!?·—]*(?:\([^()]*\)\s*)?"
+    rf"(?P<joiner>\bor\b|\band\b|\bvs\b\.?|[,/]){_MEMO_THRESHOLD_GAP}"
+    rf"(?:(?:≥|>=){_MEMO_THRESHOLD_GAP})?$",
     re.IGNORECASE,
 )
 # A bare threshold can annotate a complete field, as in AX101's
@@ -593,15 +608,21 @@ def _memo_threshold_field_values(line: str, match: re.Match[str]) -> Iterable[in
     """Yield a cutoff and any alternatives within the same prose field."""
     yield int(match["value"])
     depth = 0
+    opened_at = 0
     for token in _MEMO_THRESHOLD_FIELD_TOKEN.finditer(line, match.end()):
         if token[0] == "(":
             # A tier can have a parenthetical qualifier before the next tier.
             depth += 1
+            opened_at = token.end()
         elif token[0] == ")" and depth:
             depth -= 1
         elif depth == 0:
             if token["value"] is None:
                 break
+            yield int(token["value"])
+        elif token["value"] and not line[opened_at : token.start()].strip(" \t`*_"):
+            # ``35 (or 39 for ...)``: a parenthetical that opens with a
+            # joiner continues the list; a count inside one does not.
             yield int(token["value"])
 
 
@@ -635,6 +656,20 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
                     continue
                 values.update(_memo_threshold_field_values(line, match))
                 annotation_starts.append(match.end())
+                if pattern is not _MEMO_THRESHOLD_NUMBER_FIRST:
+                    continue
+                prior = _MEMO_THRESHOLD_PRECEDING.search(line[: match.start()])
+                # A bare comma joins cutoffs only after a marked or
+                # field-opening number, so a preceding score is not one.
+                if (
+                    prior
+                    and (prior["marker"] or prior["joiner"] not in (",", "/"))
+                    and not any(
+                        field.start() <= prior.start("value") < field.end()
+                        for field in score_fields
+                    )
+                ):
+                    values.add(int(prior["value"]))
         for start in annotation_starts:
             while match := _MEMO_BARE_THRESHOLD.match(line, start):
                 values.update(_memo_threshold_field_values(line, match))
