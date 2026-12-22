@@ -363,13 +363,15 @@ def test_one_word_bold_name_keeps_its_id_across_a_labelled_note(
 # and units spelled out or abbreviated in lower case.
 _COMPOUND_UNITS = (
     "m/s", "km/h", "V/\u00b5s", "mV/\u00b0C", "kbit/s", "m/s\u00b2", "m/s^2",
-    "N\u00b7m", "mm\u00b2", "V/V", "nV/\u221aHz", "W/(m\u00b7K)", "L/min",
+    "N\u00b7m", "mm\u00b2", "V/V", "nV/\u221aHz", "W/(m\u00b7K)", "L/min", "V/\u03bcs",
 )
 _LOWER_CASE_UNITS = ("volts", "ohms", "mph", "cm", "\u00b0C", "%")
+# Both Unicode spellings of the micro prefix occur in briefs.
+_LENGTH_UNITS = ("\u00b5m", "\u03bcm", "inch", "inches")
 
 
 @pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
-@pytest.mark.parametrize("unit", [*_COMPOUND_UNITS, *_LOWER_CASE_UNITS])
+@pytest.mark.parametrize("unit", [*_COMPOUND_UNITS, *_LOWER_CASE_UNITS, *_LENGTH_UNITS])
 def test_bold_units_leave_a_labelled_neighbour_a_feature(heading, unit):
     """Two bolded units are two measurements, not a numbered inventory."""
 
@@ -427,6 +429,9 @@ def test_bold_unit_repeating_a_feature_id_stays_with_that_feature(
         ("", "V/F converter sets the pulse rate."),
         ("", "S/H amplifier samples the input."),
         ("", "S/H stage samples the input."),
+        ("", "S/H buffer samples the input."),
+        ("", "S/H latch can store the sample."),
+        ("", "VDC isolation switch: disconnects the sensor."),
         ("RPM governor", "limits speed under load."),
         ("VDC isolation switch", "disconnects the sensor."),
     ],
@@ -453,6 +458,9 @@ def test_plain_numbered_technical_feature_keeps_its_query(heading, marker, label
     "3.5 V/V is the minimum gain.",
     "3.5 V/µs limits the slew rate.",
     "3.5 S/H is the measured ratio.",
+    "3.5 S/H exceeds limits under load.",
+    "3.5 VDC: measured at the sensor.",
+    "3.5 VDC is the threshold: measured at the sensor.",
     "3.5 RPM — measured under load.",
     "3.5 RPM is the minimum speed — measured under load.",
 ])

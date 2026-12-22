@@ -171,8 +171,9 @@ _BULLET_LABEL_END_RE = re.compile(
     rf"{_NUMBERED_LABEL_END_RE.pattern}|{_LABEL_COLON_RE.pattern}"
 )
 # Common unit symbols in decimal-leading labels ("3.3 V", "3.5 GHz").
+# The micro prefix may be a micro sign (U+00B5) or a Greek mu (U+03BC).
 _UNIT_RE = re.compile(
-    r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V(?:AC|DC)?|A|W|F|H|N|J|K|C|S|T|"
+    r"(?:(?:[kKMGTmunp\u00b5\u03bc]?(?:Hz|Pa|V(?:AC|DC)?|A|W|F|H|N|J|K|C|S|T|"
     r"\u03a9|B|bps|m))"
     r"|Torr|Ohms?)(?![\w-])"
 )
@@ -185,7 +186,7 @@ _UNIT_RE = re.compile(
 # ordinary label word or acronym ("Second", "Kelvin", "Amp", "HP", "LSB")
 # is left out: it reads as a label, as it does anywhere else.
 _CAPITAL_UNIT_RE = re.compile(
-    r"(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V(?:AC|DC|RMS|rms|dc|ac|pk|pp)?|"
+    r"(?:[kKMGTmunp\u00b5\u03bc]?(?:Hz|Pa|V(?:AC|DC|RMS|rms|dc|ac|pk|pp)?|"
     r"[AW](?:rms|dc|ac|pk)?|F|H|N|J|K|C|S|T|\u03a9|B|bps|m|"
     r"Wh|Ah|VA|Wb|Bq|Gy|Sv|eV|Da|Nm|rad|bit|b|iB)"
     r"|L|Torr|Gauss|Celsius|Fahrenheit"
@@ -202,9 +203,9 @@ _CAPITAL_UNIT_RE = re.compile(
 # "mL", "h", "°C", "%"), and the qualifiers that can follow a unit as a
 # word of their own ("V DC").
 _LOWER_UNIT_RE = re.compile(
-    r"(?:[kmunp\u00b5cd]?(?:s|g|[lL]|m|bar|mol|rad|dB[mcuVW]?|eV)"
-    r"|psi[ag]?|rpm|pp[mb]|deg(?:rees?)?|mils?|in|ft|lbs?|oz|h(?:rs?)?|min"
-    r"|sec|rev|\u00b0[CF]?|%|percent)"
+    r"(?:[kmunpcd\u00b5\u03bc]?(?:s|g|[lL]|m|bar|mol|rad|dB[mcuVW]?|eV)"
+    r"|psi[ag]?|rpm|pp[mb]|deg(?:rees?)?|mils?|in|inch(?:es)?|ft|lbs?|oz"
+    r"|h(?:rs?)?|min|sec|rev|\u00b0[CF]?|%|percent)"
 )
 _UNIT_QUALIFIER_RE = re.compile(r"(?:DC|AC|RMS|dc|ac|rms|pk|pp|peak)")
 # One unit can be built from others: a quotient or a product ("m/s",
@@ -214,9 +215,10 @@ _UNIT_JOIN_RE = re.compile(r"[/\u00b7\u22c5]")
 _UNIT_AFFIX_RE = re.compile(
     r"^(?:\u221a|rt(?=[A-Z]))|(?:\^-?\d|\u207b?[\u00b9\u00b2\u00b3])$"
 )
-# In names of electronic components both initials can double as unit symbols.
+# For ambiguous initials such as S/H (also siemens per henry), a
+# component noun supplies positive evidence independently of its description.
 _SLASH_COMPONENT_RE = re.compile(
-    r"[A-Z]/[A-Z]\s+(?i:converter|amplifier|circuit|stage)\b"
+    r"[A-Z]/[A-Z]\s+(?i:converter|amplifier|buffer|latch|circuit|stage)\b"
 )
 _MAX_LABEL_LEN = 90
 
@@ -297,7 +299,9 @@ def rank_terms(
 # ---------------------------------------------------------------------------
 
 
-def _split_text(rest: str, separator: re.Pattern) -> tuple:
+def _split_text(
+    rest: str, separator: re.Pattern, *, after_number: bool = False
+) -> tuple:
     """Read a bold label or the short text before the first label separator."""
     bold = _BOLD_LABEL_RE.match(rest)
     if bold:
@@ -307,9 +311,9 @@ def _split_text(rest: str, separator: re.Pattern) -> tuple:
     end = separator.search(rest)
     if end and end.start() <= _MAX_LABEL_LEN:
         label = rest[:end.start()].strip()
-        if end[0] == "—":
-            # "RPM — measured under load" and "RPM is the minimum speed —
-            # measured under load" both describe the quantity.
+        if end[0] == "—" or (after_number and end[0] == ":"):
+            # "RPM is the minimum speed — measured under load" and
+            # "VDC: measured at the sensor" both describe a quantity.
             subject = re.split(r"\s+(?:is|are|was|were)\b", label, maxsplit=1)[0]
             if _unit_phrase(subject):
                 return "", rest
@@ -367,7 +371,7 @@ def _numbered_sentence_label(
     """Check for a plain label and a description at the given boundary."""
     if rest.startswith("**"):
         return False
-    label, _ = _split_text(rest, separator)
+    label, _ = _split_text(rest, separator, after_number=True)
     return bool(label and not _LABEL_COLON_RE.search(label))
 
 
@@ -473,8 +477,14 @@ def _explicit_intake_number(
     if not bold:
         # An established inventory can use unit-shaped labels such as
         # "pH compensation". Require a complete label before taking that ID.
-        if numbered_inventory and _numbered_sentence_label(rest, _NUMBERED_LABEL_END_RE):
-            return True
+        if numbered_inventory:
+            # A capitalised label may use a colon just as it may a dash.
+            # A lowercase "mm clearance: ..." still describes a measurement.
+            separator = (
+                _BULLET_LABEL_END_RE if rest[0].isupper() else _NUMBERED_LABEL_END_RE
+            )
+            if _numbered_sentence_label(rest, separator):
+                return True
         word = rest.split(maxsplit=1)[0]
         # A can open a numbered label ("A shield ring") or denote amperes.
         if word != "A" and _plain_unit_match(_UNIT_RE, rest):
@@ -484,7 +494,7 @@ def _explicit_intake_number(
             # and so can "RPM governor." over its description. A lone
             # unit-led sentence ("RPM is the minimum speed.") is a note.
             return numbered_inventory and (
-                described or bool(_split_text(rest, _BULLET_LABEL_END_RE)[0])
+                described or _numbered_sentence_label(rest, _BULLET_LABEL_END_RE)
             )
         if not rest[0].isupper():
             return False
@@ -689,7 +699,9 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             if start not in bullet_starts:
                 stop = entry_starts[entry_starts.index(start) + 1]
             if entry["ident"] in named_ids or not (
-                _split_text(opening["rest"], _BULLET_LABEL_END_RE)[0]
+                _split_text(
+                    opening["rest"], _BULLET_LABEL_END_RE, after_number=True
+                )[0]
                 or any(line.strip() for line in lines[end:stop])
             ):
                 del numbered[start]
