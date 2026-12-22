@@ -69,8 +69,7 @@ from typing import Any, Mapping
 
 # Canonical ``.latest`` resolver (issue #948): promoted to ``anvil/lib/``
 # and already consumed the same way — a direct module-level import —
-# by ``anvil/skills/deck/lib/parity_lint.py`` and
-# ``anvil/skills/deck/lib/marp_lint.py`` (both re-export from
+# by ``anvil/skills/deck/lib/parity_lint.py`` (it re-exports from
 # ``anvil.lib.*`` at import time). See ``_latest_version_dir`` below for
 # how it composes with the pre-#382 flat-layout fallback.
 from anvil.lib.atomic_write import atomic_write_json

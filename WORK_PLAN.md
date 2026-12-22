@@ -5,7 +5,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T13:17:30Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T16:48:37Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -43,16 +43,16 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
+- **#1619**: Remove the pdf2image fallback from render_pdf_to_pngs: it runs only when pdftoppm is missing, and pdf2image needs pdftoppm
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
 - **#1722**: ip-search reads the intake bullet inventory only under a heading containing "Key"
-- **#1726**: Decide threshold precedence when an unscored audit and a scoring review disagree
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#1728**: fix(ip-search): pick the brief grammar by content, not by heading
+- **#1734**: fix: raise RenderError for a missing pdftoppm instead of trying pdf2image
 
 ## Approved (Awaiting Merge)
 
@@ -67,13 +67,9 @@ Issues carrying `loom:curated`.
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(curated)* *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(curated)* *(held)*
 - **#1722**: ip-search reads the intake bullet inventory only under a heading containing "Key" *(curated)*
-- **#1726**: Decide threshold precedence when an unscored audit and a scoring review disagree *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#1613**: Remove staged-chapter placeholder scan from project-book compile: contradicts its own comment and the build-does-not-block contract *(hermit)* *(held)*
-- **#1619**: Remove the pdf2image fallback from render_pdf_to_pngs: it runs only when pdftoppm is missing, and pdf2image needs pdftoppm *(hermit)* *(held)*
-- **#1620**: Remove the deck and slides marp_lint.py re-export shims: no importer outside their own identity tests *(hermit)* *(held)*
 - **#1631**: Remove two unread ip-uspto asset templates: each says a command consumes it, and neither command ever has *(hermit)* *(held)*
 - **#1656**: Remove the hand-rolled YAML fallback from the two project detectors: pyyaml cannot be missing, and it runs only on invalid YAML *(hermit)* *(held)*
 - **#1659**: Remove apply_overrides from the slides editorial-overrides helper: nothing calls it, and the vision review schema rejects its output *(hermit)* *(held)*
@@ -96,8 +92,8 @@ _None._
 | Held, no other bucket | 2 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 4 |
-| Architect / Hermit proposals | 8 |
+| Curated | 3 |
+| Architect / Hermit proposals | 5 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
 

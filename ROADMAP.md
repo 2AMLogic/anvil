@@ -30,7 +30,7 @@
 - **Slides gained an import path and operator-directed revision** (#1368, #1369, #1373); deck re-review and dim-10 overrides were fixed (#1449, #1450, PRs #1451, #1453).
 - **Codex registration and the essay claim ledger are shipped** (#1000, #1198; docs marked in PR #1473).
 - **Tests:** the `pytest` suite runs on every pull request and every merge group over both test trees (`tests/` and `anvil/skills/*/tests/`), with no path filter (`.github/workflows/pytest.yml`; #1485, #1488, #1525). Before that workflow the only check was `version-bump-gate.yml`, which is how the `setuptools`-floor failure (#1480) reached `main`.
-- *(corrected)* The old theme "cross-skill lint sharing" is done: `marp_lint` was promoted to `anvil/lib/marp_lint.py` (#318), and the deck and slides copies are 26-line re-exports.
+- *(corrected)* The old theme "cross-skill lint sharing" is done: `marp_lint` was promoted to `anvil/lib/marp_lint.py` (#318), and the deck and slides re-export shims that the promotion left behind were removed (#1620), so the shared module is the only import path.
 - **Tracker:** the live queue is in [WORK_PLAN.md](WORK_PLAN.md), which the Guide role regenerates from label state: issues carrying `loom:issue`, work in progress, and open PRs with their review state. This file keeps no count of them. What waits on a person is under [Blocked and waiting](#blocked-and-waiting).
 
 ## Now
