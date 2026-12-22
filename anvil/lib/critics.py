@@ -16,11 +16,12 @@ for Anvil. It handles:
   (``verdict.md`` + ``scoring.md`` + ``comments.md``) and the ip-uspto
   hybrid (``_summary.md`` + ``findings.md`` + ``_meta.json``) and emitting
   a ``Review`` so existing skill output remains discoverable while the
-  per-skill migration to ``_review.json`` is rolled out separately. An
-  ip-uspto-shaped sibling that carries no scorecard but records
-  ``audit_clean`` — the audit commands' shape (issue #1677) — is bridged
-  as an ``unscored`` review: no rubric dimension, no critical flag when
-  clean, one blocking flag pointing at ``verdict.md`` when not.
+  per-skill migration to ``_review.json`` is rolled out separately. The memo
+  adapter reads the advance threshold from ``verdict.md`` when stated and
+  falls back to the declared point pool. An ip-uspto-shaped sibling that
+  records ``audit_clean`` without a scorecard loads as an ``unscored`` review
+  (issue #1677). A failed audit raises one blocking flag pointing at
+  ``verdict.md``. A clean audit raises none.
 
 Discovery precedence: when a critic sibling directory contains both
 ``_review.json`` and one of the legacy file triples, the canonical JSON
@@ -478,6 +479,90 @@ _MEMO_NO_GO_VERDICT = re.compile(
 _MEMO_FLAG_NOT_RAISED = re.compile(
     r"^[*_`]*not\s+raised\b", re.IGNORECASE
 )
+# Match within one Markdown line, so a label cannot borrow the previous
+# field's value. A period after a whole number can end a sentence.
+_MEMO_THRESHOLD_GAP = r"[\s`*_]*"
+# Consume a whole numerator and its optional point-pool denominator together.
+# The trailing guard prevents backtracking into an invalid fraction.
+_MEMO_THRESHOLD_POINTS = (
+    r"(?P<value>\d+)(?!\d|\.\d)"
+    rf"(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+(?!\d|\.\d))?"
+    rf"(?!{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d)"
+)
+# After a point value, accept only field punctuation, a points unit or a
+# tier qualifier. This excludes counts ("3 of 9 reviewers"), percentages
+# and other units consistently for every label-first spelling.
+_MEMO_THRESHOLD_POINT_END = (
+    rf"(?!{_MEMO_THRESHOLD_GAP}\(\s*(?:%|percent\b|reviewers?\b|votes?\b|of\s+\d))"
+    rf"(?={_MEMO_THRESHOLD_GAP}(?:$|[(),;/|.!?·–—-]"
+    r"|(?:points?|for|or|and|vs|to|customer-facing|general(?:-work)?|audit[-\s]?grade)\b"
+    r"|does\s+not\s+apply\b))"
+)
+_MEMO_THRESHOLD_SEPARATOR = (
+    rf"(?:(?::|is\b){_MEMO_THRESHOLD_GAP}(?:≥|>=)?|≥|>=)"
+)
+_MEMO_THRESHOLD_LABEL_FIRST = re.compile(
+    r"(?<!\w)[*_`]*(?:advance|audit[-\s]?grade|general-work|customer-facing)\s+threshold"
+    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}"
+    rf"{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}",
+    re.IGNORECASE,
+)
+_MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
+    # In ``39/44`` the cutoff is the numerator; never start after the slash.
+    rf"(?<![\w./])(?<!/ ){_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_GAP}"
+    # A preceding comparison can describe a cutoff (``< 35 advance threshold``).
+    # A comparison after the number would instead compare a score to the cutoff.
+    r"(?:advance|audit[-\s]?grade)\s+threshold_{0,2}\b"
+    # A label with its own value belongs to the next field.
+    rf"(?!{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}\d)",
+    re.IGNORECASE,
+)
+# An alternative shares the original label until the field ends. Match
+# alternatives before boundaries so semicolons and slashes can continue a
+# tier list. A numeric fraction has already been consumed as one value.
+_MEMO_THRESHOLD_JOINER = r"\bor\b|\band\b|\bvs\b\.?|\bto\b|[,;/–—-]"
+_MEMO_THRESHOLD_RANGE_TAIL = re.compile(
+    rf"{_MEMO_THRESHOLD_GAP}(?:[-–]|to\b){_MEMO_THRESHOLD_GAP}\d",
+    re.IGNORECASE,
+)
+_MEMO_THRESHOLD_FIELD_TOKEN = re.compile(
+    rf"(?:{_MEMO_THRESHOLD_JOINER}){_MEMO_THRESHOLD_GAP}(?:≥|>=)?{_MEMO_THRESHOLD_GAP}"
+    rf"{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}"
+    # A new count field such as "; 4 (quorum of reviewers)" is independent.
+    rf"(?!{_MEMO_THRESHOLD_GAP}\(\s*(?:a\s+)?quorum\b)"
+    r"|[();|·—]|[.!?](?=[`*_]*(?:\s|$))",
+    re.IGNORECASE,
+)
+# A number-first match must not consume the second number in a count.
+_MEMO_THRESHOLD_COUNT_PREFIX = re.compile(
+    rf"\d+{_MEMO_THRESHOLD_GAP}of{_MEMO_THRESHOLD_GAP}$", re.IGNORECASE
+)
+# A number-first label (``≥35 or ≥39 advance threshold``) can follow the
+# first of its alternatives, which a scan from the label would not see.
+_MEMO_THRESHOLD_PRECEDING = re.compile(
+    rf"(?<![\w./])(?<!/ )(?P<marker>(?:≥|>=|[(\[]){_MEMO_THRESHOLD_GAP})?"
+    rf"{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}"
+    r"[^();|,\d.!?·–—]*(?:\([^()]*\)\s*)?"
+    rf"(?P<joiner>{_MEMO_THRESHOLD_JOINER}){_MEMO_THRESHOLD_GAP}"
+    rf"(?:(?:≥|>=){_MEMO_THRESHOLD_GAP})?$",
+    re.IGNORECASE,
+)
+# A bare threshold can annotate a complete field, as in AX101's
+# "Advance: true** (threshold ≥39, customer-facing tier)".
+_MEMO_SCORE_FIELD = re.compile(
+    # A score counts only as the overall one: ``Dimension 5 score`` does not.
+    rf"(?:\btotal(?:[\s*`_]+score)?|\b(?:overall|weighted)[\s*`_]+score|^[-+#>|\s*`_]*score)"
+    rf"[\s:*`_]*\d+(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?"
+    rf"|\badvance{_MEMO_THRESHOLD_GAP}:{_MEMO_THRESHOLD_GAP}(?:true|false)"
+    r"|\brubric\b(?:[\s:*_]*`[^`]+`)?",
+    re.IGNORECASE,
+)
+_MEMO_BARE_THRESHOLD = re.compile(
+    r"(?:^|[\s`*_)]*[(,;|])"
+    rf"{_MEMO_THRESHOLD_GAP}threshold{_MEMO_THRESHOLD_GAP}(?:≥|>=)"
+    rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_POINT_END}",
+    re.IGNORECASE,
+)
 
 
 def _adapt_memo_legacy(critic_dir: Path) -> Review:
@@ -486,7 +571,13 @@ def _adapt_memo_legacy(critic_dir: Path) -> Review:
     scoring_md = (critic_dir / "scoring.md").read_text()
     comments_md = (critic_dir / "comments.md").read_text()
 
-    total, threshold = parse_memo_verdict_total(verdict_md)
+    total, pool = parse_memo_verdict_total(verdict_md)
+    # A verdict that states the cutoff it was decided against is compared
+    # to that cutoff; the point pool is the fallback, and stays so for a
+    # stated cutoff above the pool, which no total could ever meet.
+    threshold = parse_memo_verdict_threshold(verdict_md)
+    if threshold is None or (pool is not None and threshold > pool):
+        threshold = pool
     advance = parse_memo_verdict_decision(verdict_md)
     critical_flags = _parse_memo_critical_flags(verdict_md)
     no_go = bool(_MEMO_NO_GO_VERDICT.search(verdict_md))
@@ -538,6 +629,89 @@ def parse_memo_verdict_total(text: str) -> Tuple[Optional[int], Optional[int]]:
     if not m:
         return None, None
     return int(m.group(1)), int(m.group(2))
+
+
+def _memo_threshold_field_values(line: str, match: re.Match[str]) -> Iterable[Optional[int]]:
+    """Yield point cutoffs, or None for a range without a selected cutoff."""
+    if _MEMO_THRESHOLD_RANGE_TAIL.match(line, match.end()):
+        yield None
+        return
+    yield int(match["value"])
+    depth = 0
+    opened_at = 0
+    for token in _MEMO_THRESHOLD_FIELD_TOKEN.finditer(line, match.end()):
+        if token[0] == "(":
+            # A tier can have a parenthetical qualifier before the next tier.
+            depth += 1
+            opened_at = token.end()
+        elif token[0] == ")" and depth:
+            depth -= 1
+        elif depth == 0:
+            if token["value"] is None:
+                break
+            yield int(token["value"])
+        elif token["value"] and not line[opened_at : token.start()].strip(" \t`*_"):
+            # ``35 (or 39 for ...)``: a parenthetical that opens with a
+            # joiner continues the list; a count inside one does not.
+            yield int(token["value"])
+
+
+def parse_memo_verdict_threshold(text: str) -> Optional[int]:
+    """Parse an explicitly stated numeric advance threshold from verdict.md.
+
+    A verdict that names the cutoff it was decided against —
+    ``(threshold ≥39, customer-facing tier)``, ``(advance threshold ≥35)``,
+    ``(≥ 35 advance threshold)`` — yields that number, in either word
+    order. Where ``parse_memo_verdict_total``'s second element is the
+    declared point pool, this is the cutoff a total is compared against.
+
+    Returns ``None`` when no cutoff is stated, and when the text states two
+    different ones — which applies is not decided here, so the caller keeps
+    its fallback. Prose that merely uses the word ``threshold`` (another
+    kind of threshold, an identifier, a heading), ranges, decimals,
+    percentages and reviewer counts all read as "not stated".
+    """
+    values: set[Optional[int]] = set()
+    for line in text.splitlines():
+        line = line.lstrip()
+        # Try bare annotations only at the start or directly after a known
+        # field. Intervening prose can introduce an unrelated quorum cutoff.
+        score_fields = list(_MEMO_SCORE_FIELD.finditer(line))
+        annotation_starts = [0]
+        annotation_starts.extend(m.end() for m in score_fields)
+        for pattern in (_MEMO_THRESHOLD_LABEL_FIRST, _MEMO_THRESHOLD_NUMBER_FIRST):
+            for match in pattern.finditer(line):
+                # Skip cutoff matches that consume a number from a score field.
+                if any(field.start() <= match.start() < field.end() for field in score_fields):
+                    continue
+                if (
+                    pattern is _MEMO_THRESHOLD_NUMBER_FIRST
+                    and _MEMO_THRESHOLD_COUNT_PREFIX.search(line[: match.start("value")])
+                ):
+                    continue
+                values.update(_memo_threshold_field_values(line, match))
+                annotation_starts.append(match.end())
+                if pattern is not _MEMO_THRESHOLD_NUMBER_FIRST:
+                    continue
+                prior = _MEMO_THRESHOLD_PRECEDING.search(line[: match.start()])
+                # A bare comma joins cutoffs only after a marked or
+                # field-opening number, so a preceding score is not one.
+                if (
+                    prior
+                    and (prior["marker"] or prior["joiner"] not in (",", "/"))
+                    and not any(
+                        field.start() <= prior.start("value") < field.end()
+                        for field in score_fields
+                    )
+                ):
+                    values.add(int(prior["value"]))
+        for start in annotation_starts:
+            while match := _MEMO_BARE_THRESHOLD.match(line, start):
+                values.update(_memo_threshold_field_values(line, match))
+                start = match.end()
+    if len(values) != 1:
+        return None
+    return values.pop()
 
 
 def parse_memo_verdict_decision(text: str) -> Optional[bool]:
@@ -1607,6 +1781,7 @@ __all__ = [
     "parse_memo_scoring_table",
     "parse_memo_verdict_total",
     "parse_memo_verdict_decision",
+    "parse_memo_verdict_threshold",
     "parse_memo_verdict_no_go",
     "parse_memo_verdict_kill_rationale",
     "aggregate",
