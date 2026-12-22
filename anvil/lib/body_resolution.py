@@ -16,12 +16,17 @@ Public API:
 - :func:`record_body_path` — portfolio-relative path string for the
   result / sidecar (bare filename when inside ``version_dir``, else a path
   relative to the portfolio root, else absolute).
+- :func:`record_source_paths` — the same for a body together with the
+  files it pulls in (LaTeX ``\\input`` children), so a finding can cite
+  the file it is in (issue #1634).
 """
 
 from __future__ import annotations
 
+from collections import Counter
+from os.path import relpath
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Dict, Optional, Sequence
 
 DEFAULT_FALLBACK_NAMES: Sequence[str] = ("main.tex",)
 """Default single-name fallback chain (the paper shape).
@@ -111,4 +116,28 @@ def record_body_path(version_dir: Path, body: Path) -> str:
         return str(body)
 
 
-__all__ = ["resolve_body_path", "record_body_path"]
+def record_source_paths(
+    version_dir: Path, sources: Sequence[Path]
+) -> Dict[Path, str]:
+    """Identify each file in a split body, including a nested entry file.
+
+    Prefer version-relative paths. An external source uses its usual
+    portfolio-relative label unless that label also names a version-local
+    file, in which case a path relative to the version directory distinguishes it.
+    """
+    version_dir = version_dir.resolve()
+    labels: Dict[Path, str] = {}
+    for source in sources:
+        resolved = source.resolve()
+        try:
+            labels[source] = resolved.relative_to(version_dir).as_posix()
+        except ValueError:
+            labels[source] = record_body_path(version_dir, resolved)
+    counts = Counter(labels.values())
+    for source, label in labels.items():
+        if counts[label] > 1 and not source.resolve().is_relative_to(version_dir):
+            labels[source] = Path(relpath(source.resolve(), version_dir)).as_posix()
+    return labels
+
+
+__all__ = ["resolve_body_path", "record_body_path", "record_source_paths"]
