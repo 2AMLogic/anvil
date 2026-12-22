@@ -22,8 +22,10 @@ bullet list, one labelled sentence per bullet::
 A section with no numbered entries is read from its top-level bullets
 instead, numbered ``3.1``/``3.2``/... in document order — the ids
 ``ip-uspto`` itself cites a brief's features by. In an intake bullet, a
-leading decimal is part of the text unless punctuation after the ID or
-a following bold label marks it as a numbered entry.
+leading decimal is part of the text. A list explicitly numbered throughout
+with section 3 IDs (punctuation after each ID or a following bold label)
+retains those IDs. The provisional heading retains the original numbered
+entry syntax, including supporting bullets between numbered features.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -281,11 +283,54 @@ def _read_entries(
     return entries
 
 
+def _numbered_starts(lines: List[str]) -> dict[int, re.Match]:
+    return {
+        index: match
+        for index, line in enumerate(lines)
+        if (match := _ENTRY_RE.match(line))
+    }
+
+
+def _explicit_intake_number(entry: re.Match) -> bool:
+    """Distinguish a section ID from a decimal in an intake label."""
+    if not entry["ident"].startswith("3."):
+        return False
+    if entry["end"]:
+        return True
+    rest = entry["rest"]
+    bold = _BOLD_LABEL_RE.match(rest)
+    if not bold:
+        return False
+    # A bold fragment may be part of a longer colon-delimited label,
+    # e.g. "3.7 **mm** clearance: ...". A complete bold label still
+    # provides evidence of an explicit ID.
+    if (
+        bold["label"].endswith(".")
+        or rest[bold.end("label") + 2 :].startswith(".")
+    ):
+        return True
+    colon = _LABEL_COLON_RE.search(bold["body"])
+    sentence_end = bold["body"].find(". ")
+    return (
+        colon is None
+        or colon.start() == 0
+        or 0 <= sentence_end < colon.start()
+    )
+
+
 def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
-    """Find entry boundaries outside the content of Markdown list items."""
+    """Read legacy numbered features or the intake's top-level list."""
     next_heading = _ANY_HEADING_RE.search(body, heading.end())
     stop = next_heading.start() if next_heading else len(body)
     lines = body[heading.end() : stop].splitlines()
+
+    # The original provisional heading uses the legacy numbered-entry
+    # grammar even when numbered items have ordinary supporting bullets.
+    if not heading["key"]:
+        numbered = _numbered_starts(lines)
+        if numbered:
+            return _read_entries(lines, numbered, numbered=True)
+
     numbered = {}
     bullets = {}
     bullet_numbers = {}
@@ -302,18 +347,25 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             content_indent = len(line[: bullet.start("rest")].expandtabs(4))
             bullets[index] = bullet
             entry = _ENTRY_RE.match(bullet["rest"])
-            if entry:
+            if entry and (
+                not heading["key"] or _explicit_intake_number(entry)
+            ):
                 bullet_numbers[index] = entry
-                if entry["end"] or _BOLD_LABEL_RE.match(entry["rest"]):
-                    numbered[index] = entry
-        elif entry := _ENTRY_RE.match(line):
-            content_indent = None
-            numbered[index] = entry
+        elif content_indent is None or not lines[index - 1].strip():
+            # A nonblank line can lazily continue a Markdown list item,
+            # even at column zero. Only consider bare entries outside
+            # the list paragraph.
+            entry = _ENTRY_RE.match(line)
+            if entry and (
+                not bullets or numbered or _explicit_intake_number(entry)
+            ):
+                content_indent = None
+                numbered[index] = entry
 
-    # In the intake's list, a bare decimal can be part of the label
-    # ("0.5 mm isolation slot"). Preserve the older provisional convention
-    # of list-wrapped, unpunctuated IDs when the list is numbered throughout.
-    if not heading["key"] and len(bullet_numbers) == len(bullets):
+    # A bold unit after a decimal is not sufficient evidence of numbering.
+    # In an intake list, require explicit IDs throughout before treating the
+    # list as numbered; otherwise every top-level bullet is a feature.
+    if not heading["key"] or len(bullet_numbers) == len(bullets):
         numbered.update(bullet_numbers)
     if numbered:
         return _read_entries(lines, numbered, numbered=True)
@@ -346,11 +398,7 @@ def parse_features(
         entries = _parse_feature_section(body, heading)
     else:
         lines = body.splitlines()
-        starts = {
-            i: match
-            for i, line in enumerate(lines)
-            if (match := _ENTRY_RE.match(line))
-        }
+        starts = _numbered_starts(lines)
         entries = _read_entries(lines, starts, numbered=True)
 
     features: List[Feature] = []

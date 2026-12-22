@@ -129,12 +129,58 @@ def test_measurement_in_intake_list_preserves_each_feature(measurement):
     ]
 
 
-def test_single_decimal_leading_intake_bullet_keeps_its_measurement():
+@pytest.mark.parametrize(
+    "measurement", ["3.7 mm", "0.5 **mm**", "3.7 **mm**"]
+)
+def test_single_decimal_leading_intake_bullet_keeps_its_measurement(
+    measurement,
+):
     feats = brief_features.parse_features(
-        _intake_brief("- 3.7 mm isolation slot: decouples the sensor.\n")
+        _intake_brief(f"- {measurement} isolation slot: decouples the sensor.\n")
     )
     assert [(f.ident, f.label) for f in feats] == [
-        ("3.1", "3.7 mm isolation slot")
+        ("3.1", f"{measurement} isolation slot")
+    ]
+
+
+@pytest.mark.parametrize("measurement", ["0.5", "3.7"])
+def test_unindented_measurement_continues_its_intake_bullet(measurement):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            "- Isolation slot: the sensor is separated from its carrier by a\n"
+            f"{measurement} mm trench. It reduces coupling.\n"
+            "- Shield ring: a grounded electrode protects the bridge.\n"
+            "- Offset node: a matched divider cancels drift.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", "Isolation slot"),
+        ("3.2", "Shield ring"),
+        ("3.3", "Offset node"),
+    ]
+    assert f"{measurement} mm trench" in feats[0].text
+    assert "trench" not in feats[1].text
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
+    ]
+
+
+@pytest.mark.parametrize("measurement", ["0.5", "3.7"])
+def test_bold_unit_in_intake_bullet_preserves_each_feature(measurement):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- {measurement} **mm** clearance: decouples the sensor.\n"
+            "- Shield ring: a grounded electrode protects the bridge.\n"
+            "- Offset node: a matched divider cancels drift.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", f"{measurement} **mm** clearance"),
+        ("3.2", "Shield ring"),
+        ("3.3", "Offset node"),
+    ]
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.2", "3.3", "union"
     ]
 
 
@@ -157,6 +203,23 @@ def test_plain_numbered_bullets_in_provisional_section_keep_their_ids():
         "- 3.7 Shield ring. Protects the bridge.\n"
     )
     assert [f.ident for f in feats] == ["3.4", "3.7"]
+
+
+def test_provisional_numbered_bullets_with_supporting_bullet_keep_ids():
+    feats = brief_features.parse_features(
+        "## §3 — Inventive features\n"
+        "- 3.4 **Isolation slot.** Decouples the sensor.\n"
+        "- Clearance is measured at room temperature.\n"
+        "- 3.7 Shield ring. Protects the bridge.\n"
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.4", "Isolation slot"), ("3.7", "Shield ring")
+    ]
+    assert "Clearance is measured" in feats[0].text
+    assert "Protects the bridge" in feats[1].text
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.4", "3.7", "union"
+    ]
 
 
 def test_intake_bullet_label_runs_to_the_first_colon():
