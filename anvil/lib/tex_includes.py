@@ -167,15 +167,18 @@ def _candidate_paths(target: str, including_dir: Path, job_dir: Path) -> List[Pa
     return [job_candidate, including_candidate]
 
 
-def _simplify_path(path: Path) -> Path:
+def _simplify_path(path: Path, base: Optional[Path] = None) -> Path:
     """Drop each ``..`` that can be dropped without changing the file named.
 
     After a symlinked directory, ``..`` leaves the link's *target*, so
-    ``tables/../x`` is not ``x`` there and is kept as written.
+    ``tables/../x`` names a different file there and is kept as written.
+    For a relative path, ``base`` is the actual directory it was resolved
+    from, even when the displayed name points somewhere else.
     """
-    out = Path(path.parts[0])
-    for part in path.parts[1:]:
-        if part == ".." and out.name not in ("", "..") and not out.is_symlink():
+    out = Path(path.anchor)
+    for part in path.parts[1:] if path.anchor else path.parts:
+        actual = out if base is None else base / out
+        if part == ".." and out.name not in ("", "..") and not actual.is_symlink():
             out = out.parent
         else:
             out = out / part
@@ -199,23 +202,38 @@ def _locate_master(master: Path) -> Tuple[Path, Path]:
     return master, job_dir
 
 
-def _name_includes(reached: list) -> List[Tuple[Path, Path]]:
+@dataclass(frozen=True)
+class TexInclude:
+    """A reached file and the include relationship used to reach it.
+
+    A job-relative include has a one-component key (its absolute include
+    path). A child-relative include appends its relative target to its
+    includer's key. The key records the include independently of other
+    files reached during the walk.
+    """
+
+    name: Path
+    file: Path
+    key: Tuple[Path, ...]
+
+
+def _name_includes(reached: List[TexInclude]) -> List[Tuple[Path, Path]]:
     """Return ``(name, real)`` pairs, telling apart files that share a name.
 
     A child found beside its includer whose name also belongs to a
     different file is renamed ``<includer> > <target>``.
     """
     files_named: Dict[Path, set] = {}
-    for name, real, _includer, _relative in reached:
-        files_named.setdefault(name, set()).add(real)
+    for include in reached:
+        files_named.setdefault(include.name, set()).add(include.file)
 
-    names: List[Path] = []
-    for name, _real, includer, relative in reached:
-        if includer is not None and len(files_named[name]) > 1:
-            parent = names[includer]
-            name = parent.parent / f"{parent.name} > {relative}"
-        names.append(name)
-    return list(dict.fromkeys(zip(names, (entry[1] for entry in reached))))
+    named = []
+    for include in reached:
+        name = include.name
+        if len(files_named[name]) > 1:
+            name = Path(" > ".join(map(str, include.key)))
+        named.append((name, include.file))
+    return list(dict.fromkeys(named))
 
 
 # ---------------------------------------------------------------------------
@@ -250,12 +268,16 @@ class ResolvedTex:
             name (includers that are file symlinks), each such child is
             named ``<includer> > <target>``. Names depend only on the
             includes that resolved, never on unreached files.
+        include_sources: Each distinct include relationship, before
+            disambiguation of names. A comparison of two trees can use these
+            keys to disambiguate the same name consistently on both sides.
     """
 
     files: List[Path] = field(default_factory=list)
     missing: List[tuple] = field(default_factory=list)
     body: str = ""
     includes: List[tuple] = field(default_factory=list)
+    include_sources: List[TexInclude] = field(default_factory=list)
 
     @property
     def has_missing(self) -> bool:
@@ -295,21 +317,16 @@ def resolve_tex_inputs(
 
     result = ResolvedTex()
     texts: dict = {}  # real file -> text, ``None`` when unreadable
-    seen: set = set()  # (name, real file) pairs already handled
+    expanded: set = set()  # include keys whose children were walked
     ancestors: set = set()  # real files on the current include chain
-    # One ``(name, real, includer, relative)`` per include, includers first.
-    # ``includer`` (an index into this list) and ``relative`` are set only
-    # for a child found beside its includer.
-    reached: list = []
+    reached: Dict[Tuple[Path, ...], TexInclude] = {}
 
-    def walk(path: Path, name: Path, includer=None, relative=None) -> None:
+    def walk(path: Path, name: Path, key: Tuple[Path, ...]) -> None:
         # ``path`` is where the file is read from and ``real`` identifies it;
         # ``name`` is the include path it was reached under.
-        name = _simplify_path(name)
         real = path.resolve()
-        if (name, real) in seen:
+        if key in expanded:
             return
-        seen.add((name, real))
         first = real not in texts
         if first:
             try:
@@ -323,14 +340,14 @@ def resolve_tex_inputs(
             result.files.append(real)
         if texts[real] is None:
             return
-        index = len(reached)
-        reached.append((name, real, includer, relative))
+        reached.setdefault(key, TexInclude(name, real, key))
         if real in ancestors:
             # Cycle guard: two files \input-ing each other stop here.
             return
+        expanded.add(key)
         ancestors.add(real)
-        # A file reached again under another name is walked again, so that
-        # its children are listed under that name too.
+        # Reuse the cached text while walking each include relationship:
+        # two aliases of the same file can give its children distinct keys.
         for target in _extract_targets(texts[real]):
             candidates = _candidate_paths(target, real.parent, job_dir)
             hit = next((c for c in candidates if c.is_file()), None)
@@ -339,19 +356,27 @@ def resolve_tex_inputs(
                     result.missing.append((target, str(real)))
                 continue
             if hit == candidates[0]:
-                walk(hit, hit)
+                child_name = _simplify_path(hit)
+                walk(hit, child_name, (child_name,))
                 continue
             # Found beside the including file: name it beside that file's
             # include path, not its backing directory.
-            beside = hit.relative_to(real.parent)
-            walk(hit, name.parent / beside, index, beside)
+            relative = hit.relative_to(real.parent)
+            beside = _simplify_path(relative, real.parent)
+            child_name = (
+                _simplify_path(hit)
+                if name.parent == real.parent
+                else name.parent / beside
+            )
+            # Keep the target spelling in the key: retargeting an include
+            # can change which of its dot-dot segments may be simplified.
+            walk(hit, child_name, (*key, relative))
         ancestors.discard(real)
 
-    walk(master, master)
-    result.includes = _name_includes(reached)
-    result.body = "\n".join(
-        f.read_text(encoding=encoding, errors=errors) for f in result.files
-    )
+    walk(master, master, (master,))
+    result.include_sources = list(reached.values())
+    result.includes = _name_includes(result.include_sources)
+    result.body = "\n".join(texts[f] for f in result.files)
     return result
 
 

@@ -234,6 +234,40 @@ def test_includes_keeps_each_symlink_name_without_walking_twice(tmp_path):
     assert result.body.count("Text.") == 1
 
 
+def test_relative_children_keep_their_include_keys_and_share_file_reads(
+    tmp_path, monkeypatch
+):
+    master = _write(
+        tmp_path / "main.tex",
+        "\\input{sections/a}\n\\input{sections/b}\n",
+    )
+    target = _write(tmp_path / "variants" / "entry.tex", "\\input{results}\n")
+    child = _write(tmp_path / "variants" / "results.tex", "Text.\n")
+    (tmp_path / "sections").mkdir()
+    for name in ("a.tex", "b.tex"):
+        (tmp_path / "sections" / name).symlink_to("../variants/entry.tex")
+
+    reads = []
+    read_text = Path.read_text
+
+    def remember_read(path, *args, **kwargs):
+        reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", remember_read)
+    result = resolve_tex_inputs(master)
+
+    assert reads == result.files == [master.resolve(), target.resolve(), child.resolve()]
+    child_keys = [
+        source.key for source in result.include_sources if source.file == child.resolve()
+    ]
+    assert child_keys == [
+        (tmp_path.resolve() / "sections" / "a.tex", Path("results.tex")),
+        (tmp_path.resolve() / "sections" / "b.tex", Path("results.tex")),
+    ]
+    assert result.body.count("Text.") == 1
+
+
 def test_include_recognized(tmp_path):
     r"""``\include{path}`` is recognized alongside ``\input``."""
     _write(tmp_path / "chapter1.tex", "Chapter one.\n")

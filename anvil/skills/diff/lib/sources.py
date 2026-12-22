@@ -251,24 +251,26 @@ class TexSource:
     """One file of a version's ``\\input``/``\\include`` tree.
 
     ``path`` is the file's location relative to its version dir, with
-    ``/`` separators (``sections/results.tex``) -- the name the page shows
-    and the key two versions are paired on. ``file`` is where it is on
-    disk.
+    ``/`` separators (``sections/results.tex``). ``file`` is where it is on
+    disk. ``include_key`` retains the include relationship so a child whose
+    path is ambiguous in either version can be paired by its includer.
     """
 
     path: str
     file: Path
+    include_key: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class TexTree:
     """The TeX sources one version brings to a comparison.
 
-    ``sources`` lists the entry file first, then every section it reaches,
-    in document order. ``unresolved`` carries one operator-facing message
-    per ``\\input``/``\\include`` with no file behind it: the paper is not
-    fully known on this side, and whatever those includes held was not
-    compared.
+    ``sources`` lists the entry file first, then each reached include
+    relationship, in document order. Pairing groups relationships that
+    refer to the same unambiguous section path. ``unresolved`` carries one
+    operator-facing message per ``\\input``/``\\include`` with no file behind
+    it: the paper is not fully known on this side, and whatever those
+    includes held was not compared.
     """
 
     sources: Tuple[TexSource, ...]
@@ -336,8 +338,15 @@ def resolve_tex_tree(version_dir: Path, entry: Path) -> TexTree:
         raise VersionPairError(f"could not read the TeX master: {entry}")
 
     sources = tuple(
-        TexSource(path=_version_relative(name, version_dir), file=file)
-        for name, file in resolved.includes
+        TexSource(
+            path=_version_relative(include.name, version_dir),
+            file=include.file,
+            include_key=(
+                _version_relative(include.key[0], version_dir),
+                *(part.as_posix() for part in include.key[1:]),
+            ),
+        )
+        for include in resolved.include_sources
     )
     # The resolver reports the including file by its real path; show the
     # (first) name the author included it under.
@@ -356,8 +365,11 @@ def pair_tex_trees(left: TexTree, right: TexTree) -> List[FilePair]:
 
     The entry files are paired whatever they are named -- they are the two
     versions' masters -- and every other source is paired by
-    version-relative path. A section only one version reaches is still
-    listed, against ``None``, so the page can say it was added or removed.
+    version-relative path. When a path names different backing files
+    within either version, or the same relationship acquires a different
+    path across versions, use the include relationship on both sides.
+    A section only one version reaches is still listed,
+    against ``None``, so the page can say it was added or removed.
     The entry comes first, then the left version's sections in document
     order, then any section only the right version reaches.
     """
@@ -369,17 +381,47 @@ def pair_tex_trees(left: TexTree, right: TexTree) -> List[FilePair]:
             right=right.entry.file,
         )
     ]
-    right_sections = {source.path: source for source in right.sections}
-    seen = set()
-    for source in left.sections:
-        other = right_sections.get(source.path)
+    ambiguous = set()
+    names_by_key = {}
+    for tree in (left, right):
+        files_named = {}
+        for source in tree.sources:
+            files_named.setdefault(source.path, set()).add(source.file)
+            if source.include_key:
+                names_by_key.setdefault(source.include_key, set()).add(source.path)
+        ambiguous.update(path for path, files in files_named.items() if len(files) > 1)
+    # The same include can acquire a different projected name when its
+    # target changes (for example, a symlink changes the meaning of "..").
+    # Pair those relationships by their include keys as well.
+    for names in names_by_key.values():
+        if len(names) > 1:
+            ambiguous.update(names)
+
+    def section_key(source: TexSource) -> Tuple[str, ...]:
+        if source.path in ambiguous and source.include_key:
+            return source.include_key
+        return (source.path,)
+
+    def sections_by_key(tree: TexTree) -> dict[Tuple[str, ...], TexSource]:
+        entry_key = section_key(tree.entry)
+        sections = {}
+        for source in tree.sections:
+            key = section_key(source)
+            if key != entry_key:
+                sections.setdefault(key, source)
+        return sections
+
+    left_sections = sections_by_key(left)
+    right_sections = sections_by_key(right)
+    for key in dict.fromkeys((*left_sections, *right_sections)):
+        before, after = left_sections.get(key), right_sections.get(key)
         pairs.append(
-            FilePair(source.path, source.file, other.file if other else None)
+            FilePair(
+                " > ".join(key),
+                before.file if before else None,
+                after.file if after else None,
+            )
         )
-        seen.add(source.path)
-    for source in right.sections:
-        if source.path not in seen:
-            pairs.append(FilePair(source.path, None, source.file))
     return pairs
 
 

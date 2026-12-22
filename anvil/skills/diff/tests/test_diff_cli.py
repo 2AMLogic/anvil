@@ -817,6 +817,147 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
         self.assertIn("sections/results.tex", page)
         self.assertNotIn("primary.tex &gt; results.tex", page)
 
+    def _linked_sections(self, version_dir: Path, links: dict[str, str]) -> None:
+        _write_tex(
+            version_dir / "acme.tex",
+            "".join(f"\\input{{sections/{name}}}\n" for name in links),
+        )
+        words = {"control": "provisional", "treated": "confirmed"}
+        for variant in dict.fromkeys(links.values()):
+            directory = version_dir / "variants" / variant
+            _write_tex(directory / "entry.tex", "\\input{results}\n")
+            _write_tex(directory / "results.tex", f"{words[variant]}.\n")
+        (version_dir / "sections").mkdir()
+        for name, variant in links.items():
+            os.symlink(
+                f"../variants/{variant}/entry.tex",
+                version_dir / "sections" / f"{name}.tex",
+            )
+
+    def test_retargeting_a_repeat_section_compares_its_child(self) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            self._linked_sections(
+                thread / "acme.1",
+                {"primary": "control", "secondary": "treated", "repeat": "control"},
+            )
+            self._linked_sections(
+                thread / "acme.2",
+                {"primary": "control", "secondary": "treated", "repeat": "treated"},
+            )
+            page = self._page(thread)
+
+        self.assertNotIn(self.IDENTICAL, page)
+        self.assertIn("7 files compared, 1 changed", page)
+        repeat = self._file_block(page, "sections/repeat.tex &gt; results.tex")
+        self.assertRegex(repeat, r"<del>[^<]*provisional")
+        self.assertRegex(repeat, r"<ins>[^<]*confirmed")
+
+    def test_new_linked_section_keeps_existing_child_paired(self) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            self._linked_sections(thread / "acme.1", {"primary": "control"})
+            self._linked_sections(
+                thread / "acme.2", {"primary": "control", "secondary": "treated"}
+            )
+            page = self._page(thread)
+
+        self.assertIn("5 files compared, 3 changed", page)
+        primary = self._file_block(page, "sections/primary.tex &gt; results.tex")
+        self.assertIn('<span class="status">unchanged</span>', primary)
+        secondary = self._file_block(page, "sections/secondary.tex &gt; results.tex")
+        self.assertIn('<span class="status">added</span>', secondary)
+
+    def test_unused_directory_link_does_not_rename_a_linked_sections_child(self) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            for n in (1, 2):
+                version = thread / f"acme.{n}"
+                _write_tex(version / "acme.tex", "\\input{sections/primary}\n")
+                _write_tex(
+                    version / "variants" / "primary.tex",
+                    "\\input{tables/../results}\n",
+                )
+                _write_tex(version / "variants" / "results.tex", "Same.\n")
+                (version / "variants" / "tables").mkdir()
+                (version / "sections").mkdir()
+                os.symlink("../variants/primary.tex", version / "sections/primary.tex")
+            os.symlink("../variants/tables", thread / "acme.2/sections/tables")
+            page = self._page(thread)
+
+        self.assertIn(f"{self.IDENTICAL} · 3 files compared", page)
+        self.assertIn("sections/results.tex", page)
+
+    def test_child_relative_dotdot_through_a_reached_symlink_is_preserved(self) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            for n, word in enumerate(("provisional", "confirmed"), start=1):
+                version = thread / f"acme.{n}"
+                _write_tex(version / "acme.tex", "\\input{sections/primary}\n")
+                _write_tex(
+                    version / "variants" / "primary.tex",
+                    "\\input{results}\n\\input{tables/../results}\n",
+                )
+                _write_tex(version / "variants" / "results.tex", "Same.\n")
+                _write_tex(version / "archive" / "results.tex", f"{word}.\n")
+                (version / "archive" / "tables").mkdir()
+                (version / "sections").mkdir()
+                os.symlink("../archive/tables", version / "variants" / "tables")
+                os.symlink("../variants/primary.tex", version / "sections/primary.tex")
+            page = self._page(thread)
+
+        self.assertIn("4 files compared, 1 changed", page)
+        results = self._file_block(page, "sections/tables/../results.tex")
+        self.assertRegex(results, r"<del>[^<]*provisional")
+        self.assertRegex(results, r"<ins>[^<]*confirmed")
+
+    def test_retargeted_sections_keep_child_identity_when_dotdot_changes_meaning(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            for n, targets in enumerate(
+                (("control", "treated"), ("treated", "control")), start=1
+            ):
+                version = thread / f"acme.{n}"
+                _write_tex(
+                    version / "acme.tex",
+                    "\\input{sections/primary}\n\\input{sections/secondary}\n",
+                )
+                for variant in ("control", "treated"):
+                    _write_tex(
+                        version / "variants" / variant / "entry.tex",
+                        "\\input{tables/../results}\n",
+                    )
+                _write_tex(version / "variants/control/results.tex", "provisional.\n")
+                _write_tex(version / "archive/results.tex", "confirmed.\n")
+                (version / "variants/control/tables").mkdir()
+                (version / "archive/tables").mkdir()
+                os.symlink("../../archive/tables", version / "variants/treated/tables")
+                (version / "sections").mkdir()
+                for name, target in zip(("primary", "secondary"), targets):
+                    os.symlink(
+                        f"../variants/{target}/entry.tex",
+                        version / "sections" / f"{name}.tex",
+                    )
+            page = self._page(thread)
+
+        self.assertIn("5 files compared, 2 changed", page)
+        primary = self._file_block(page, "sections/primary.tex &gt; tables/../results.tex")
+        self.assertRegex(primary, r"<del>[^<]*provisional")
+        self.assertRegex(primary, r"<ins>[^<]*confirmed")
+
+    def test_child_relative_cycle_does_not_repeat_the_master(self) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            for n in (1, 2):
+                version = thread / f"acme.{n}"
+                _write_tex(version / "acme.tex", "\\input{sections/primary}\n")
+                _write_tex(version / "sections" / "primary.tex", "\\input{../acme}\n")
+            page = self._page(thread)
+
+        self.assertIn(f"{self.IDENTICAL} · 2 files compared", page)
+
     def test_edit_inside_an_included_section_is_shown(self) -> None:
         with TemporaryDirectory() as td:
             thread_dir = Path(td)

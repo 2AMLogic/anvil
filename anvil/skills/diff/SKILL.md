@@ -88,9 +88,13 @@ that changed (issue #1663). So when both version dirs resolve to a
   (`sections/results.tex` with `sections/results.tex`) — the path it is
   included under, so a symlinked section keeps its own name, as do the
   files found beside it (`sections/primary/results.tex`). When two linked
-  section files would give different files the same name, each is named
-  after its includer (`sections/primary.tex > results.tex`). A symlinked
-  master is still resolved from the version dir, where TeX runs. A `.tex`
+  section files would give different files the same name in either
+  version, or a retargeted link changes a child's projected path,
+  each is paired and named after its includer on both sides
+  (`sections/primary.tex > results.tex`). Retargeting a repeated section
+  still compares its children, even when they share a backing file with
+  another section. A symlinked master is resolved from the version dir,
+  where TeX runs. A `.tex`
   file the master does not reach is never compared and never affects a name.
 - The page gets one two-pane block per file
   (`anvil.lib.prose_diff.render_files_html`), headed by the file's path

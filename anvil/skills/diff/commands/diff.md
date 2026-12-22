@@ -82,7 +82,11 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   paper review's resolver: comment-aware, `.tex`-defaulting, cycle-safe)
   and `pair_tex_trees` lines the trees up: the two masters together,
   then every reached file by its path inside the version dir
-  (`sections/results.tex` with `sections/results.tex`). A file reached
+  (`sections/results.tex` with `sections/results.tex`). If that path
+  identifies different files within either version, or the same include
+  reaches a different projected path, child-relative includes are paired
+  by their include relationships on both sides
+  (`sections/primary.tex > results.tex`). A file reached
   on one side only is kept, against nothing; a `.tex` file the master
   does not reach is not compared. An `\input` with no file behind it is
   recorded on that side.
