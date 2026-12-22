@@ -384,19 +384,31 @@ refuse_symlinked_destinations() {
 }
 
 link_manifest_is_linked() {
-  [[ -f "$1" ]] && grep -qE '"mode"[[:space:]]*:[[:space:]]*"linked"' "$1"
+  local mode
+  [[ -f "$1" ]] || return 1
+  mode="$(read_linked_manifest_field "$1" mode)" || error "cannot read manifest at $1"
+  [[ "$mode" == linked. ]]
 }
 
-# Read a quoted string scalar ($2) from a linked install-metadata.json ($1).
-# Pure-bash tr/grep/sed (no jq dependency), mirroring read_recorded_lib_hash.
+# The writer records the normalized root. Preserve its spelling even for
+# "/", where the link text starts with "//".
+host_tool_dir() { printf '%s/anvil' "$1"; }
+
+# Decode a string scalar ($2) from install-metadata.json ($1). Append a
+# sentinel so command substitution cannot strip newlines from the value.
+# A missing, non-string or NUL-containing value gives no ownership evidence.
 read_linked_manifest_field() {
-  local manifest="$1" key="$2"
-  [[ -f "$manifest" ]] || { echo ""; return; }
-  tr '\n' ' ' < "$manifest" \
-    | grep -oE "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]+\"" \
-    | head -n1 \
-    | sed -E "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"([^\"]+)\".*/\1/" \
-    || true
+  command -v python3 >/dev/null 2>&1 || error "python3 is required to read the linked manifest"
+  python3 - "$1" "$2" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    value = json.load(manifest).get(sys.argv[2])
+if not isinstance(value, str) or "\0" in value:
+    value = ""
+sys.stdout.write(value + ".")
+PY
 }
 
 # True when $1 (a path relative to $TARGET) is one of the directory symlinks
@@ -983,8 +995,10 @@ if [[ "$HOST_MODE" != true && "$LINK_MODE" != true ]]; then
     if link_manifest_is_linked "$TARGET/.anvil/install-metadata.json"; then
       _cs_root="$(read_linked_manifest_field "$TARGET/.anvil/install-metadata.json" "link_root")"
       _cs_chan="$(read_linked_manifest_field "$TARGET/.anvil/install-metadata.json" "channel")"
+      _cs_root="${_cs_root%.}"
+      _cs_chan="${_cs_chan%.}"
       if [[ -n "$_cs_root" && -n "$_cs_chan" ]]; then
-        COPY_SWITCH_CHANNEL_DIR="${_cs_root%/}/anvil/$_cs_chan"
+        COPY_SWITCH_CHANNEL_DIR="$(host_tool_dir "$_cs_root")/$_cs_chan"
       fi
     fi
     if [[ -d "$TARGET/.claude/skills" && ! -L "$TARGET/.claude/skills" ]]; then
@@ -2052,10 +2066,6 @@ host_warn_root() {
   fi
 }
 
-# host_resolve_root records the normalized root in linked manifests. Preserve
-# the writer's spelling even for "/", where the link text starts with "//".
-host_tool_dir() { printf '%s/anvil' "$1"; }
-
 host_resolve_root() {
   HOST_ROOT="${HOST_ROOT:-$HOST_DEFAULT_ROOT}"
   HOST_ROOT="${HOST_ROOT/#\~/$HOME}"
@@ -2898,6 +2908,8 @@ link_preflight_consumer() {
   if [[ "$LINK_PRIOR_LINKED" == true ]]; then
     prior_root="$(read_linked_manifest_field "$LINK_MANIFEST" "link_root")"
     prior_channel="$(read_linked_manifest_field "$LINK_MANIFEST" "channel")"
+    prior_root="${prior_root%.}"
+    prior_channel="${prior_channel%.}"
     if [[ -n "$prior_root" && -n "$prior_channel" ]]; then
       LINK_PRIOR_CHANNEL_DIR="$(host_tool_dir "$prior_root")/$prior_channel"
     fi
@@ -3102,15 +3114,19 @@ PYPROJECT_EOF
 # byte-identical on every machine that links the same channel.
 write_linked_manifest() {
   local manifest_path="$1" link_root="$2" channel="$3" layout_version="$4" min_version="$5"
-  cat > "$manifest_path" <<MANIFEST_EOF
-{
-  "mode": "linked",
-  "link_root": "$link_root",
-  "channel": "$channel",
-  "layout_version": $layout_version,
-  "min_version": "$min_version"
-}
-MANIFEST_EOF
+  python3 - "$link_root" "$channel" "$layout_version" "$min_version" > "$manifest_path" <<'PY'
+import json
+import sys
+
+json.dump({
+    "mode": "linked",
+    "link_root": sys.argv[1],
+    "channel": sys.argv[2],
+    "layout_version": int(sys.argv[3]),
+    "min_version": sys.argv[4],
+}, sys.stdout, indent=2)
+print()
+PY
 }
 
 # Each step below takes `plan` (print the action it would take) or `apply`.
@@ -3350,6 +3366,7 @@ link_summary() {
 
 link_main() {
   local reply
+  command -v python3 >/dev/null 2>&1 || error "python3 is required for --link (reading and writing the linked manifest)"
   host_resolve_root
   LINK_CHANNEL_DIR="$HOST_TOOL_DIR/$LINK_CHANNEL"
   info "linked install: channel '$LINK_CHANNEL' under $HOST_ROOT -> $TARGET"

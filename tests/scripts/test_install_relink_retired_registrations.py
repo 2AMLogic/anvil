@@ -353,6 +353,61 @@ def test_relink_from_slash_root_uses_the_recorded_link_spelling(
     )
 
 
+@pytest.mark.parametrize("root_name", ["Atelier Montréal", 'Tools "Studio"', r"Tools\Studio"])
+def test_relink_decodes_manifest_strings_and_uninstalls(
+    two_channel_root: Path, tmp_path: Path, root_name: str
+) -> None:
+    root = tmp_path / root_name
+    shutil.copytree(two_channel_root, root, symlinks=True)
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    assert_ok(_link(root, consumer, WIDE))
+    assert _links(consumer) == _expected_links(root, WIDE, CHANNEL_SKILLS[WIDE])
+
+    manifest = consumer / ".anvil/install-metadata.json"
+    recorded = _metadata(consumer)
+    assert recorded["link_root"] == str(root)
+    # Another JSON writer may escape characters even when the decoded values
+    # are unchanged. Ownership must depend on the values, not their spelling.
+    encoded = json.dumps(recorded).replace('"linked"', r'"\u006cinked"')
+    manifest.write_text(encoded.replace('"wide"', r'"\u0077ide"') + "\n")
+    assert _metadata(consumer) == recorded
+    before = _snapshot(consumer)
+    host_before = _host_state(root)
+
+    dry = _link(root, consumer, NARROW, "--dry-run")
+    assert_ok(dry)
+    for rel, target in _registrations(root, WIDE, RETIRED_SKILL).items():
+        assert _removal_line(rel, target) in dry.stdout, rel
+    assert _snapshot(consumer) == before
+
+    assert_ok(_link(root, consumer, NARROW))
+    assert _links(consumer) == _expected_links(root, NARROW, CHANNEL_SKILLS[NARROW])
+    recorded = _metadata(consumer)
+    assert recorded["link_root"] == str(root)
+    assert recorded["channel"] == NARROW
+    manifest.write_text(json.dumps(recorded) + "\n")
+    assert_ok(_uninstall(consumer))
+    assert _links(consumer) == {}
+    assert _host_state(root) == host_before
+
+
+def test_uninstall_uses_the_recorded_slash_root_spelling(
+    two_channel_root: Path, wide_consumer: Path
+) -> None:
+    manifest = wide_consumer / ".anvil/install-metadata.json"
+    recorded = _metadata(wide_consumer)
+    recorded["link_root"] = "/"
+    manifest.write_text(json.dumps(recorded))
+    for rel, target in _links(wide_consumer).items():
+        link = wide_consumer / rel
+        link.unlink()
+        link.symlink_to(target.replace(str(two_channel_root) + "/anvil/", "//anvil/", 1))
+
+    assert_ok(_uninstall(wide_consumer))
+    assert _links(wide_consumer) == {}
+
+
 def test_relink_across_link_roots_reads_the_prior_manifests_root(
     two_channel_root: Path, wide_consumer: Path, tmp_path: Path
 ) -> None:

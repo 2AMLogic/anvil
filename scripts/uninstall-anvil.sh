@@ -146,17 +146,23 @@ MANIFEST="$REPO_ROOT/.anvil/install-metadata.json"
 
 # ----- what is being uninstalled ---------------------------------------------
 read_manifest_field() {
-  # $1 = field name: a quoted string scalar of the linked manifest. Pure-bash
-  # tr/grep/sed (no jq), mirroring resync-installed.sh's read_json_string_field.
-  local field="$1"
-  tr '\n' ' ' < "$MANIFEST" \
-    | grep -oE "\"$field\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" \
-    | head -n1 \
-    | sed -E "s/.*\"$field\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\\1/" \
-    || true
+  # Decode the value with the same rules as the linked installer, including
+  # the sentinel that preserves trailing newlines in command substitution.
+  python3 - "$MANIFEST" "$1" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    value = json.load(manifest).get(sys.argv[2])
+if not isinstance(value, str) or "\0" in value:
+    value = ""
+sys.stdout.write(value + ".")
+PY
 }
 
-if [[ "$(read_manifest_field mode)" != "linked" ]]; then
+command -v python3 >/dev/null 2>&1 || { err "python3 is required to read the linked manifest"; exit 1; }
+mode="$(read_manifest_field mode)" || { err "cannot read manifest at $MANIFEST"; exit 1; }
+if [[ "$mode" != "linked." ]]; then
   err "refusing to uninstall $REPO_ROOT: it is a copy install, and this script removes linked installs only"
   err "a copied payload under .anvil/ may hold consumer edits that install-anvil.sh --force would have overwritten"
   err "nothing was removed; copy-mode uninstall is out of scope -- remove what you no longer want by hand"
@@ -165,12 +171,16 @@ fi
 
 LINK_ROOT="$(read_manifest_field link_root)"
 CHANNEL="$(read_manifest_field channel)"
+LINK_ROOT="${LINK_ROOT%.}"
+CHANNEL="${CHANNEL%.}"
 if [[ -z "$LINK_ROOT" || -z "$CHANNEL" ]]; then
   err "nothing to uninstall: the linked manifest at $MANIFEST does not name its link_root and channel"
   err "so no symlink can be told from one of your own; remove the install by hand"
   exit 2
 fi
-CHANNEL_DIR="${LINK_ROOT%/}/anvil/$CHANNEL"
+# The installer records a normalized root and writes this exact spelling,
+# including the double slash for --root=/.
+CHANNEL_DIR="$LINK_ROOT/anvil/$CHANNEL"
 
 info "linked install: $REPO_ROOT -> channel '$CHANNEL' ($CHANNEL_DIR)"
 
