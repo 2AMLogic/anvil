@@ -835,6 +835,27 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
             44,
             Verdict.REVISE,
         ),
+        (
+            "**Total: 40 / 44**\nDimension 5 score: 4/5 (threshold ≥4).",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: ≥35 for general work or ≥39 for customer-facing work.",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: ≥35 (general), ≥39 (customer-facing).",
+            44,
+            Verdict.REVISE,
+        ),
+        ("**Total: 40 / 44**\n(≥ 39/44 advance threshold)", 39, Verdict.ADVANCE),
+        (
+            "**Total: 40 / 44**\nThe advance threshold is **≥39/44** (customer-facing tier).",
+            39,
+            Verdict.ADVANCE,
+        ),
         ("**Total: 40 / 44**\nAdvance threshold: ≥39", 39, Verdict.ADVANCE),
         ("**Total: 40 / 44**\nAdvance threshold: >=39", 39, Verdict.ADVANCE),
         ("**Total: 40 / 44**\n**Advance threshold**: 39", 39, Verdict.ADVANCE),
@@ -847,6 +868,7 @@ def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
     ],
     ids=[
         "quorum", "same-line-quorum", "score-and-quorum", "conflicting-annotations",
+        "dimension-score", "tiers-or", "tiers-comma", "number-first-fraction", "is-fraction",
         "colon-unicode", "colon-ascii", "adjacent-lines", "same-line-fields", "sentence-period",
     ],
 )

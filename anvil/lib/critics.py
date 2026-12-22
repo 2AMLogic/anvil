@@ -469,24 +469,40 @@ _MEMO_FLAG_NOT_RAISED = re.compile(
 # field's value. A period after a whole number can end a sentence.
 _MEMO_THRESHOLD_GAP = r"[\s`*_]*"
 _MEMO_THRESHOLD_POINTS = rf"(?P<value>\d+)(?!\d|\.\d|{_MEMO_THRESHOLD_GAP}%)"
-_MEMO_THRESHOLD_SEPARATOR = rf"(?::(?:{_MEMO_THRESHOLD_GAP}(?:≥|>=))?|≥|>=)"
+# ``is`` needs an operator or a fraction after it: a bare number there is
+# too often ordinary prose.
+_MEMO_THRESHOLD_SEPARATOR = (
+    rf"(?::(?:{_MEMO_THRESHOLD_GAP}(?:≥|>=))?|≥|>="
+    rf"|is\b{_MEMO_THRESHOLD_GAP}(?:≥|>=|(?=\d+{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d)))"
+)
 _MEMO_THRESHOLD_LABEL_FIRST = re.compile(
     r"(?<!\w)[*_`]*(?:advance|audit[-\s]?grade|general-work|customer-facing)\s+threshold"
     rf"{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_POINTS}",
     re.IGNORECASE,
 )
 _MEMO_THRESHOLD_NUMBER_FIRST = re.compile(
-    rf"(?<![\w.]){_MEMO_THRESHOLD_POINTS}{_MEMO_THRESHOLD_GAP}"
+    # In ``39/44`` the cutoff is the numerator; never start after the slash.
+    rf"(?<![\w./])(?<!/ ){_MEMO_THRESHOLD_POINTS}"
+    rf"(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?{_MEMO_THRESHOLD_GAP}"
     rf"(?:(?:≥|>=|>|<){_MEMO_THRESHOLD_GAP})?"
     r"(?:advance|audit[-\s]?grade)\s+threshold_{0,2}\b"
     # A label with its own value belongs to the next field.
     rf"(?!{_MEMO_THRESHOLD_GAP}{_MEMO_THRESHOLD_SEPARATOR}{_MEMO_THRESHOLD_GAP}\d)",
     re.IGNORECASE,
 )
+# A second tier sharing one label: ``≥35 for general work or ≥39 for ...``.
+_MEMO_THRESHOLD_ALTERNATIVE = re.compile(
+    rf"(?:(?:\bor\b{_MEMO_THRESHOLD_GAP}(?:(?:≥|>=){_MEMO_THRESHOLD_GAP})?)"
+    rf"|(?:(?:\band\b|\bvs\b\.?|[,;/]){_MEMO_THRESHOLD_GAP}(?:≥|>=){_MEMO_THRESHOLD_GAP}))"
+    rf"{_MEMO_THRESHOLD_POINTS}",
+    re.IGNORECASE,
+)
 # A bare threshold can annotate a complete field, as in AX101's
 # "Advance: true** (threshold ≥39, customer-facing tier)".
 _MEMO_SCORE_FIELD = re.compile(
-    rf"\b(?:total|score)[\s:*`_]*\d+(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?"
+    # A score counts only as the overall one: ``Dimension 5 score`` does not.
+    rf"(?:\btotal(?:[\s*`_]+score)?|\b(?:overall|weighted)[\s*`_]+score|^[-+#>|\s*`_]*score)"
+    rf"[\s:*`_]*\d+(?:{_MEMO_THRESHOLD_GAP}/{_MEMO_THRESHOLD_GAP}\d+)?"
     rf"|\badvance{_MEMO_THRESHOLD_GAP}:{_MEMO_THRESHOLD_GAP}(?:true|false)"
     r"|\brubric\b(?:[\s:*_]*`[^`]+`)?",
     re.IGNORECASE,
@@ -591,6 +607,12 @@ def parse_memo_verdict_threshold(text: str) -> Optional[int]:
             for match in pattern.finditer(line):
                 values.add(int(match.group("value")))
                 annotation_starts.append(match.end())
+                values.update(
+                    int(other.group("value"))
+                    for other in _MEMO_THRESHOLD_ALTERNATIVE.finditer(
+                        line, match.end()
+                    )
+                )
         for start in annotation_starts:
             while match := _MEMO_BARE_THRESHOLD.match(line, start):
                 values.add(int(match.group("value")))
