@@ -59,6 +59,56 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def test_versions_mode_never_mutates_a_tex_include_tree(tmp_path: Path) -> None:
+    """A TeX comparison reads every file the masters reach; none is written."""
+
+    master = (
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\input{sections/experiments}\n"
+        "\\end{document}\n"
+    )
+    for n, word in enumerate(("provisional", "confirmed"), start=1):
+        version_dir = tmp_path / f"acme.{n}"
+        (version_dir / "sections").mkdir(parents=True)
+        (version_dir / "main.tex").write_text(master, encoding="utf-8")
+        (version_dir / "sections" / "experiments.tex").write_text(
+            "\\input{sections/results}\n", encoding="utf-8"
+        )
+        (version_dir / "sections" / "results.tex").write_text(
+            f"The result is {word}.\n", encoding="utf-8"
+        )
+        (version_dir / "sections" / "unused.tex").write_text(
+            f"Draft {n}.\n", encoding="utf-8"
+        )
+
+    tracked = {p: _sha256(p) for p in tmp_path.rglob("*") if p.is_file()}
+    before_tree = sorted(str(p) for p in tmp_path.rglob("*"))
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = cli.main(
+            [
+                "versions",
+                str(tmp_path),
+                "acme",
+                "--from",
+                "1",
+                "--to",
+                "2",
+                "--no-serve",
+                "--lint",
+                "none",
+            ]
+        )
+
+    assert rc == 0
+    assert "confirmed" in buf.getvalue()
+    for path, digest in tracked.items():
+        assert _sha256(path) == digest
+    assert sorted(str(p) for p in tmp_path.rglob("*")) == before_tree
+
+
 def test_files_mode_never_mutates_either_input(tmp_path: Path) -> None:
     left = tmp_path / "before.md"
     right = tmp_path / "after.md"
@@ -211,6 +261,24 @@ def _assert_refused(
     assert str(names) in err, f"error must name the affected path: {err!r}"
     assert "wrote" not in out
     assert _snapshot(root) == before, "a refused export must not touch the inputs"
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_versions_mode_protects_external_tex_includes(tmp_path: Path, side: str) -> None:
+    for number, name in enumerate(("left", "right"), start=1):
+        version = tmp_path / f"acme.{number}"
+        version.mkdir()
+        (version / "main.tex").write_text(f"\\input{{../{name}}}\n", encoding="utf-8")
+        (tmp_path / f"{name}.tex").write_text(f"{name} section\n", encoding="utf-8")
+
+    args = ["versions", str(tmp_path), "acme", "--no-serve", "--out"]
+    section = tmp_path / f"{side}.tex"
+    before = _snapshot(tmp_path)
+    _assert_refused(_run([*args, str(section)]), names=section, root=tmp_path, before=before)
+
+    report = tmp_path / "report.html"
+    assert _run([*args, str(report)])[0] == 0
+    assert f"../{side}.tex" in report.read_text(encoding="utf-8")
 
 
 def _files_pair(root: Path) -> Tuple[Path, Path]:

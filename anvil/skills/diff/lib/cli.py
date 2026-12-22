@@ -25,6 +25,10 @@ Explicit ``--no-serve`` without ``--out`` streams HTML to stdout. An
 ``--out`` that names an input of the selected mode -- or a path inside a
 selected version dir or one of its critic siblings -- is refused with
 exit 1 before anything is written (issue #1628).
+
+``versions`` on a TeX thread compares each version's whole ``\\input``/
+``\\include`` tree, file by file, not just the two masters (issue #1663):
+a revision made inside an included section is shown where it was made.
 """
 
 from __future__ import annotations
@@ -239,7 +243,7 @@ def main(argv: Optional[list] = None) -> int:
         print(FRAMEWORK_IMPORT_REMEDIATION, file=sys.stderr)
         return 1
 
-    from anvil.lib.prose_diff import diff_prose, render_html
+    from anvil.lib.prose_diff import FileDiff, diff_prose, render_files_html
 
     sources = lib.sources
     overlay = lib.overlay
@@ -250,6 +254,8 @@ def main(argv: Optional[list] = None) -> int:
     rationale_notes: list = []
     # Every path --out must not land on, collected per mode (issue #1628).
     protected: list = []
+    pairs: list = []
+    unread: tuple = ((), ())
 
     try:
         if args.mode == "versions":
@@ -304,10 +310,23 @@ def main(argv: Optional[list] = None) -> int:
                 sources.ProtectedInput(right_file, "right input file"),
             ]
 
-        # Refuse an --out aimed at an input here -- once the inputs are
-        # resolved, before reading any compared text or overlay payloads.
+        # Check the known inputs before reading TeX includes or overlays.
         if args.out:
             sources.check_output_path(Path(args.out), protected)
+
+        if args.mode == "versions" and left_file.suffix == right_file.suffix == ".tex":
+            left_tree = sources.resolve_tex_tree(left_version, left_file)
+            right_tree = sources.resolve_tex_tree(right_version, right_file)
+            if args.out:
+                # Includes can live outside both protected version directories.
+                includes = (
+                    sources.ProtectedInput(section.file, "included TeX file")
+                    for tree in (left_tree, right_tree)
+                    for section in tree.sections
+                )
+                sources.check_output_path(Path(args.out), includes)
+            pairs = sources.pair_tex_trees(left_tree, right_tree)
+            unread = (left_tree.unresolved, right_tree.unresolved)
 
     except (sources.VersionPairError, sources.OutputConflictError) as exc:
         print(f"diff cli: {exc}", file=sys.stderr)
@@ -322,23 +341,40 @@ def main(argv: Optional[list] = None) -> int:
     elif args.mode == "deslop":
         rationale_notes = _rationale_notes(rationale)
 
-    left_text = _read_text(left_file)
-    right_text = _read_text(right_file)
+    if not pairs:
+        pairs = [sources.FilePair(None, left_file, right_file)]
 
-    if args.lint in ("left", "both"):
-        left_overlay += overlay.load_rhetoric_lint_overlay(left_text)
-    if args.lint in ("right", "both"):
-        right_overlay += overlay.load_rhetoric_lint_overlay(right_text)
-    right_overlay += rationale_notes
+    sections = []
+    for index, pair in enumerate(pairs):
+        is_entry = index == 0
+        pair_left_overlay = list(left_overlay) if is_entry else []
+        pair_right_overlay = list(right_overlay) if is_entry else []
+        left_text = _read_text(pair.left) if pair.left is not None else ""
+        right_text = _read_text(pair.right) if pair.right is not None else ""
+        if args.lint in ("left", "both") and pair.left is not None:
+            pair_left_overlay += overlay.load_rhetoric_lint_overlay(left_text)
+        if args.lint in ("right", "both") and pair.right is not None:
+            pair_right_overlay += overlay.load_rhetoric_lint_overlay(right_text)
+        if is_entry:
+            pair_right_overlay += rationale_notes
+        sections.append(
+            FileDiff(
+                result=diff_prose(left_text, right_text),
+                path=pair.path,
+                left_present=pair.left is not None,
+                right_present=pair.right is not None,
+                left_overlay=pair_left_overlay or None,
+                right_overlay=pair_right_overlay or None,
+            )
+        )
 
-    result = diff_prose(left_text, right_text)
-    page = render_html(
-        result,
+    page = render_files_html(
+        sections,
         left_label=left_label,
         right_label=right_label,
         title=f"anvil:diff -- {left_label} vs {right_label}",
-        left_overlay=left_overlay or None,
-        right_overlay=right_overlay or None,
+        left_unread=unread[0],
+        right_unread=unread[1],
     )
 
     if args.out:
