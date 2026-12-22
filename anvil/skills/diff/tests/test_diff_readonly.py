@@ -584,6 +584,32 @@ def test_deslop_mode_refuses_out_at_the_rationale_slot_when_absent(
     assert not slot.exists()
 
 
+@pytest.mark.parametrize(
+    ("cwd", "thread_arg"),
+    [("acme.2", ".."), ("acme.2/figures", "../..")],
+)
+def test_versions_mode_exports_beside_versions_from_inside_a_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd: str, thread_arg: str
+) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    before = _snapshot(thread_dir)
+    monkeypatch.chdir(thread_dir / cwd)
+
+    rc, _, err = _run(
+        [
+            "versions", thread_arg, "acme", "--from", "1", "--to", "2",
+            "--no-serve", "--out", f"{thread_arg}/report.html",
+        ]
+    )
+
+    assert rc == 0, err
+    report = thread_dir / "report.html"
+    assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+    after = _snapshot(thread_dir)
+    del after["report.html"]
+    assert after == before
+
+
 def test_out_to_a_separate_report_still_writes_html_in_every_mode(
     tmp_path: Path,
 ) -> None:

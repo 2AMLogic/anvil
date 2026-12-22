@@ -401,6 +401,20 @@ def _same_path(a: Path, b: Path) -> bool:
     return os.path.samestat(a_stat, b_stat)
 
 
+def _supplied_ancestors(path: Path) -> Iterable[Path]:
+    """Yield path prefixes, skipping directories backed out of by ``..``."""
+    parents_to_skip = 0
+    for parent in path.absolute().parents:
+        if not parents_to_skip:
+            yield parent
+        # Keep the prefixes as supplied so stat resolves each symlink
+        # before interpreting any following `..`.
+        if parent.name == "..":
+            parents_to_skip += 1
+        elif parents_to_skip:
+            parents_to_skip -= 1
+
+
 def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     """Refuse an ``--out`` destination that would write to an input.
 
@@ -410,10 +424,10 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
     relative path, a ``..`` detour, a symlink (dangling or not) and a hard
     link to an input are all the input. Check ancestors of both the
     resolved destination (so ``..`` is applied after symlinks) and the
-    supplied path. A linked subdirectory can lead outside a protected
-    tree, so resolution alone would hide its protected ancestor. Files
-    in those trees also need an identity check for aliases outside the
-    tree.
+    supplied path after accounting for its ``..`` components. A linked
+    subdirectory can lead outside a protected tree, so resolution alone
+    would hide its protected ancestor. Files in those trees also need
+    an identity check for aliases outside the tree.
 
     A destination outside every protected path returns ``None``; nothing
     is created, opened or written here either way.
@@ -421,7 +435,7 @@ def check_output_path(out: Path, protected: Iterable[ProtectedInput]) -> None:
 
     out = Path(out)
     resolved = Path(os.path.realpath(out))
-    ancestors = dict.fromkeys((*resolved.parents, *out.absolute().parents))
+    ancestors = dict.fromkeys((*resolved.parents, *_supplied_ancestors(out)))
     for item in protected:
         path, role = item.path, item.role
         if _same_path(resolved, path):
