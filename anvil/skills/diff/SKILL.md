@@ -74,6 +74,50 @@ findings annotated inline on the lines they describe.
    arbitrary file pair) — the deterministic rhetoric-lint overlay still
    applies when `--lint` requests it.
 
+## TeX threads: the whole `\input` tree is compared
+
+A paper's body file is a master that `\input`s its sections, and a
+revise pass usually edits a section, not the master. Diffing the two
+masters alone then reports "identical — no differences" over a paper
+that changed (issue #1663). So when both version dirs resolve to a
+`.tex` body, `versions` mode compares the **tree**:
+
+- `lib/sources.py::resolve_tex_tree` runs the framework's include
+  resolver (`anvil.lib.tex_includes.resolve_tex_inputs` — the one the
+  paper review reads through: comment-aware, `.tex`-defaulting,
+  cycle-safe) over each master, and `pair_tex_trees` lines the two trees
+  up file by file. The masters are paired whatever they are named;
+  every other file is paired by its path inside the version dir
+  (`sections/results.tex` with `sections/results.tex`) — the path it is
+  included under, so a symlinked section keeps its own name, as do the
+  files found beside it (`sections/primary/results.tex`). When two linked
+  section files would give different files the same name in either
+  version, or a retargeted link changes a child's projected path,
+  each is paired and named after its includer on both sides
+  (`sections/primary.tex > results.tex`). Retargeting a repeated section
+  still compares its children, even when they share a backing file with
+  another section. A symlinked master is resolved from the version dir,
+  where TeX runs. A `.tex`
+  file the master does not reach is never compared and never affects a name.
+- The page gets one two-pane block per file
+  (`anvil.lib.prose_diff.render_files_html`), headed by the file's path
+  and `unchanged`, `changed`, `added` or `removed`, each with its own
+  line numbers — an edit appears under the name of the section it was
+  made in, at that section's line. The verdict line counts the files:
+  `word-level diff (side-by-side) · 4 files compared, 1 changed`.
+- When a section is missing or unreadable, the page lists the written
+  `\input` target and its including file under the affected side
+  ("Sources not compared (before)" or "(after)"). The readable sections
+  are compared and the verdict ends `— comparison incomplete`.
+- A single-file paper (no includes) gets the ordinary one-file page and
+  verdict.
+
+Review notes are placed as on a single-file page, against the masters:
+a span naming a master's line is shown beside it, and a span naming an
+included file is a document-level note that keeps it as its location.
+The rhetoric lint runs over every compared file, so a finding sits in
+the block it was found in.
+
 ## Sidecar overlay
 
 The differentiator is not the diff — it is the diff **annotated with
@@ -130,14 +174,17 @@ usable page with that section simply omitted — never an exception. See
 1. Resolve the input pair for the requested mode via `lib/sources.py`
    (`resolve_version_pair` / `resolve_deslop_pair` / a direct path pair
    for `files`).
-2. Read both files' text (the only file reads this skill performs).
-3. Diff the text with `anvil.lib.prose_diff.diff_prose` — word-level,
-   per-side line tagging.
+2. Read the resolved files' text — the pair, or for a TeX thread every
+   file the two masters reach. Decode UTF-8 with replacement for invalid
+   bytes, including when discovering the TeX include tree.
+3. Diff each file pair's text with `anvil.lib.prose_diff.diff_prose` —
+   word-level, per-side line tagging.
 4. Assemble the overlay(s) via `lib/overlay.py`
    (`load_review_overlay` / `load_rhetoric_lint_overlay`) per the
    requested mode and `--lint` selection.
 5. Render the self-contained page with
-   `anvil.lib.prose_diff.render_html`.
+   `anvil.lib.prose_diff.render_html` (one file) or
+   `render_files_html` (a TeX tree).
 6. Serve it via `lib/server.py` (`build_server` +
    `serve_until_interrupt`), printing the URL — or, with `--no-serve`
    (or automatically with `ANTIGRAVITY_AGENT` set or non-TTY stdout), write/print
@@ -177,10 +224,17 @@ pattern). Files (per the #58 distinct-filename convention):
   pure-rewrap minimal diff, insertions/deletions, non-ASCII/emoji
   tokens, HTML self-containment, overlay rendering, stdlib-only import
   discipline.
+- The TeX include-tree comparison (issue #1663): `test_prose_diff.py`
+  covers the multi-file page (per-file headings and statuses, local line
+  numbers, the verdict over several files, unread sources withholding the
+  identical verdict); `test_diff_cli.py`
+  (`TestCliVersionsModeTexIncludes`) the page end to end, including a
+  nested include, legacy-encoded sources, and a file outside the tree;
+  `test_diff_readonly.py` the zero-mutation contract over the whole tree.
 - `anvil/skills/diff/tests/test_diff_sources.py` — body-file resolution,
   version enumeration, version-pair resolution (including the pinned
   `.latest` symlink case), resolution of a selected version symlink,
-  deslop-pair resolution.
+  deslop-pair resolution, TeX tree resolution and two-version pairing.
 - `anvil/skills/diff/tests/test_diff_overlay.py` — review-sidecar
   translation (scores + findings, evidence_span line-anchoring only for
   a span that names the displayed body, missing/malformed-sidecar

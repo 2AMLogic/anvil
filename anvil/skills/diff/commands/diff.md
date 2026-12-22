@@ -78,16 +78,41 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   it must be supplied here). Returns the rationale path too, when
   `emit/rationale.md` exists.
 - **`files`** — the two paths are used directly; each must exist.
+- **A TeX thread** (`versions` mode, both bodies `.tex`) — the pair is
+  not two files but two trees. `lib/sources.py::resolve_tex_tree` walks
+  each master through `anvil.lib.tex_includes.resolve_tex_inputs` (the
+  paper review's resolver: comment-aware, `.tex`-defaulting, cycle-safe)
+  and `pair_tex_trees` lines the trees up: the two masters together,
+  then every reached file by its path inside the version dir
+  (`sections/results.tex` with `sections/results.tex`). If that path
+  identifies different files within either version, or the same include
+  reaches a different projected path, child-relative includes are paired
+  by their include relationships on both sides
+  (`sections/primary.tex > results.tex`). A file reached
+  on one side only is kept, against nothing; a `.tex` file the master
+  does not reach is not compared. If an include cannot be located or
+  read, record its written target and the including file on that side.
 
 ### 2. Read + diff
 
-Read both resolved files as UTF-8 text (the only file reads this
-command performs) and call
+Read the resolved pair of files, or every reached file in a TeX
+include tree, as UTF-8 text with invalid bytes replaced. Call
 `anvil.lib.prose_diff.diff_prose(left_text, right_text)` — a
 word-level diff over the whole document's token stream (not
 line-paired), so a pure rewrap does not read as a full-paragraph
 replacement. Each side is tagged with its OWN 1-based line numbers
 (no row-alignment between sides).
+
+For a TeX thread this runs once per paired file, so each block's line
+numbers are the file's own. The page is then rendered with
+`anvil.lib.prose_diff.render_files_html`: one two-pane block per file,
+headed by its path and `unchanged`, `changed`, `added` or `removed`; a
+file missing on one side says "not present on this side" in that pane.
+Review notes are read against the two masters: a note naming a master's
+line sits on that line, and one naming an included file is a
+document-level note that keeps the span as its location. The lint runs
+over every compared file. The verdict line counts the files (`word-level diff (side-by-side)
+· 4 files compared, 1 changed`).
 
 ### 3. Assemble the overlay(s)
 
@@ -152,6 +177,13 @@ than dropped (#1651). Then:
   overlay for that critic sibling is simply omitted (see step 3).
 - **Zero rhetoric-lint findings** — the lint overlay section is simply
   absent from the rendered page; not an error.
+- **Unresolved `\input` in a TeX thread** — the page compares the
+  readable files (exit `0`) and lists each missing or unreadable include
+  under "Sources not compared (before)" or "(after)". The verdict ends
+  `— comparison incomplete`. A master that cannot be read at all is a clean
+  `VersionPairError` (exit 1), like a missing body file. Invalid UTF-8
+  bytes in a master or section are replaced with U+FFFD during both
+  include resolution and comparison, so the remaining text is still diffed.
 
 ## Read-only guarantee
 
