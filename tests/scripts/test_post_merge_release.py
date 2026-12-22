@@ -128,6 +128,9 @@ class Forge:
         self.base = _out(self.src, "rev-parse", "HEAD")
 
         _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(self.bare))
+        # Tests tag in the bare repo directly; an annotated tag needs a tagger
+        # identity, and a CI runner has no global one to fall back on.
+        _identify(self.bare)
         _git(self.src, "remote", "add", "origin", str(self.bare))
         _git(self.src, "push", "-q", "origin", "main:refs/heads/main")
         # Steady state: the version on main is already tagged.
