@@ -167,7 +167,8 @@ iterates manually.
 - `changes.diff` — a unified diff, **file inputs only** (`item.origin is
   not None`). For a markdown/plain-text source the diff is directly
   patch-applicable (the extracted prose IS the file body): it is built
-  against the source's own line endings (a CRLF file stays CRLF) and
+  against the source's own line endings, preserves untouched lines even
+  when the source mixes LF and CRLF, and
   carries the standard `\ No newline at end of file` marker when either
   side lacks a final newline, so `patch -p1` and `git apply` both accept
   it. For an HTML source the diff is between the *extracted* text and the

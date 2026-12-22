@@ -40,7 +40,7 @@ def test_ingest_plain_text_file(tmp_path: Path) -> None:
 
 def test_ingest_keeps_source_line_endings_in_original_text(tmp_path: Path) -> None:
     md_path = tmp_path / "copy.md"
-    md_path.write_bytes("First.\r\nSecond.\r\n".encode("utf-8"))
+    md_path.write_bytes(b"First.\r\nSecond.\r\n")
 
     item = ingest.ingest_path(md_path)
 

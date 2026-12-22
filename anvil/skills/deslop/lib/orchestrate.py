@@ -43,9 +43,11 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 from anvil.lib.convergence import decide_termination
 from anvil.lib.critics import aggregate, discover_critics, load_review
@@ -404,9 +406,34 @@ class EmitResult:
 _NO_NEWLINE_MARKER = "\\ No newline at end of file"
 
 
-def _source_newline(text: str) -> str:
-    """Return the line terminator ``text`` is written in (CRLF if any, else LF)."""
-    return "\r\n" if "\r\n" in text else "\n"
+def _restore_source_endings(original: str, revised: str) -> str:
+    """Render normalized edits using the terminators of the aligned source lines."""
+    revised = normalize_newlines(revised)
+    if "\r" not in original:
+        return revised
+    endings = re.findall(r"\r\n|[\r\n]", original)
+    if len(set(endings)) == 1:
+        return revised.replace("\n", endings[0])
+
+    normalized = normalize_newlines(original)
+    if revised == normalized:
+        return original
+    revised_lines = StringIO(revised).readlines()
+    matcher = difflib.SequenceMatcher(
+        None, StringIO(normalized).readlines(), revised_lines, autojunk=False
+    )
+    rendered = []
+    for _, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+        # Replacements inherit the corresponding source endings. Extra lines
+        # repeat the last one in the block. An insertion uses the following
+        # line's ending, or the last available ending at EOF.
+        block_endings = endings[old_start:old_end]
+        if not block_endings:
+            block_endings = endings[old_start : old_start + 1] or endings[-1:]
+        for offset, line in enumerate(revised_lines[new_start:new_end]):
+            ending = block_endings[min(offset, len(block_endings) - 1)]
+            rendered.append(line.replace("\n", ending))
+    return "".join(rendered)
 
 
 def _mark_missing_final_newline(lines: Iterable[str]) -> str:
@@ -417,7 +444,7 @@ def _mark_missing_final_newline(lines: Iterable[str]) -> str:
     the result as malformed. The standard unified-diff marker after such
     a line restores the format ``patch`` and ``git apply`` both accept.
     """
-    out: List[str] = []
+    out: list[str] = []
     for line in lines:
         out.append(line)
         if not line.endswith("\n"):
@@ -447,12 +474,12 @@ def unified_diff_text(original_prose: str, revised_prose: str, *, item: Ingested
     else:
         fromfile = f"a/{item.label}"
         tofile = f"b/{item.label}"
-        revised_prose = normalize_newlines(revised_prose).replace(
-            "\n", _source_newline(original_prose)
-        )
+        revised_prose = _restore_source_endings(original_prose, revised_prose)
+    # Unified diff counts physical LF-delimited lines. StringIO retains CR
+    # and embedded separators such as form feeds as part of those lines.
     diff = difflib.unified_diff(
-        original_prose.splitlines(keepends=True),
-        revised_prose.splitlines(keepends=True),
+        StringIO(original_prose).readlines(),
+        StringIO(revised_prose).readlines(),
         fromfile=fromfile,
         tofile=tofile,
     )

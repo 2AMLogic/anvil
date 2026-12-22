@@ -345,6 +345,17 @@ def test_emit_writes_diff_for_markdown_file_input(tmp_path: Path) -> None:
     assert src.read_text(encoding="utf-8") == SLOPPY_MARKDOWN
 
 
+def test_emit_unedited_mixed_endings_has_empty_diff(tmp_path: Path) -> None:
+    src = tmp_path / "copy.md"
+    src.write_bytes(b"a\nb\r\n")
+    item = ingest.ingest_path(src)
+
+    result = orchestrate.emit(tmp_path / "scratch", item, item.prose, [])
+
+    assert result.diff_path is not None
+    assert result.diff_path.read_bytes() == b""
+
+
 def test_unified_diff_text_marks_missing_final_newline(tmp_path: Path) -> None:
     src = tmp_path / "copy.md"
     src.write_text("a\nb", encoding="utf-8")
@@ -388,6 +399,27 @@ _PATCH_APPLY_CASES = [
         _CLEANED_THREE_LINES,
         _CLEANED_THREE_LINES.replace("\n", "\r\n"),
         id="crlf-source",
+    ),
+    pytest.param(
+        "First\nOld\r\nLast\n",
+        "First\nNew\nLast\n",
+        "First\nNew\r\nLast\n",
+        id="mixed-endings-replace",
+    ),
+    pytest.param(
+        "First\r\nRemoved\nKeep\nLast\r\n",
+        "First\nKeep\nInserted\nLast\n",
+        "First\r\nKeep\nInserted\r\nLast\r\n",
+        id="mixed-endings-delete-and-insert",
+    ),
+    pytest.param(
+        "Title\u2028Body\r\nold\r\n",
+        "Title\u2028Body\nnew\n",
+        "Title\u2028Body\r\nnew\r\n",
+        id="unicode-separator-in-context",
+    ),
+    pytest.param(
+        "Old\ftext\n", "New\ftext\n", "New\ftext\n", id="form-feed-in-changed-line"
     ),
     pytest.param(
         _ORIGINAL_THREE_LINES.rstrip("\n"),
