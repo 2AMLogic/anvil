@@ -17,6 +17,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1742**: refactor(slides): remove unused editorial override helpers
+- **PR #1740**: fix: reject malformed BRIEF YAML in project detectors
+- **PR #1739**: refactor: remove two unread ip-uspto asset templates
+- **PR #1738**: chore: remove the source-only html extra
+- **PR #1734**: fix: raise RenderError for a missing pdftoppm instead of trying pdf2image
+- **Issue #1659** (closed): Remove apply_overrides from the slides editorial-overrides helper: nothing calls it, and the vision review schema rejects its output
+- **Issue #1656** (closed): Remove the hand-rolled YAML fallback from the two project detectors: pyyaml cannot be missing, and it runs only on invalid YAML
+- **Issue #1631** (closed): Remove two unread ip-uspto asset templates: each says a command consumes it, and neither command ever has
+- **Issue #1673** (closed): Remove the html extra from pyproject.toml: no code imports weasyprint, and neither generated install declares the extra
+- **Issue #1619** (closed): Remove the pdf2image fallback from render_pdf_to_pngs: it runs only when pdftoppm is missing, and pdf2image needs pdftoppm
 - **PR #1735**: refactor: remove deck and slides marp_lint re-export shims
 - **PR #1733**: fix: stop project-book from placeholder-scanning staged chapters
 - **Issue #1620** (closed): Remove the deck and slides marp_lint.py re-export shims: no importer outside their own identity tests
