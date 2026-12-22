@@ -71,6 +71,10 @@ Findings and critical flags are deduplicated by exact-string equality on
 strict — two critics emitting *almost* the same finding will both surface,
 so the reviser sees both phrasings.
 
+An aggregate without a scorecard returns REVISE unless a critical flag
+requires BLOCK or NO-GO. An unscored critic can raise a flag before a
+scoring review is available.
+
 The aggregator is a **pure function** of ``list[Review]``. It does no
 filesystem access. This makes the test surface small and the orchestrator
 simple.
@@ -1254,9 +1258,8 @@ def aggregate(reviews: List[Review]) -> AggregatedReview:
     findings = _dedupe_findings(r.findings for r in reviews)
     critical_flags = _dedupe_critical_flags(r.critical_flags for r in reviews)
 
-    # Threshold: take the first non-null threshold from the reviews. If none
-    # is set, default to sum-of-max (which means: never advance on score
-    # alone — caller can override with compute_verdict).
+    # Take the first non-null threshold. Without one, a scorecard must
+    # reach its full possible score to advance.
     threshold: Optional[int] = None
     for r in reviews:
         if r.threshold is not None:
@@ -1271,7 +1274,7 @@ def aggregate(reviews: List[Review]) -> AggregatedReview:
     from anvil.lib.convergence import blocking_critical_flags
 
     verdict = _compute_verdict_impl(
-        total=total,
+        total=total if aggregated_scores else None,
         threshold=threshold,
         any_critical=bool(blocking_critical_flags(critical_flags))
         or any(s.critical for s in aggregated_scores),
@@ -1335,26 +1338,22 @@ def compute_verdict(
     window: int = 1,
     lookback: int = 2,
 ) -> Verdict:
-    """Pure function: decide ADVANCE / REVISE / BLOCK / STALLED.
+    """Pure function: decide ADVANCE / REVISE / BLOCK / NO-GO / STALLED.
 
     Single-iteration semantics (when ``history`` is ``None``):
 
-    - BLOCK if any critical flag (either top-level or per-dimension critical).
-    - Else ADVANCE if total >= threshold.
+    - NO-GO if a ``no_go`` flag is present.
+    - Else BLOCK if a blocking flag or critical dimension is present.
+    - Else ADVANCE if a scorecard exists and total >= threshold.
     - Else REVISE.
 
     Multi-iteration semantics (when ``history`` is provided): delegates to
-    ``anvil.lib.convergence.decide_termination``. In addition to the three
+    ``anvil.lib.convergence.decide_termination``. In addition to the
     verdicts above, this can return STALLED when the last ``lookback``
     aggregated totals (most recent first appended last in ``history``) are
     all within ``± window`` and below threshold. Hitting ``max_iterations``
     keeps the verdict at REVISE (with termination_reason MAX_ITERATIONS at
     the convergence layer); STALLED is reserved for a demonstrated plateau.
-
-    Backward compatibility: when ``history`` is ``None`` (default), behavior
-    is identical to the pre-#27 implementation. All call sites that do not
-    opt in to convergence-aware verdicts continue to receive
-    ADVANCE / REVISE / BLOCK only.
 
     Parameters
     ----------
@@ -1391,7 +1390,7 @@ def compute_verdict(
 
     if history is None:
         return _compute_verdict_impl(
-            agg.total,
+            agg.total if agg.scores else None,
             eff_threshold,
             any_critical,
             critical_flags=agg.critical_flags,
@@ -1408,7 +1407,7 @@ def compute_verdict(
     from anvil.lib.convergence import decide_termination
 
     verdict, _reason = decide_termination(
-        history=history,
+        history=history if agg.scores else [],
         threshold=eff_threshold,
         any_critical=any_critical,
         iteration=iteration,
@@ -1421,7 +1420,7 @@ def compute_verdict(
 
 
 def _compute_verdict_impl(
-    total: int,
+    total: Optional[int],
     threshold: int,
     any_critical: bool,
     critical_flags: Optional[List[CriticalFlag]] = None,
@@ -1438,7 +1437,7 @@ def _compute_verdict_impl(
             return Verdict.NO_GO
     if any_critical:
         return Verdict.BLOCK
-    if total >= threshold:
+    if total is not None and total >= threshold:
         return Verdict.ADVANCE
     return Verdict.REVISE
 
@@ -1574,7 +1573,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
     print(f"advance threshold: {agg.threshold}")
     print(f"verdict (aggregate()): {agg.verdict.value}")
-    if missing_dims:
+    if not agg.scores:
+        print("partial: no critic provided a scorecard")
+    elif missing_dims:
         print(
             f"partial: {len(missing_dims)} dimension(s) have no non-null "
             f"critic score (printed as 'missing' above) — the total is "

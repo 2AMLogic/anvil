@@ -724,7 +724,8 @@ class AggregatedReview(BaseModel):
             "Final verdict. NO_GO if any critical flag of type 'no_go' is "
             "present (issue #559 — thesis-failure terminal sink, highest "
             "priority); else BLOCK if any other critical flag; else "
-            "ADVANCE if total >= threshold; else REVISE. STALLED is "
+            "ADVANCE if a scorecard exists and total >= threshold; else "
+            "REVISE. STALLED is "
             "reserved for #27 (convergence-time stable-score plateau, "
             "lowest priority)."
         ),

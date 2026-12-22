@@ -60,7 +60,7 @@
         },
         "verdict": {
           "$ref": "#/$defs/Verdict",
-          "description": "Final verdict. NO_GO if any critical flag of type 'no_go' is present (issue #559 \u2014 thesis-failure terminal sink, highest priority); else BLOCK if any other critical flag; else ADVANCE if total >= threshold; else REVISE. STALLED is reserved for #27 (convergence-time stable-score plateau, lowest priority)."
+          "description": "Final verdict. NO_GO if any critical flag of type 'no_go' is present (issue #559 \u2014 thesis-failure terminal sink, highest priority); else BLOCK if any other critical flag; else ADVANCE if a scorecard exists and total >= threshold; else REVISE. STALLED is reserved for #27 (convergence-time stable-score plateau, lowest priority)."
         },
         "version_dir": {
           "title": "Version Dir",

@@ -35,7 +35,7 @@ import pytest
 from pydantic import ValidationError
 
 from anvil.lib.convergence import blocking_critical_flags
-from anvil.lib.critics import aggregate, load_review, main
+from anvil.lib.critics import aggregate, compute_verdict, load_review, main
 from anvil.lib.review_schema import Review, Verdict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -171,6 +171,75 @@ def test_primer_example_audit_carries_its_findings():
 
     assert review.findings, "findings.md rows should still be parsed as today"
     assert review.threshold == 35
+
+
+@pytest.mark.parametrize(
+    "clean, expected",
+    [(True, Verdict.REVISE), (False, Verdict.BLOCK)],
+    ids=["clean", "flagged"],
+)
+def test_audit_without_threshold_awaits_a_scoring_review(
+    tmp_path, capsys, clean, expected
+):
+    version_dir = tmp_path / "00-introduction.1"
+    version_dir.mkdir()
+    audit_dir = shutil.copytree(
+        MEMOIR_EXAMPLE_DIR / "00-introduction.1.audit",
+        tmp_path / "00-introduction.1.audit",
+    )
+    meta_path = audit_dir / "_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    del meta["advance_threshold"]
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    if not clean:
+        for filename, field in (
+            ("_summary.md", '"audit_clean":'),
+            ("verdict.md", "audit_clean:"),
+        ):
+            path = audit_dir / filename
+            text = path.read_text(encoding="utf-8")
+            assert f"{field} true" in text
+            path.write_text(
+                text.replace(f"{field} true", f"{field} false"), encoding="utf-8"
+            )
+
+    audit = _load_quietly(audit_dir)
+    assert audit.unscored
+    assert audit.threshold is None
+    agg = aggregate([audit])
+    assert agg.scores == []
+    assert agg.verdict is expected
+    assert compute_verdict(agg, threshold=0) is expected
+    assert (
+        compute_verdict(agg, history=[0], iteration=1, max_iterations=4)
+        is expected
+    )
+    with pytest.warns(DeprecationWarning):
+        assert main([str(version_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "skipping unparsable critic dir" not in captured.err
+    assert "critics found: audit" in captured.out
+    assert f"verdict (aggregate()): {expected.value}" in captured.out
+    assert "partial: no critic provided a scorecard" in captured.out
+
+    review_dir = shutil.copytree(
+        MEMOIR_EXAMPLE_DIR / "00-introduction.1.review",
+        tmp_path / "00-introduction.1.review",
+    )
+    review = _load_quietly(review_dir)
+    scored = aggregate([review])
+    with_audit = aggregate([audit, review])
+    assert with_audit.scores == scored.scores
+    assert with_audit.total == scored.total == 41
+    assert with_audit.threshold == scored.threshold == 44
+    expected_with_review = scored.verdict if clean else Verdict.BLOCK
+    assert with_audit.verdict is expected_with_review
+    with pytest.warns(DeprecationWarning):
+        assert main([str(version_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "critics found: audit, review" in captured.out
+    assert "advance threshold: 44" in captured.out
+    assert f"verdict (aggregate()): {expected_with_review.value}" in captured.out
 
 
 # ---------------------------------------------------------------------------
