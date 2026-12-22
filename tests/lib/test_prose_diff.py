@@ -32,6 +32,7 @@ from anvil.lib.prose_diff import (
     diff_prose,
     render_files_html,
     render_html,
+    single_sided_prose,
 )
 
 
@@ -47,6 +48,18 @@ def test_identical_text_has_no_diff() -> None:
     assert result.identical is True
     assert result.left.changed_line_count == 0
     assert result.right.changed_line_count == 0
+    assert "<del>" not in "".join(ln.html for ln in result.left.lines)
+    assert "<ins>" not in "".join(ln.html for ln in result.right.lines)
+
+
+def test_single_sided_prose_shows_text_with_nothing_marked() -> None:
+    result = single_sided_prose("Appendix text.\nMore.\n")
+
+    assert result.identical is True
+    assert [line.html for line in result.right.lines] == [
+        line.html for line in result.left.lines
+    ]
+    assert "Appendix text." in result.right.lines[0].html
     assert "<del>" not in "".join(ln.html for ln in result.left.lines)
     assert "<ins>" not in "".join(ln.html for ln in result.right.lines)
 
@@ -283,6 +296,10 @@ def _blocks(page: str) -> list:
     return page.split('<main class="panes')[1:]
 
 
+def _subtitle(page: str) -> str:
+    return re.search(r'<p class="subtitle">(.*?)</p>', page).group(1)
+
+
 def test_render_files_html_names_each_file_and_marks_the_changed_one() -> None:
     page = render_files_html(
         [
@@ -451,6 +468,115 @@ def test_render_files_html_an_added_empty_file_is_still_a_difference() -> None:
     )
     assert "1 changed" in page
     assert _IDENTICAL not in page
+
+
+def test_render_files_html_names_the_side_that_could_not_read_a_file() -> None:
+    same = "same text\n"
+    sections = [
+        _file(same, same, "main.tex"),
+        _file(
+            "",
+            "appendix\n",
+            "sections/appendix.tex",
+            left_present=False,
+            left_unavailable=True,
+        ),
+        _file(
+            "notes\n",
+            "",
+            "sections/notes.tex",
+            right_present=False,
+            right_unavailable=True,
+        ),
+    ]
+
+    page = render_files_html(sections)
+
+    appendix, notes = _blocks(page)[1:]
+    assert (
+        '<h2 class="file">sections/appendix.tex'
+        '<span class="status">unavailable before</span></h2>'
+        in appendix
+    )
+    assert appendix.startswith(' status-unavailable">')
+    left_pane, right_pane = appendix.split('pane-left">')[1].split('pane-right">')
+    assert "could not be read on this side" in left_pane
+    assert "<ins>appendix" not in left_pane
+    assert "could not be read on this side" not in right_pane
+    assert "not present on this side" not in right_pane
+    assert "<ins>appendix" in right_pane
+    assert (
+        '<h2 class="file">sections/notes.tex'
+        '<span class="status">unavailable after</span></h2>'
+        in notes
+    )
+    left_pane, right_pane = notes.split('pane-left">')[1].split('pane-right">')
+    assert "<del>notes" in left_pane
+    assert "could not be read on this side" in right_pane
+    assert "not present on this side" not in page
+    assert _IDENTICAL not in page
+    assert "comparison incomplete" in page
+    assert "1 file compared, 2 unavailable" in page
+
+
+def test_render_files_html_counts_a_file_unreadable_on_both_sides_once() -> None:
+    page = render_files_html(
+        [
+            _file("same\n", "edited\n", "main.tex"),
+            FileDiff(
+                diff_prose("", ""),
+                "sections/appendix.tex",
+                left_present=False,
+                right_present=False,
+                left_unavailable=True,
+                right_unavailable=True,
+            ),
+        ]
+    )
+
+    appendix = _blocks(page)[1]
+    assert (
+        '<h2 class="file">sections/appendix.tex'
+        '<span class="status">unavailable before and after</span></h2>'
+        in appendix
+    )
+    left_pane, right_pane = appendix.split('pane-left">')[1].split('pane-right">')
+    assert "could not be read on this side" in left_pane
+    assert "could not be read on this side" in right_pane
+    assert (
+        "word-level diff (side-by-side) · 1 file compared, 1 changed, 1 unavailable"
+        in page
+    )
+    assert "— comparison incomplete" in page
+
+
+def test_render_files_html_keeps_a_one_sided_file_added_when_unreadable() -> None:
+    """A section only the newer version reaches was still added, whatever
+    its file's readability; it counts as a change and is compared."""
+
+    added = render_files_html(
+        [
+            _file("same\n", "same\n", "main.tex"),
+            FileDiff(
+                diff_prose("", ""),
+                "sections/new.tex",
+                left_present=False,
+                right_present=False,
+                right_unavailable=True,
+            ),
+        ]
+    )
+    new = _blocks(added)[1]
+    assert (
+        '<h2 class="file">sections/new.tex<span class="status">added</span></h2>'
+        in new
+    )
+    left_pane, right_pane = new.split('pane-left">')[1].split('pane-right">')
+    assert "not present on this side" in left_pane
+    assert "could not be read on this side" in right_pane
+    assert _subtitle(added) == (
+        "word-level diff (side-by-side) · 2 files compared, 1 changed"
+    )
 
 
 def test_render_files_html_anchors_a_note_inside_its_own_file() -> None:

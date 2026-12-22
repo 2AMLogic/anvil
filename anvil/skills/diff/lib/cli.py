@@ -237,7 +237,12 @@ def main(argv: Optional[list] = None) -> int:
         print(FRAMEWORK_IMPORT_REMEDIATION, file=sys.stderr)
         return 1
 
-    from anvil.lib.prose_diff import FileDiff, diff_prose, render_files_html
+    from anvil.lib.prose_diff import (
+        FileDiff,
+        diff_prose,
+        render_files_html,
+        single_sided_prose,
+    )
 
     sources = lib.sources
     overlay = lib.overlay
@@ -311,6 +316,10 @@ def main(argv: Optional[list] = None) -> int:
         pair_right_overlay = list(right_overlay) if is_entry else []
         left_text = _read_text(pair.left) if pair.left is not None else ""
         right_text = _read_text(pair.right) if pair.right is not None else ""
+        if pair.left_unavailable or pair.right_unavailable:
+            result = single_sided_prose(left_text or right_text)
+        else:
+            result = diff_prose(left_text, right_text)
         if args.lint in ("left", "both") and pair.left is not None:
             pair_left_overlay += overlay.load_rhetoric_lint_overlay(left_text)
         if args.lint in ("right", "both") and pair.right is not None:
@@ -319,10 +328,12 @@ def main(argv: Optional[list] = None) -> int:
             pair_right_overlay += rationale_notes
         sections.append(
             FileDiff(
-                result=diff_prose(left_text, right_text),
+                result=result,
                 path=pair.path,
                 left_present=pair.left is not None,
                 right_present=pair.right is not None,
+                left_unavailable=pair.left_unavailable,
+                right_unavailable=pair.right_unavailable,
                 left_overlay=pair_left_overlay or None,
                 right_overlay=pair_right_overlay or None,
             )
