@@ -10,15 +10,10 @@ manual mirror of an earlier copy:
 - ``anvil/skills/project-book/lib/config.py``
 - ``anvil/skills/proposal/lib/project_brief.py``
 
-``pyyaml>=6.0.4`` is a declared base dependency (``pyproject.toml``), so
-every one of those five call sites can rely on it unconditionally. This
-module intentionally does NOT absorb the two lookalikes that keep a
-hand-rolled pyyaml-fallback parser for when pyyaml is absent —
-``anvil/lib/project_detect.py`` and
-``anvil/skills/rubric-rebackport/lib/detect.py`` — those have a
-materially different contract and stay separate. It also does not touch
-``anvil/lib/marp_lint.py``'s same-named helper, which returns the raw
-frontmatter *string* (for CSS-class scanning), not a parsed dict.
+The project detector and rubric-rebackport also use this parser so their
+BRIEF checks agree with lifecycle discovery on malformed YAML. PyYAML is
+a declared base dependency. Marp lint reads the raw frontmatter string
+for CSS-class scanning.
 
 Convention parsed: optional UTF-8 BOM strip, skip leading blank lines,
 require an opening ``---`` delimiter, find the matching closing ``---``,

@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from anvil.lib import project_detect
+from anvil.lib import project_detect, project_discovery
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +84,15 @@ def test_shim_reexports_identical_objects() -> None:
     assert (
         shim._INFRASTRUCTURE_DIRS is project_detect._INFRASTRUCTURE_DIRS
     )
+
+
+def test_detection_and_discovery_reject_invalid_yaml(tmp_path: Path) -> None:
+    (tmp_path / "BRIEF.md").write_text(
+        "---\nproject: {oops\ndocuments:\n  - slug: alpha\n---\n",
+        encoding="utf-8",
+    )
+    assert not project_discovery.has_project_brief(tmp_path)
+    assert not project_detect.inventory_project(tmp_path).has_project_brief
 
 
 def test_classic_shape_via_canonical_path() -> None:
