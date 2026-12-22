@@ -17,10 +17,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1724**: docs(spec): correct constant-marker placement rule in template
 - **PR #1692**: fix: read ip-uspto-intake feature bullets in ip-search briefs
 - **PR #1719**: fix: refuse anvil:diff --out inside unselected version dirs
 - **PR #1721**: fix: ignore per-dimension bars as legacy advance thresholds
 - **PR #1700**: fix(spec): constant gate ignores commented-out markers and macros
+- **Issue #1713** (closed): spec template still says "everything before the % is ignored" after the #1672 gate fix
+- **Issue #1725** (closed): Consolidate the ip-search feature-section ID/measurement heuristic into one classification
 - **Issue #1668** (closed): Read inventive features from a BRIEF written by ip-uspto-intake when ip-search derives its queries
 - **Issue #1694** (closed): anvil:diff --out can still overwrite an unselected version dir of the same thread
 - **Issue #1715** (closed): A per-dimension bar annotating the total reads as the artifact's advance threshold
