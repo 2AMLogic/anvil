@@ -5,12 +5,12 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T19:49:09Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T21:36:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#1743**: feat: bump VERSION and collate changelog fragments after the merge, not in the PR *(held: champion critical-file hold)*
 
 ## Very Important
 
@@ -45,7 +45,6 @@ Issues currently being built (`loom:building`).
 - **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
-- **#1681**: Remove the shared XeLaTeX render path (latex_render.py, anvil-doc.cls): no command calls it, and the BRIEF schema has no pdf_output key
 - **#1708**: Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR
 - **#1722**: ip-search reads the intake bullet inventory only under a heading containing "Key"
 
@@ -59,7 +58,7 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#1741**: refactor: remove the unused shared XeLaTeX renderer — closes #1681
+- **#1743**: feat: bump VERSION and collate changelog fragments after the merge, not in the PR — closes #1708 *(held: champion critical-file hold)*
 
 ## Proposed
 
@@ -82,11 +81,11 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 2 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 1 |
