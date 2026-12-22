@@ -155,6 +155,12 @@ _BULLET_RE = re.compile(
     r"(?P<rest>\S.*)$"
 )
 _LABEL_COLON_RE = re.compile(r":(?=\s|$)")
+# A capitalised unit symbol after a decimal ("3.3 V", "3.5 GHz") marks a
+# measurement, not a plain-text feature label.
+_UNIT_RE = re.compile(
+    r"(?:(?:[kKMGTmunp\u00b5]?(?:Hz|Pa|V|A(?= [a-z])|W|F|H|N|J|K|C|S|T|\u03a9|B|bps))"
+    r"|Torr|Ohms?)(?![\w-])"
+)
 _MAX_LABEL_LEN = 90
 
 
@@ -319,7 +325,7 @@ def _explicit_intake_number(entry: re.Match, *, mixed: bool) -> bool:
     rest = entry["rest"]
     bold = _BOLD_LABEL_RE.match(rest)
     if not bold:
-        return False
+        return rest[:1].isupper() and not _UNIT_RE.match(rest)
     # A bold fragment may be part of a longer colon-delimited label,
     # e.g. "3.7 **mm** clearance: ...". A complete bold label still
     # provides evidence of an explicit ID.

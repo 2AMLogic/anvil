@@ -472,6 +472,39 @@ def test_list_item_followed_by_consecutive_bare_intake_ids(continuation):
     ]
 
 
+@pytest.mark.parametrize("first", ["3.1 **Isolation slot.**", "3.1 Isolation slot."])
+def test_plain_label_in_a_numbered_intake_inventory_keeps_its_query(first):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- {first} Decouples the sensor.\n"
+            "- 3.4 Shield ring. Diverts leakage.\n"
+            "- 3.7 **Offset node.** Cancels drift.\n"
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == [
+        "3.1", "3.4", "3.7", "union"
+    ]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Isolation slot", "Decouples the sensor."),
+        ("Shield ring", "Diverts leakage."),
+        ("Offset node", "Cancels drift."),
+    ]
+
+
+@pytest.mark.parametrize("unit", ["V", "GHz", "MPa", "\u03a9"])
+def test_capitalised_unit_after_a_decimal_is_not_a_feature_id(unit):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"- 3.3 {unit} supply rail: powers the bridge.\n"
+            "- Shield ring: diverts leakage.\n"
+        )
+    )
+    assert [(f.ident, f.label) for f in feats] == [
+        ("3.1", f"3.3 {unit} supply rail"),
+        ("3.2", "Shield ring"),
+    ]
+
+
 def test_mixed_bullets_keep_an_inline_bold_unit_in_a_feature_sentence():
     feats = brief_features.parse_features(
         _intake_brief(
