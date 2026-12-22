@@ -232,11 +232,28 @@ memo's audit slot is reserved for consumer extension.
 The five shipped audit commands currently emit their existing prose
 artifacts (`flags.md`, `citation-audit.md`, `_summary.md`, etc.) plus a
 `_meta.json` with `scorecard_kind`. They do **not** yet write
-`_review.json` with `kind: tool_evidence`. The legacy adapter in
-`anvil/lib/critics.py` bridges the gap so this snippet's contract
-applies to new audit critics today; per-skill migration of the five
-shipped commands lands as five separate follow-up issues (one per
-skill).
+`_review.json` with `kind: tool_evidence`.
+
+The legacy adapter in `anvil/lib/critics.py` reads exactly one audit
+shape today (#1677): a sibling that writes `_summary.md` + `findings.md`
++ `_meta.json` with **no scorecard** and records `audit_clean` — in a
+`_summary.md` JSON block, or on a `verdict.md` line when no block
+carries it (quoted lines and code-block excerpts are not read). `load_review` returns it as an `unscored` review: it owns no
+rubric dimension, so it adds no row to the composite scorecard and does
+not change the total; `audit_clean: true` raises no critical flag, and
+`audit_clean: false` raises one blocking flag (`audit_not_clean`) that
+points at the sibling's `verdict.md` for the flag(s) raised. The
+findings are read from `findings.md` as for any other sibling. This is
+the shape `memoir-audit` (both siblings), `spec-audit` and
+`primer-audit` write.
+
+Every other audit shape is still outside the contract above. A sibling
+with that triple but neither a scorecard nor `audit_clean` fails
+validation, and an audit that does not write the triple is not
+discovered at all. For those, the short-circuit rule is applied by the
+consuming skill's prose, not by `load_review`. Per-skill migration of
+the five shipped commands lands as five separate follow-up issues (one
+per skill).
 
 When a shipped skill migrates, the change is mechanical:
 

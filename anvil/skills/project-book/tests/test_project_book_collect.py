@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import os
 
+import pytest
+
 from _book_fixtures import make_thread
 from _project_book_skill_lib import collect as CL
 
@@ -304,6 +306,38 @@ def test_clean_corpus_audit_promotes(tmp_path):
     assert info.state == CL.STATE_AUDITED
     assert info.next_command is None
     assert info.warnings == []
+
+
+@pytest.mark.parametrize("previous", ["true", "false"])
+@pytest.mark.parametrize(
+    "headings",
+    [
+        ("## Current verdict", "## Previous audit"),
+        ("## Current verdict", "Previous audit\n--------------"),
+        ("Current verdict\n===============", "Previous audit\n=============="),
+        ("## Current verdict", "Previous\naudit\n--------------"),
+    ],
+    ids=["atx", "setext-level-two", "setext-level-one", "wrapped-setext"],
+)
+def test_pending_audit_with_previous_verdict_keeps_chapter_drafted(
+    tmp_path, previous, headings
+):
+    thread = make_thread(tmp_path, "a")
+    audit = thread / "a.1.audit"
+    audit.mkdir()
+    (audit / "_meta.json").write_text('{"critic": "audit"}')
+    (audit / "_summary.md").write_text("# Audit summary\n")
+    (audit / "findings.md").write_text("# Findings\n")
+    current_heading, previous_heading = headings
+    (audit / "verdict.md").write_text(
+        f"{current_heading}\n\nPending verification.\n\n"
+        f"{previous_heading}\n\n**audit_clean: {previous}.**\n"
+    )
+
+    with pytest.warns(DeprecationWarning, match="legacy ip-uspto triple"):
+        info = CL.collect_thread(tmp_path, "a", chapter_filename="chapter.tex")
+    assert info.audit_state == "present"
+    assert info.state == CL.STATE_DRAFTED
 
 
 # --- critic evidence is tied to the staged version (#1629) ---------------

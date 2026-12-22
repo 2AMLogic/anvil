@@ -16,11 +16,12 @@ for Anvil. It handles:
   (``verdict.md`` + ``scoring.md`` + ``comments.md``) and the ip-uspto
   hybrid (``_summary.md`` + ``findings.md`` + ``_meta.json``) and emitting
   a ``Review`` so existing skill output remains discoverable while the
-  per-skill migration to ``_review.json`` is rolled out separately. A memo
-  ``verdict.md`` that states its advance threshold supplies the review's
-  ``threshold``; the declared point pool stands in when it states none,
-  or states a number that cannot be the artifact's cutoff — above the
-  pool, or no heavier than a single dimension's weight.
+  per-skill migration to ``_review.json`` is rolled out separately. The memo
+  adapter uses the stated advance threshold when it exceeds the heaviest
+  dimension and fits within the point pool. Otherwise it falls back to the
+  declared pool. An ip-uspto-shaped sibling that records ``audit_clean``
+  without a scorecard loads as an ``unscored`` review (issue #1677).
+  A failed audit raises one blocking flag. A clean audit raises none.
 
 Discovery precedence: when a critic sibling directory contains both
 ``_review.json`` and one of the legacy file triples, the canonical JSON
@@ -71,6 +72,10 @@ Findings and critical flags are deduplicated by exact-string equality on
 strict — two critics emitting *almost* the same finding will both surface,
 so the reviser sees both phrasings.
 
+An aggregate without a scorecard returns REVISE unless a critical flag
+requires BLOCK or NO-GO. An unscored critic can raise a flag before a
+scoring review is available.
+
 The aggregator is a **pure function** of ``list[Review]``. It does no
 filesystem access. This makes the test surface small and the orchestrator
 simple.
@@ -98,8 +103,13 @@ import json
 import re
 import sys
 import warnings
+from itertools import chain
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from markdown_it.rules_block import StateBlock
+    from markdown_it.tree import SyntaxTreeNode
 
 from anvil.lib.review_schema import (
     AggregatedReview,
@@ -209,7 +219,9 @@ def load_review(critic_dir: Path) -> Review:
     2. Else if the memo prose triple exists, run the memo legacy adapter
        and emit ``DeprecationWarning``.
     3. Else if the ip-uspto triple exists, run the ip-uspto legacy adapter
-       and emit ``DeprecationWarning``.
+       and emit ``DeprecationWarning``. A sibling with no scorecard that
+       records ``audit_clean`` comes back ``unscored`` with the audit's
+       critical flag(s) (issue #1677).
     4. Else raise ``CriticDiscoveryError``.
 
     Raises ``pydantic.ValidationError`` on schema violation; raises
@@ -926,6 +938,63 @@ _PROVISIONAL_V1_WEIGHTS = {
 }
 
 
+_TABLE_DELIMITER = re.compile(
+    r"[ ]{0,3}\|?(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*:?-+:?[ \t]*\|?[ \t]*"
+)
+
+
+def _summary_parts(text: str) -> tuple[Iterator[dict], str]:
+    """Read JSON fences and table-bearing paragraphs in document order.
+
+    CommonMark resolves list indentation and fence boundaries. Keep raw
+    paragraph text for the legacy scorecard reader, which also accepts
+    consecutive tables without intervening blank lines.
+    """
+    try:
+        from markdown_it import MarkdownIt
+    except ModuleNotFoundError as exc:
+        if exc.name != "markdown_it":
+            raise
+        raise ModuleNotFoundError(
+            "Legacy critic summaries require markdown-it-py. For a copy install, "
+            "run 'uv sync --project .anvil' from the consumer root.",
+            name=exc.name,
+        ) from exc
+
+    tokens = MarkdownIt("commonmark").disable("inline").parse(text)
+    objects = []
+    paragraphs = []
+    quote_depth = 0
+    for i, token in enumerate(tokens):
+        if token.type in {"blockquote_open", "blockquote_close"}:
+            quote_depth += token.nesting
+        elif not quote_depth:
+            if token.type == "fence" and token.info.split()[:1] == ["json"]:
+                body = token.content.strip()
+                if body.startswith("{") and body.endswith("}"):
+                    objects.append(body)
+            elif token.type == "inline" and tokens[i - 1].type == "paragraph_open":
+                paragraphs.append(token.content)
+    return (json.loads(body) for body in objects), "\n\n".join(paragraphs)
+
+
+def _parse_summary_scorecard(text: str) -> List[Score]:
+    """Read rows under a rubric-table header in a mixed-content summary."""
+    rows = []
+    in_scorecard = False
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if i and _TABLE_DELIMITER.fullmatch(line):
+            header = lines[i - 1].strip().strip("|").split("|")
+            columns = [_strip_emphasis(cell).lower() for cell in header]
+            in_scorecard = len(columns) == 5 and columns[1:4] == ["dimension", "weight", "score"]
+        elif not line.lstrip().startswith("|"):
+            in_scorecard = False
+        elif in_scorecard:
+            rows.append(line)
+    return parse_memo_scoring_table("\n".join(rows))
+
+
 def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     """Bridge: read _summary.md + findings.md + _meta.json into a Review."""
     summary_md = (critic_dir / "_summary.md").read_text()
@@ -935,7 +1004,8 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     # _summary.md typically contains a JSON-in-markdown block with a
     # "dimensions" map; we extract that block and treat each key as a
     # dimension.
-    summary_data = _extract_ip_uspto_summary_json(summary_md)
+    json_blocks, paragraphs = _summary_parts(summary_md)
+    summary_data = next(json_blocks, {})
 
     scores = _parse_ip_uspto_dimensions(summary_data, meta.get("rubric_id"))
     if not scores:
@@ -943,9 +1013,7 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
         # one ```json rubric block whose "dimensions" is a COUNT, plus a
         # 5-column scorecard table) — reuse the memo table parser
         # (issue #1498).
-        scores = parse_memo_scoring_table(summary_md)
-    critical_flags = _parse_ip_uspto_critical_flags(summary_data)
-    findings = _parse_ip_uspto_findings(findings_md)
+        scores = _parse_summary_scorecard(paragraphs)
 
     # ip-uspto's _summary.md typically does not carry total/threshold; the
     # aggregator computes total downstream. We do not invent values. When
@@ -955,6 +1023,20 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     threshold = summary_data.get("advance_threshold")
     if threshold is None:
         threshold = meta.get("advance_threshold")
+
+    if not scores:
+        # No scorecard at all: an audit sibling records a verdict, not
+        # rubric dimensions (issue #1677). Bridge the verdict instead of
+        # emitting an invalid empty scorecard.
+        audit_clean = _read_audit_clean(critic_dir, chain([summary_data], json_blocks))
+        if audit_clean is not None:
+            return _adapt_unscored_audit(
+                critic_dir, meta, findings_md, threshold, audit_clean
+            )
+
+    critical_flags = _parse_ip_uspto_critical_flags(summary_data)
+    findings = _parse_ip_uspto_findings(findings_md)
+
     return Review(
         schema_version="1",
         kind=Kind.JUDGMENT,
@@ -968,12 +1050,219 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     )
 
 
-def _extract_ip_uspto_summary_json(text: str) -> dict:
-    """Pull the first ```json ... ``` block out of _summary.md."""
-    m = re.search(r"```json\s*(\{.+?\})\s*```", text, re.DOTALL)
-    if not m:
-        return {}
-    return json.loads(m.group(1))
+# Match a whole rendered field line after Markdown resolves its container
+# and inline formatting, including the audit commands' bold and code spellings.
+_AUDIT_CLEAN_LINE = re.compile(
+    r"^[ \t]*audit_clean[ \t]*:[ \t]*(true|false)\.?[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_AUDIT_COUNT_LINE = re.compile(
+    r"[ \t]*(?:critical[ \t]+flags|major[ \t]+findings)[ \t]*:[ \t]*(?:[0-9]+|none)\.?[ \t]*",
+    re.IGNORECASE,
+)
+_VERDICT_FIELD_LABEL = re.compile(r"[ \t]*[\w-]+(?:[ \t]+[\w-]+)*[ \t]*:")
+_VERDICT_HEADING = re.compile(r"(?:(current)[ \t]+)?verdict[ \t]*:?", re.IGNORECASE)
+_AUDIT_NOTES_HEADING = re.compile(r"notes?\b", re.IGNORECASE)
+_AUDIT_HISTORY_HEADING = re.compile(
+    r"(?:history|historical|previous|prior|earlier|(?:audit|verdict)[ \t]+history)\b",
+    re.IGNORECASE,
+)
+
+# CriticalFlag type the adapter raises for ``audit_clean: false``. The
+# prose records only that at least one audit flag fired, not which, so
+# the flag points at the sibling's verdict.md for the list.
+AUDIT_NOT_CLEAN_FLAG_TYPE = "audit_not_clean"
+
+
+def _verdict_fence(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Skip a fenced example. A stray opener in a legacy verdict hides only itself."""
+    from markdown_it.rules_block import fence
+
+    if not fence(state, start, end, silent):
+        return False
+    if not silent:
+        token = state.tokens[-1]
+        # CommonMark includes the opener and any closer in the source map,
+        # but only the intervening lines in content (input is newline-terminated).
+        if state.line - start == 1 + token.content.count("\n"):
+            state.line = start + 1
+            token.map = [start, state.line]
+            token.content = ""
+    return True
+
+
+def _verdict_text(inline: SyntaxTreeNode) -> str:
+    """Read the paragraph or heading's field text, including explicit inline code."""
+    parts = []
+    for child in inline.children:
+        if child.type in {"text", "code_inline"}:
+            parts.append(child.content)
+        elif child.type in {"em", "strong"}:
+            parts.append(_verdict_text(child))
+        elif child.type == "softbreak":
+            # CommonMark normalizes source newlines. Keep soft breaks distinct
+            # until we know whether they wrap text or separate verdict fields.
+            parts.append("\r")
+        elif child.type == "hardbreak":
+            parts.append("\n")
+        elif child.type == "html_inline" and child.content.startswith("<!--"):
+            continue
+        else:
+            # Links, images and other markup aren't field declarations.
+            parts.append(f"<{child.tag}>")
+    return "".join(parts)
+
+
+def _verdict_paragraph_lines(inline: SyntaxTreeNode) -> Iterator[str]:
+    """Preserve a soft break between a complete verdict field and the next label."""
+    for line in _verdict_text(inline).split("\n"):
+        field, *continuations = line.split("\r")
+        for continuation in continuations:
+            if _VERDICT_FIELD_LABEL.match(continuation) and (
+                _AUDIT_CLEAN_LINE.fullmatch(field) or _AUDIT_COUNT_LINE.fullmatch(field)
+            ):
+                yield field
+                field = continuation
+            else:
+                field += " " + continuation
+        yield field
+
+
+def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
+    """Yield nonhistorical sections with their inherited verdict priority."""
+    from markdown_it import MarkdownIt
+    from markdown_it.tree import SyntaxTreeNode
+
+    parser = MarkdownIt("commonmark")
+    parser.block.ruler.at(
+        "fence", _verdict_fence, {"alt": ["paragraph", "reference", "blockquote", "list"]}
+    )
+    document = SyntaxTreeNode(parser.parse(verdict_md + "\n"))
+    historical, auxiliary, ordinary, verdict, current_verdict = range(5)
+    preamble: list[str] = []
+    sections = [(ordinary, preamble)]
+
+    def collect(container: SyntaxTreeNode, priority: int, lines: list[str]) -> None:
+        # List items inherit their enclosing section. A heading inside one
+        # item applies only within it, even when another item follows.
+        parents = [(0, priority)]
+        for block in container.children:
+            if block.type in {"ordered_list", "bullet_list"}:
+                for item in block.children:
+                    collect(item, priority, lines)
+            elif block.type == "paragraph":
+                lines.extend(_verdict_paragraph_lines(block.children[0]))
+            elif block.type == "heading":
+                level = int(block.tag[1:])
+                content = _verdict_text(block.children[0]).replace("\r", " ")
+                title = " ".join(content.split())
+                is_title = (
+                    container is document and level == 1
+                    and len(sections) == 1 and not any(lines)
+                )
+                while parents[-1][0] >= level:
+                    parents.pop()
+                priority = parents[-1][1]
+                verdict_heading = _VERDICT_HEADING.fullmatch(title)
+                if _AUDIT_HISTORY_HEADING.match(title):
+                    priority = historical
+                elif priority not in (historical, auxiliary):
+                    if verdict_heading and verdict_heading.group(1):
+                        priority = current_verdict
+                    elif verdict_heading and not is_title:
+                        priority = max(priority, verdict)
+                    elif not is_title and _AUDIT_NOTES_HEADING.match(title):
+                        priority = auxiliary
+
+                parents.append((level, priority))
+                lines = [content]  # A field can itself be a heading.
+                sections.append((priority, lines))
+
+    collect(document, ordinary, preamble)
+    for priority, lines in sections:
+        if priority != historical:
+            yield priority, "\n".join(lines)
+
+
+def _read_audit_clean(critic_dir: Path, summary_blocks: Iterable[dict]) -> Optional[bool]:
+    """Return the sibling's recorded ``audit_clean``, or ``None`` if none.
+
+    A ``_summary.md`` JSON block carrying the field is the
+    machine-readable record and wins (the first block that has it); the
+    ``verdict.md`` line is read only when no block does — the memoir
+    ``corpus-audit`` sibling records it there alone. A non-bool value in
+    a block falls through the same way. In ``verdict.md``, prefer a
+    ``Current verdict`` section, then a ``Verdict`` section, outside notes.
+    Skip historical sections and their descendants. Neutral headings pass
+    their enclosing priority through to their children. A leading level-one
+    title outside history is treated as the preamble unless it explicitly
+    names the current verdict.
+    Otherwise use the first ordinary declaration, falling back to notes
+    only if necessary. Quoted and code excerpts are skipped. If the
+    chosen section declares the field more than once, any ``false`` wins.
+    """
+    for block in summary_blocks:
+        if isinstance(block.get("audit_clean"), bool):
+            return block["audit_clean"]
+    verdict_path = critic_dir / "verdict.md"
+    if not verdict_path.exists():
+        return None
+    best_value = None
+    best_priority = -1
+    for priority, section in _ranked_audit_sections(verdict_path.read_text()):
+        values = _AUDIT_CLEAN_LINE.findall(section)
+        if values and priority > best_priority:
+            best_value = all(value.lower() == "true" for value in values)
+            best_priority = priority
+    return best_value
+
+
+def _adapt_unscored_audit(
+    critic_dir: Path,
+    meta: dict,
+    findings_md: str,
+    threshold: Optional[int],
+    audit_clean: bool,
+) -> Review:
+    """Bridge an audit sibling's ``audit_clean`` verdict into a Review.
+
+    The audit owns no rubric dimension, so the review carries ``scores=[]
+    `` with ``unscored=True`` (the schema's existing state for a review
+    that honestly owns none) rather than a placeholder row that would
+    land in the aggregate. A clean audit raises no critical flag; an
+    unclean one raises a single blocking flag that points at the file
+    naming the flag(s) it raised. Findings are parsed from ``findings.md``
+    exactly as for a scored sibling.
+    """
+    target = "verdict.md"
+    if not (critic_dir / target).exists():
+        target = "_summary.md"
+    pointer = f"{critic_dir.name}/{target}"
+    critical_flags: List[CriticalFlag] = []
+    if not audit_clean:
+        critical_flags.append(
+            CriticalFlag(
+                type=AUDIT_NOT_CLEAN_FLAG_TYPE,
+                justification=(
+                    "audit_clean: false — this audit recorded at least one "
+                    f"unresolved critical flag; see {pointer} for the "
+                    "flag(s) raised."
+                ),
+                evidence_span=pointer,
+            )
+        )
+    return Review(
+        schema_version="1",
+        kind=Kind.JUDGMENT,
+        version_dir=_infer_version_dir(critic_dir),
+        critic_id=meta.get("critic", _infer_critic_id(critic_dir)),
+        model=meta.get("model"),
+        scores=[],
+        findings=_parse_ip_uspto_findings(findings_md),
+        critical_flags=critical_flags,
+        threshold=threshold,
+        unscored=True,
+    )
 
 
 def _parse_ip_uspto_dimensions(
@@ -1181,9 +1470,8 @@ def aggregate(reviews: List[Review]) -> AggregatedReview:
     findings = _dedupe_findings(r.findings for r in reviews)
     critical_flags = _dedupe_critical_flags(r.critical_flags for r in reviews)
 
-    # Threshold: take the first non-null threshold from the reviews. If none
-    # is set, default to sum-of-max (which means: never advance on score
-    # alone — caller can override with compute_verdict).
+    # Take the first non-null threshold. Without one, a scorecard must
+    # reach its full possible score to advance.
     threshold: Optional[int] = None
     for r in reviews:
         if r.threshold is not None:
@@ -1198,7 +1486,7 @@ def aggregate(reviews: List[Review]) -> AggregatedReview:
     from anvil.lib.convergence import blocking_critical_flags
 
     verdict = _compute_verdict_impl(
-        total=total,
+        total=total if aggregated_scores else None,
         threshold=threshold,
         any_critical=bool(blocking_critical_flags(critical_flags))
         or any(s.critical for s in aggregated_scores),
@@ -1262,26 +1550,22 @@ def compute_verdict(
     window: int = 1,
     lookback: int = 2,
 ) -> Verdict:
-    """Pure function: decide ADVANCE / REVISE / BLOCK / STALLED.
+    """Pure function: decide ADVANCE / REVISE / BLOCK / NO-GO / STALLED.
 
     Single-iteration semantics (when ``history`` is ``None``):
 
-    - BLOCK if any critical flag (either top-level or per-dimension critical).
-    - Else ADVANCE if total >= threshold.
+    - NO-GO if a ``no_go`` flag is present.
+    - Else BLOCK if a blocking flag or critical dimension is present.
+    - Else ADVANCE if a scorecard exists and total >= threshold.
     - Else REVISE.
 
     Multi-iteration semantics (when ``history`` is provided): delegates to
-    ``anvil.lib.convergence.decide_termination``. In addition to the three
+    ``anvil.lib.convergence.decide_termination``. In addition to the
     verdicts above, this can return STALLED when the last ``lookback``
     aggregated totals (most recent first appended last in ``history``) are
     all within ``± window`` and below threshold. Hitting ``max_iterations``
     keeps the verdict at REVISE (with termination_reason MAX_ITERATIONS at
     the convergence layer); STALLED is reserved for a demonstrated plateau.
-
-    Backward compatibility: when ``history`` is ``None`` (default), behavior
-    is identical to the pre-#27 implementation. All call sites that do not
-    opt in to convergence-aware verdicts continue to receive
-    ADVANCE / REVISE / BLOCK only.
 
     Parameters
     ----------
@@ -1318,7 +1602,7 @@ def compute_verdict(
 
     if history is None:
         return _compute_verdict_impl(
-            agg.total,
+            agg.total if agg.scores else None,
             eff_threshold,
             any_critical,
             critical_flags=agg.critical_flags,
@@ -1335,7 +1619,7 @@ def compute_verdict(
     from anvil.lib.convergence import decide_termination
 
     verdict, _reason = decide_termination(
-        history=history,
+        history=history if agg.scores else [],
         threshold=eff_threshold,
         any_critical=any_critical,
         iteration=iteration,
@@ -1348,7 +1632,7 @@ def compute_verdict(
 
 
 def _compute_verdict_impl(
-    total: int,
+    total: Optional[int],
     threshold: int,
     any_critical: bool,
     critical_flags: Optional[List[CriticalFlag]] = None,
@@ -1365,7 +1649,7 @@ def _compute_verdict_impl(
             return Verdict.NO_GO
     if any_critical:
         return Verdict.BLOCK
-    if total >= threshold:
+    if total is not None and total >= threshold:
         return Verdict.ADVANCE
     return Verdict.REVISE
 
@@ -1424,8 +1708,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     Exit codes:
     - ``0``: aggregate printed.
     - ``1``: no usable critic siblings found.
-    - ``2``: invocation error (version_dir missing, or aggregation
-      rejected the reviews).
+    - ``2``: missing version directory or runtime dependency, or aggregation
+      rejected the reviews.
     """
     parser = _build_cli_parser()
     args = parser.parse_args(argv)
@@ -1457,6 +1741,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     for critic_dir in critic_dirs:
         try:
             reviews.append(load_review(critic_dir))
+        except ModuleNotFoundError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         except (CriticDiscoveryError, ValueError) as exc:
             print(
                 f"error: skipping unparsable critic dir "
@@ -1501,7 +1788,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
     print(f"advance threshold: {agg.threshold}")
     print(f"verdict (aggregate()): {agg.verdict.value}")
-    if missing_dims:
+    if not agg.scores:
+        print("partial: no critic provided a scorecard")
+    elif missing_dims:
         print(
             f"partial: {len(missing_dims)} dimension(s) have no non-null "
             f"critic score (printed as 'missing' above) — the total is "
@@ -1526,6 +1815,7 @@ __all__ = [
     "CANONICAL_REVIEW_FILENAME",
     "LEGACY_MEMO_FILES",
     "LEGACY_IP_USPTO_FILES",
+    "AUDIT_NOT_CLEAN_FLAG_TYPE",
     "CriticDiscoveryError",
     "discover_critics",
     "load_review",
