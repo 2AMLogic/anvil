@@ -17,6 +17,12 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1697**: refactor: remove never-read module constants
+- **PR #1712**: fix(diff): report an unreadable TeX section as unavailable, not added
+- **PR #1684**: fix: fail the render gate when a compile produces no PDF
+- **Issue #1644** (closed): Remove four never-read module constants: two list chart prefixes the report grounding critic does not accept
+- **Issue #1709** (closed): Diff reports an unreadable TeX section as added or removed
+- **Issue #1654** (closed): Require a PDF before the render gate reports a successful compile
 - **PR #1688**: perf(diff): skip predecessor scan when --from names the left revision
 - **PR #1689**: fix(diff): compare a TeX paper revision over its whole include tree
 - **PR #1685**: fix(deslop): give same-named inputs separate scratch threads
