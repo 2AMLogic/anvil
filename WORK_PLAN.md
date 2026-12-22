@@ -5,7 +5,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T05:30:22Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T11:07:46Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -16,7 +16,6 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#1628**: Protect diff inputs when exporting HTML
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 
 ## Important
@@ -25,14 +24,14 @@ _None._
 
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(held)*
-- **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread *(held)*
+- **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread
 - **#1708**: Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR *(held)*
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#1680**: Derive a chapter's state from its review and audit siblings in the project-book report: the audited memoir example reads DRAFTED
+- **#1713**: spec template still says "everything before the % is ignored" after the #1672 gate fix
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -44,24 +43,19 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#1617**: Resume a memoir audit from whichever audit sibling is missing
 - **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
-- **#1628**: Protect diff inputs when exporting HTML
-- **#1630**: Use the stated advance threshold when reading a prose scorecard
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
 - **#1668**: Read inventive features from a BRIEF written by ip-uspto-intake when ip-search derives its queries
-- **#1672**: Ignore commented-out markers and macros in the spec constant gate: the shipped template fails it
 - **#1677**: Read audit siblings in the shared review loader: every example audit fails to load today
+- **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#1643**: fix(diff): refuse --out destinations that are inputs of the diff
-- **#1653**: fix: read a prose scorecard against its stated advance threshold
 - **#1692**: fix: read ip-uspto-intake feature bullets in ip-search briefs
-- **#1700**: fix(spec): constant gate ignores commented-out markers and macros
+- **#1719**: fix: refuse anvil:diff --out inside unselected version dirs
 
 ## Approved (Awaiting Merge)
 
@@ -75,6 +69,8 @@ Issues carrying `loom:curated`.
 
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(curated)* *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(curated)* *(held)*
+- **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread *(curated)*
+- **#1713**: spec template still says "everything before the % is ignored" after the #1672 gate fix *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -96,14 +92,14 @@ _None._
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 0 |
-| Very important | 2 |
+| Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 9 |
-| Held, no other bucket | 5 |
-| PRs awaiting review | 4 |
+| In Progress (`loom:building`) | 6 |
+| Held, no other bucket | 3 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 2 |
+| Curated | 4 |
 | Architect / Hermit proposals | 8 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
