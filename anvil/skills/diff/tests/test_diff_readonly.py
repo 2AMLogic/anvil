@@ -528,6 +528,37 @@ def test_versions_mode_refuses_out_through_a_pinned_latest_symlink(
     assert _snapshot(tmp_path) == before
 
 
+def test_versions_mode_protects_selected_review_when_latest_advances(tmp_path: Path) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    pin = thread_dir / "acme.latest"
+    pin.symlink_to("acme.2")
+    scorecard = thread_dir / "acme.2.review" / "_review.json"
+    before = _snapshot(tmp_path)
+    lib = cli._load_lib()
+    resolve_body = lib.sources.resolve_body_file
+
+    def advance_before_body_lookup(version_dir: Path, slug: str) -> Optional[Path]:
+        if pin.resolve() == thread_dir / "acme.2":
+            pin.unlink()
+            pin.symlink_to("acme.3")
+        return resolve_body(version_dir, slug)
+
+    with (
+        mock.patch.object(cli, "_load_lib", return_value=lib),
+        mock.patch.object(
+            lib.sources, "resolve_body_file", side_effect=advance_before_body_lookup
+        ),
+        mock.patch.object(lib.overlay, "load_review_overlay") as load_review,
+    ):
+        result = _run(
+            ["versions", str(thread_dir), "acme", "--no-serve", "--out", str(scorecard)]
+        )
+
+    assert pin.resolve() == thread_dir / "acme.3"
+    _assert_refused(result, names=scorecard.parent, root=tmp_path, before=before)
+    load_review.assert_not_called()
+
+
 @pytest.mark.parametrize("target", ["origin", "cleaned", "rationale"])
 def test_deslop_mode_refuses_out_aimed_at_an_input(tmp_path: Path, target: str) -> None:
     thread_dir, origin = _deslop_run(tmp_path)
