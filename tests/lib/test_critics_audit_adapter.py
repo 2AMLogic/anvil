@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -314,6 +315,47 @@ def test_fenced_scorecard_example_does_not_override_audit(tmp_path):
 
     assert audit.unscored
     assert [flag.type for flag in audit.critical_flags] == ["audit_not_clean"]
+
+
+@pytest.mark.parametrize("outer", ["~~~~", "````"])
+def test_cli_literal_json_example_preserves_failed_corpus_audit(tmp_path, capsys, outer):
+    chapter = shutil.copytree(MEMOIR_EXAMPLE_DIR, tmp_path / "chapter", symlinks=True)
+    audit_dir = chapter / "00-introduction.1.corpus-audit"
+    (audit_dir / "verdict.md").write_text("**audit_clean: false.**\n")
+    with (audit_dir / "_summary.md").open("a") as summary:
+        summary.write(f'\n{outer}markdown\n```json\n{{"audit_clean": true}}\n```\n{outer}\n')
+
+    assert main([str(chapter / "00-introduction.1")]) == 0
+    captured = capsys.readouterr()
+    assert "skipping unparsable critic dir" not in captured.err
+    assert "verdict (aggregate()): BLOCK" in captured.out
+    assert "41 / 41" in captured.out
+    audit = _load_quietly(audit_dir)
+    assert [flag.type for flag in audit.critical_flags] == ["audit_not_clean"]
+
+
+def test_cli_list_nested_provisional_scorecard(tmp_path, capsys):
+    example = EXAMPLES_ROOT / "ip-uspto-provisional" / "examples" / "acme-widget-prov"
+    version_dir = tmp_path / "acme-widget-prov.1"
+    version_dir.mkdir()
+    critic = shutil.copytree(
+        example / "acme-widget-prov.1.s112", tmp_path / "acme-widget-prov.1.s112"
+    )
+    original_scores = _load_quietly(critic).scores
+    summary = critic / "_summary.md"
+    before, table_start, rest = summary.read_text().partition("| # |")
+    assert table_start
+    table, after = rest.split("\n\n", 1)
+    nested = textwrap.indent(table_start + table, "    ")
+    summary.write_text(f"{before}1.  Rubric scores\n\n{nested}\n\n{after}")
+
+    assert main([str(version_dir)]) == 0
+    captured = capsys.readouterr()
+    assert "critics found: s112" in captured.out
+    assert "22 / 45" in captured.out
+    assert "skipping unparsable critic dir" not in captured.err
+    assert len(original_scores) == 9
+    assert _load_quietly(critic).scores == original_scores
 
 
 def test_cli_no_longer_skips_the_example_audit_sibling(capsys):

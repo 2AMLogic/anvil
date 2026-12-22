@@ -98,6 +98,7 @@ import json
 import re
 import sys
 import warnings
+from itertools import chain
 from pathlib import Path
 from typing import Iterable, Iterator, List, Optional, Tuple
 
@@ -753,11 +754,37 @@ _TABLE_DELIMITER = re.compile(
 )
 
 
+def _summary_parts(text: str) -> tuple[Iterator[dict], str]:
+    """Read JSON fences and table-bearing paragraphs in document order.
+
+    CommonMark resolves list indentation and fence boundaries. Keep raw
+    paragraph text for the legacy scorecard reader, which also accepts
+    consecutive tables without intervening blank lines.
+    """
+    from markdown_it import MarkdownIt
+
+    tokens = MarkdownIt("commonmark").disable("inline").parse(text)
+    objects = []
+    paragraphs = []
+    quote_depth = 0
+    for i, token in enumerate(tokens):
+        if token.type in {"blockquote_open", "blockquote_close"}:
+            quote_depth += token.nesting
+        elif not quote_depth:
+            if token.type == "fence" and token.info.split()[:1] == ["json"]:
+                body = token.content.strip()
+                if body.startswith("{") and body.endswith("}"):
+                    objects.append(body)
+            elif token.type == "inline" and tokens[i - 1].type == "paragraph_open":
+                paragraphs.append(token.content)
+    return (json.loads(body) for body in objects), "\n\n".join(paragraphs)
+
+
 def _parse_summary_scorecard(text: str) -> List[Score]:
     """Read rows under a rubric-table header in a mixed-content summary."""
     rows = []
     in_scorecard = False
-    lines = _FENCED_BLOCK.sub("\n", text).splitlines()
+    lines = text.splitlines()
     for i, line in enumerate(lines):
         if i and _TABLE_DELIMITER.fullmatch(line):
             header = lines[i - 1].strip().strip("|").split("|")
@@ -779,7 +806,8 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
     # _summary.md typically contains a JSON-in-markdown block with a
     # "dimensions" map; we extract that block and treat each key as a
     # dimension.
-    summary_data = _extract_ip_uspto_summary_json(summary_md)
+    json_blocks, paragraphs = _summary_parts(summary_md)
+    summary_data = next(json_blocks, {})
 
     scores = _parse_ip_uspto_dimensions(summary_data, meta.get("rubric_id"))
     if not scores:
@@ -787,7 +815,7 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
         # one ```json rubric block whose "dimensions" is a COUNT, plus a
         # 5-column scorecard table) — reuse the memo table parser
         # (issue #1498).
-        scores = _parse_summary_scorecard(summary_md)
+        scores = _parse_summary_scorecard(paragraphs)
 
     # ip-uspto's _summary.md typically does not carry total/threshold; the
     # aggregator computes total downstream. We do not invent values. When
@@ -802,7 +830,7 @@ def _adapt_ip_uspto_legacy(critic_dir: Path) -> Review:
         # No scorecard at all: an audit sibling records a verdict, not
         # rubric dimensions (issue #1677). Bridge the verdict instead of
         # emitting an invalid empty scorecard.
-        audit_clean = _read_audit_clean(critic_dir, summary_md)
+        audit_clean = _read_audit_clean(critic_dir, chain([summary_data], json_blocks))
         if audit_clean is not None:
             return _adapt_unscored_audit(
                 critic_dir, meta, findings_md, threshold, audit_clean
@@ -929,7 +957,7 @@ def _ranked_audit_sections(verdict_md: str) -> Iterator[tuple[int, str]]:
         yield priority, verdict_md[start:]
 
 
-def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
+def _read_audit_clean(critic_dir: Path, summary_blocks: Iterable[dict]) -> Optional[bool]:
     """Return the sibling's recorded ``audit_clean``, or ``None`` if none.
 
     A ``_summary.md`` JSON block carrying the field is the
@@ -946,8 +974,8 @@ def _read_audit_clean(critic_dir: Path, summary_md: str) -> Optional[bool]:
     only if necessary. Quoted and code excerpts are skipped. If the
     chosen section declares the field more than once, any ``false`` wins.
     """
-    for block in _iter_summary_json_blocks(summary_md):
-        if isinstance(block, dict) and isinstance(block.get("audit_clean"), bool):
+    for block in summary_blocks:
+        if isinstance(block.get("audit_clean"), bool):
             return block["audit_clean"]
     verdict_path = critic_dir / "verdict.md"
     if not verdict_path.exists():
@@ -1009,26 +1037,6 @@ def _adapt_unscored_audit(
         threshold=threshold,
         unscored=True,
     )
-
-
-# The body may be empty (``{}``) but never runs past a line-opening fence, so
-# one match cannot swallow two blocks.
-_SUMMARY_JSON_BLOCK = re.compile(
-    r"```json\s*(\{(?:(?!\n[ \t]*```).)*?\})\s*```", re.DOTALL
-)
-
-
-def _iter_summary_json_blocks(text: str) -> Iterator[dict]:
-    """Yield every parsed ```json ...``` block in a _summary.md, in order."""
-    for m in _SUMMARY_JSON_BLOCK.finditer(text):
-        yield json.loads(m.group(1))
-
-
-def _extract_ip_uspto_summary_json(text: str) -> dict:
-    """Pull the first ```json ... ``` block out of _summary.md."""
-    for data in _iter_summary_json_blocks(text):
-        return data
-    return {}
 
 
 def _parse_ip_uspto_dimensions(
