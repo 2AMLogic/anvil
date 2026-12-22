@@ -17,6 +17,12 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #1626**: fix(memoir): resume only missing audits for a chapter version
+- **PR #1643**: fix(diff): refuse --out destinations that are inputs of the diff
+- **PR #1664**: fix(diff): prefer fixed body names over file size in versions diff
+- **Issue #1617** (closed): Resume a memoir audit from whichever audit sibling is missing
+- **Issue #1628** (closed): Protect diff inputs when exporting HTML
+- **Issue #1648** (closed): Select the artifact body before comparing deck revisions
 - **PR #1697**: refactor: remove never-read module constants
 - **PR #1712**: fix(diff): report an unreadable TeX section as unavailable, not added
 - **PR #1684**: fix: fail the render gate when a compile produces no PDF
