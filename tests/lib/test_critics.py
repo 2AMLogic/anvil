@@ -957,16 +957,26 @@ def test_legacy_threshold_fields_feed_aggregate(tmp_path, verdict_md, cutoff, ve
     _assert_legacy_threshold_aggregate(tmp_path, verdict_md, cutoff, verdict)
 
 
-def _assert_legacy_threshold_aggregate(tmp_path, verdict_md, cutoff, verdict):
+def _assert_legacy_threshold_aggregate(
+    tmp_path,
+    verdict_md,
+    cutoff,
+    verdict,
+    example=_DATASHEET_EXAMPLE,
+    total=40,
+    scoring_md=None,
+):
     review_dir = tmp_path / "ax101.1.review"
-    shutil.copytree(_REPO_ROOT / _DATASHEET_EXAMPLE, review_dir)
+    shutil.copytree(_REPO_ROOT / example, review_dir)
     (review_dir / "verdict.md").write_text(verdict_md)
+    if scoring_md is not None:
+        (review_dir / "scoring.md").write_text(scoring_md)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         review = load_review(review_dir)
     result = aggregate([review])
-    assert (review.total, review.threshold, review.verdict) == (40, cutoff, verdict)
-    assert (result.total, result.threshold, result.verdict) == (40, cutoff, verdict)
+    assert (review.total, review.threshold, review.verdict) == (total, cutoff, verdict)
+    assert (result.total, result.threshold, result.verdict) == (total, cutoff, verdict)
 
 
 @pytest.mark.parametrize(
@@ -1018,6 +1028,76 @@ def test_legacy_threshold_non_point_or_ambiguous_fields_fall_back(tmp_path, fiel
 def test_legacy_threshold_point_fields_with_other_numbers(tmp_path, field):
     _assert_legacy_threshold_aggregate(
         tmp_path, f"**Total: 40 / 44**\n{field}", 39, Verdict.ADVANCE
+    )
+
+
+# A bar a single dimension must clear, written beside a failing total. The
+# parser reads each as a stated cutoff of 4, which every total meets
+# (issue #1715).
+_PER_DIMENSION_BAR_ANNOTATIONS = [
+    "**Total: 20 / 44**, threshold ≥4 for each of the nine dimensions.",
+    "**Total: 20 / 44** (threshold ≥4 for each dimension)",
+    "**Total: 20 / 44** (threshold ≥4)",
+    "**Total: 20 / 44**, threshold ≥4, no dimension below it",
+    "**Total: 20 / 44**, threshold ≥4 and no critical flag",
+]
+
+# The datasheet example's weights, scored to the 20 above so the adapter
+# and ``aggregate`` see the same total.
+_TWENTY_OF_FORTY_FOUR_SCORING_MD = (
+    "| # | Dimension | Weight | Score | Justification |\n"
+    "|---|---|---|---|---|\n"
+    "| 1 | Spec accuracy | 6 | 2 | Weak. |\n"
+    "| 2 | Internal consistency | 6 | 2 | Weak. |\n"
+    "| 3 | Completeness | 5 | 2 | Weak. |\n"
+    "| 4 | Measured-vs-projected | 5 | 2 | Weak. |\n"
+    "| 5 | Family coherence | 5 | 2 | Weak. |\n"
+    "| 6 | Usability | 5 | 3 | Weak. |\n"
+    "| 7 | Layout | 4 | 3 | Weak. |\n"
+    "| 8 | Provenance | 4 | 2 | Weak. |\n"
+    "| 9 | Rhetorical economy | 4 | 2 | Weak. |\n"
+)
+
+
+@pytest.mark.parametrize(
+    "verdict_md",
+    _PER_DIMENSION_BAR_ANNOTATIONS,
+    ids=["for-each-of-nine", "for-each-dimension", "bare", "none-below", "no-flag"],
+)
+def test_legacy_per_dimension_bar_falls_back_to_pool(tmp_path, verdict_md):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        verdict_md,
+        44,
+        Verdict.REVISE,
+        total=20,
+        scoring_md=_TWENTY_OF_FORTY_FOUR_SCORING_MD,
+    )
+
+
+# The floor is the heaviest dimension weight of the review's own scoring.md;
+# each total is the one that scoring.md's dimension scores sum to.
+@pytest.mark.parametrize(
+    "example, total, heaviest",
+    [(_DATASHEET_EXAMPLE, 40, 6), (_ESSAY_EXAMPLE, 39, 7)],
+    ids=["datasheet", "essay"],
+)
+def test_legacy_stated_cutoff_at_heaviest_weight_falls_back(
+    tmp_path, example, total, heaviest
+):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        f"**Total: {total} / 44** (threshold ≥{heaviest})",
+        44,
+        Verdict.REVISE,
+        example=example,
+        total=total,
+    )
+
+
+def test_legacy_stated_cutoff_above_heaviest_weight_is_kept(tmp_path):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, "**Total: 40 / 44** (threshold ≥7)", 7, Verdict.ADVANCE
     )
 
 
