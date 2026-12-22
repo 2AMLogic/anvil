@@ -442,6 +442,40 @@ def test_versions_mode_refuses_out_inside_selected_version_dirs_and_siblings(
     _assert_refused(result, names=thread_dir / conflict, root=tmp_path, before=before)
 
 
+@pytest.mark.parametrize("case_sensitive", [False, True], ids=["folded", "exact"])
+def test_versions_mode_matches_critic_siblings_using_filesystem_lookup(
+    case_sensitive: bool,
+) -> None:
+    patcher_type = pytest.importorskip("pyfakefs.fake_filesystem_unittest").Patcher
+    lib = cli._load_lib()
+    with patcher_type() as patcher, mock.patch.object(cli, "_load_lib", return_value=lib):
+        patcher.fs.is_case_sensitive = case_sensitive
+        root = Path("/versions-test")
+        thread_dir = _versions_thread(root)
+        if case_sensitive:
+            for n in (1, 2):
+                version = thread_dir / f"ACME.{n}"
+                version.mkdir()
+                (version / "ACME.md").write_text(f"Uppercase draft {n}\n", encoding="utf-8")
+        before = _snapshot(root)
+        args = ["versions", str(thread_dir), "ACME", "--from", "1", "--to", "2", "--no-serve"]
+
+        for n in (1, 2):
+            review_dir = thread_dir / f"acme.{n}.review"
+            dest = review_dir / "report.html"
+            result = _run([*args, "--out", str(dest)])
+            if case_sensitive:
+                assert result[0] == 0, result[2]
+                assert dest.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+            else:
+                _assert_refused(result, names=review_dir, root=root, before=before)
+
+        report = thread_dir / "report.html"
+        rc, _, err = _run([*args, "--out", str(report)])
+        assert rc == 0, err
+        assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
 @pytest.mark.parametrize("directory", ["acme.2", "acme.2.review"])
 @pytest.mark.parametrize("filename", ["legend.svg", "new-report.html"])
 def test_versions_mode_refuses_out_through_linked_subdirectories(

@@ -336,7 +336,6 @@ def _sibling_dirs(version_dir: Path) -> List[Path]:
     protected as well. An inspection error leaves the export unsafe.
     """
 
-    prefix = f"{version_dir.name}."
     found: List[Path] = []
     parent = version_dir.parent
     try:
@@ -345,12 +344,22 @@ def _sibling_dirs(version_dir: Path) -> List[Path]:
         raise OutputInspectionError(
             f"cannot list directory {parent}: {exc.strerror or exc}"
         ) from exc
+
+    version_name = version_dir.name
+    version_entry = _stat_if_present(version_dir, follow_symlinks=False)
+    entry_names = {child.name for child in children}
     for child in children:
-        if not child.name.startswith(prefix):
+        stem, _, tag = child.name.rpartition(".")
+        if stem in ("", ".", "..") or not tag:
             continue
-        tag = child.name[len(prefix):]
-        if not tag or "." in tag:
-            continue
+        if stem != version_name:
+            # Ask the filesystem whether the two spellings look up the same
+            # entry. Distinct entries can be links to the same version.
+            if version_entry is None or {stem, version_name} <= entry_names:
+                continue
+            stem_entry = _stat_if_present(parent / stem, follow_symlinks=False)
+            if stem_entry is None or not os.path.samestat(version_entry, stem_entry):
+                continue
         try:
             if stat.S_ISDIR(child.stat().st_mode):
                 found.append(child)
@@ -426,9 +435,11 @@ def deslop_inputs(thread_dir: Path, origin: Path) -> List[ProtectedInput]:
     ]
 
 
-def _stat_if_present(path: Path) -> Optional[os.stat_result]:
+def _stat_if_present(
+    path: Path, *, follow_symlinks: bool = True
+) -> Optional[os.stat_result]:
     try:
-        return path.stat()
+        return path.stat(follow_symlinks=follow_symlinks)
     except FileNotFoundError:
         return None
     except OSError as exc:
