@@ -352,7 +352,34 @@ def resolve_deslop_pair(
 # ---------------------------------------------------------------------------
 
 
-def _sibling_dirs(version_dir: Path) -> List[Path]:
+def _directory_entries(parent: Path) -> dict[str, Path]:
+    try:
+        return {child.name: child for child in sorted(parent.iterdir())}
+    except OSError as exc:
+        raise OutputInspectionError(
+            f"cannot list directory {parent}: {exc.strerror or exc}"
+        ) from exc
+
+
+def _same_entry(parent: Path, first: str, second: str, entries: dict[str, Path]) -> bool:
+    """Whether the filesystem treats two names as spellings of one entry."""
+
+    if first == second:
+        return True
+    if first in entries:
+        if second in entries:
+            return False
+        first, second = second, first
+    # Probe the unlisted spelling first. Compare the entries themselves:
+    # distinct symlinks may lead to the same directory.
+    first_stat = _stat_if_present(parent / first, follow_symlinks=False)
+    if first_stat is None:
+        return False
+    second_stat = _stat_if_present(parent / second, follow_symlinks=False)
+    return second_stat is not None and os.path.samestat(first_stat, second_stat)
+
+
+def _sibling_dirs(version_dir: Path, entries: dict[str, Path]) -> List[Path]:
     """Every existing ``<version_dir>.<tag>/`` directory next to it.
 
     Same shape rule as ``anvil.lib.critics.discover_critics`` (one tag
@@ -365,29 +392,12 @@ def _sibling_dirs(version_dir: Path) -> List[Path]:
     """
 
     found: List[Path] = []
-    parent = version_dir.parent
-    try:
-        children = sorted(parent.iterdir())
-    except OSError as exc:
-        raise OutputInspectionError(
-            f"cannot list directory {parent}: {exc.strerror or exc}"
-        ) from exc
-
-    version_name = version_dir.name
-    version_entry = _stat_if_present(version_dir, follow_symlinks=False)
-    entry_names = {child.name for child in children}
-    for child in children:
+    for child in entries.values():
         stem, _, tag = child.name.rpartition(".")
         if stem in ("", ".", "..") or not tag:
             continue
-        if stem != version_name:
-            # Ask the filesystem whether the two spellings look up the same
-            # entry. Distinct entries can be links to the same version.
-            if version_entry is None or {stem, version_name} <= entry_names:
-                continue
-            stem_entry = _stat_if_present(parent / stem, follow_symlinks=False)
-            if stem_entry is None or not os.path.samestat(version_entry, stem_entry):
-                continue
+        if not _same_entry(version_dir.parent, version_dir.name, stem, entries):
+            continue
         try:
             if stat.S_ISDIR(child.stat().st_mode):
                 found.append(child)
@@ -406,6 +416,7 @@ def version_dir_inputs(
     resolved_dir: Optional[Path] = None,
     role: str = "selected version directory",
     why: str = _INPUT_WHY,
+    entries: Optional[dict[str, Path]] = None,
 ) -> List[ProtectedInput]:
     """The protected trees for one version dir.
 
@@ -422,7 +433,8 @@ def version_dir_inputs(
     under ``--no-review-overlay``): the flag chooses what is rendered, not
     which directories the framework treats as immutable. ``role`` names
     the version dir and ``why`` the version dir and its siblings in a
-    refusal.
+    refusal. A caller enumerating versions can reuse the entries it just
+    listed in ``version_dir.parent``.
     """
 
     version_dir = Path(version_dir)
@@ -436,7 +448,10 @@ def version_dir_inputs(
         candidates.append(resolved)
     for candidate in candidates:
         inputs.append(ProtectedInput(candidate, role, tree=True, why=why))
-        for sibling in _sibling_dirs(candidate):
+        siblings_in = entries
+        if siblings_in is None or candidate.parent != version_dir.parent:
+            siblings_in = _directory_entries(candidate.parent)
+        for sibling in _sibling_dirs(candidate, siblings_in):
             inputs.append(
                 ProtectedInput(
                     sibling,
@@ -462,44 +477,27 @@ def thread_version_inputs(thread_dir: Path, slug: str) -> List[ProtectedInput]:
     Unlike :func:`enumerate_versions` this is the export guard, so it
     fails closed and asks the filesystem which directories belong to
     ``slug``: :class:`OutputInspectionError` is raised when the thread
-    dir cannot be listed or a child cannot be inspected, and on a
+    dir cannot be listed or a matching child cannot be inspected, and on a
     case-folding filesystem ``acme.3`` is the directory ``ACME.3`` names,
     which is where ``--out`` would land.
     """
 
     thread_dir = Path(thread_dir)
-    try:
-        children = sorted(thread_dir.iterdir())
-    except OSError as exc:
-        raise OutputInspectionError(
-            f"cannot list directory {thread_dir}: {exc.strerror or exc}"
-        ) from exc
-
-    version_re = re.compile(rf"^{re.escape(slug)}\.(?P<n>\d+)$")
+    entries = _directory_entries(thread_dir)
     inputs: List[ProtectedInput] = []
-    for child in children:
-        if version_re.match(child.name) is None:
-            alias = _VERSION_DIR_RE.match(child.name)
-            if alias is None or not _same_directory(
-                child, thread_dir / f"{slug}.{alias.group('n')}"
-            ):
-                continue
+    for child in entries.values():
+        _, dot, ordinal = child.name.rpartition(".")
+        if not dot or not ordinal.isdecimal():
+            continue
+        requested = f"{slug}.{ordinal}"
+        if not _same_entry(thread_dir, requested, child.name, entries):
+            continue
         info = _stat_if_present(child)
         if info is not None and stat.S_ISDIR(info.st_mode):
             inputs += version_dir_inputs(
-                child, role=_UNSELECTED_ROLE, why=_IMMUTABLE_WHY
+                child, role=_UNSELECTED_ROLE, why=_IMMUTABLE_WHY, entries=entries
             )
     return inputs
-
-
-def _same_directory(a: Path, b: Path) -> bool:
-    """Whether two spellings look up the same existing directory."""
-
-    a_stat = _stat_if_present(a)
-    if a_stat is None or not stat.S_ISDIR(a_stat.st_mode):
-        return False
-    b_stat = _stat_if_present(b)
-    return b_stat is not None and os.path.samestat(a_stat, b_stat)
 
 
 def deslop_inputs(thread_dir: Path, origin: Path) -> List[ProtectedInput]:

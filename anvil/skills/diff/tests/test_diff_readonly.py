@@ -562,6 +562,39 @@ def test_versions_mode_finds_unselected_versions_using_filesystem_lookup(
         assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
 
 
+@pytest.mark.parametrize("private_entry", ["other.7", "other.3.review"])
+def test_versions_mode_exports_beside_an_uninspectable_foreign_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_entry: str
+) -> None:
+    thread_dir = _versions_thread(tmp_path)
+    private = tmp_path / "private"
+    private.mkdir()
+    entry = thread_dir / private_entry
+    try:
+        entry.symlink_to(private, target_is_directory=True)
+        if private_entry == "other.3.review":
+            (thread_dir / "other.3").symlink_to("acme.3", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported on this filesystem")
+
+    real_stat = Path.stat
+
+    def private_target(path, *, follow_symlinks=True):
+        if path == entry and follow_symlinks:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", private_target)
+    report = thread_dir / "report.html"
+    rc, _, err = _run([
+        "versions", str(thread_dir), "acme", "--from", "1", "--to", "2",
+        "--no-serve", "--out", str(report),
+    ])
+
+    assert rc == 0, err
+    assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
 def test_versions_mode_refuses_out_into_an_unselected_version_through_a_link(
     tmp_path: Path,
 ) -> None:
