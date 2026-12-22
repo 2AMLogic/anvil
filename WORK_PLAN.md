@@ -5,7 +5,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T23:44:07Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T03:59:10Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -26,6 +26,7 @@ _None._
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(held)*
 - **#1694**: anvil:diff --out can still overwrite an unselected version dir of the same thread *(held)*
+- **#1708**: Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR *(held)*
 
 ## Ready
 
@@ -43,41 +44,28 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#1616**: Protect edited skill bodies when switching a copy install to a channel that retired the skill
 - **#1617**: Resume a memoir audit from whichever audit sibling is missing
 - **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
 - **#1628**: Protect diff inputs when exporting HTML
 - **#1630**: Use the stated advance threshold when reading a prose scorecard
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **#1644**: Remove four never-read module constants: two list chart prefixes the report grounding critic does not accept
-- **#1645**: Show the selected revision’s review in the version diff
 - **#1648**: Select the artifact body before comparing deck revisions
-- **#1651**: Anchor diff review notes to the file named in the evidence span
 - **#1654**: Require a PDF before the render gate reports a successful compile
-- **#1662**: Detect two reference files mapped to the same project-share destination
-- **#1663**: Show edits to included TeX sections when comparing paper revisions
 - **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
-- **#1667**: Find the thread-named TeX body when spec-review checks quoted evidence
 - **#1668**: Read inventive features from a BRIEF written by ip-uspto-intake when ip-search derives its queries
-- **#1669**: Keep report.md when migrating a report thread, and stop project-scout calling adopted report projects legacy
-- **#1670**: Make the deslop changes.diff apply when the source or cleaned text has no final newline or uses CRLF
-- **#1671**: Skip the predecessor scan when anvil:diff receives an explicit --from revision
 - **#1672**: Ignore commented-out markers and macros in the spec constant gate: the shipped template fails it
-- **#1674**: Give each deslop input its own scratch thread: two files with the same name overwrite each other's output
 - **#1677**: Read audit siblings in the shared review loader: every example audit fails to load today
+- **#1709**: Diff reports an unreadable TeX section as added or removed
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#1624**: fix: refuse --link over an edited body of a channel-retired skill
+- **#1623**: fix(install): retire dropped skill registrations when re-linking
 - **#1643**: fix(diff): refuse --out destinations that are inputs of the diff
 - **#1664**: fix(diff): prefer fixed body names over file size in versions diff
-- **#1665**: fix(diff): place review notes by the file their evidence span names
-- **#1684**: fix: fail the render gate when a compile produces no PDF
-- **#1685**: fix(deslop): give same-named inputs separate scratch threads
-- **#1689**: fix(diff): compare a TeX paper revision over its whole include tree
-- **#1695**: fix: keep report.md when migrating report threads
+- **#1692**: fix: read ip-uspto-intake feature bullets in ip-search briefs
 - **#1697**: refactor: remove never-read module constants
 - **#1698**: fix: load audit siblings in the shared review loader as unscored reviews
 - **#1700**: fix(spec): constant gate ignores commented-out markers and macros
@@ -94,6 +82,7 @@ Issues carrying `loom:curated`.
 
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(curated)* *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(curated)* *(held)*
+- **#1709**: Diff reports an unreadable TeX section as added or removed *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -116,13 +105,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 2 |
-| Important | 3 |
+| Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 22 |
+| In Progress (`loom:building`) | 13 |
 | Held, no other bucket | 3 |
-| PRs awaiting review | 11 |
+| PRs awaiting review | 7 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 2 |
+| Curated | 3 |
 | Architect / Hermit proposals | 8 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
