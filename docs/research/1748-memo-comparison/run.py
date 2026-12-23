@@ -464,12 +464,13 @@ def derive_state(workspace: Path, slug: str) -> dict:
     if lenient:
         state["lenient_verdict"] = True
     state["verdict"] = verdict
-    if verdict["advance"] is None:
+    # NO-GO comes first: the skill writes no ``Decision:`` line on it.
+    if verdict["no_go"]:
+        state["terminal"] = "NO-GO"
+    elif verdict["advance"] is None:
         state["next"] = "fail"
         state["problem"] = "unparseable_verdict"
         return state
-    if verdict["no_go"]:
-        state["terminal"] = "NO-GO"
     elif verdict["advance"]:
         pending = workspace / f"{slug}.{n}.pending"
         state["terminal"] = "HELD" if pending.is_dir() else "READY"

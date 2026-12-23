@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from anvil.skills.memo.tests.test_memo_no_go_terminal import CANONICAL_NO_GO_VERDICT_MD
+
 ROOT = Path(__file__).resolve().parents[2]
 BENCH = ROOT / "docs" / "research" / "1748-memo-comparison"
 
@@ -211,7 +213,6 @@ def _review(workspace: Path, slug: str, n: int, body: str):
 UNDER_THRESHOLD = "# Verdict\n\nTotal: 31 / 44\n\nDecision: advance: false\n"
 AT_THRESHOLD = "# Verdict\n\n**Total**: **38**/44\n\n**Decision**: advance: **true**\n"
 AT_THRESHOLD_LOOSE = "# Verdict\n\nTotal: 38 / 44\n\nDecision: advance: `true`\n"
-NO_GO = "# Verdict\n\n**Verdict**: NO-GO\n\nTotal: 26 / 44\n\nDecision: advance: false\n"
 
 
 @pytest.mark.parametrize(
@@ -263,7 +264,7 @@ NO_GO = "# Verdict\n\n**Verdict**: NO-GO\n\nTotal: 26 / 44\n\nDecision: advance:
             {"latest": 1, "next": "done", "terminal": "READY", "lenient_verdict": True},
         ),
         (
-            lambda ws, slug: (_version(ws, slug, 1), _review(ws, slug, 1, NO_GO)),
+            lambda ws, slug: (_version(ws, slug, 1), _review(ws, slug, 1, CANONICAL_NO_GO_VERDICT_MD)),
             {"latest": 1, "next": "done", "terminal": "NO-GO"},
         ),
         (
@@ -302,7 +303,7 @@ def test_derive_state_follows_the_memo_orchestrator_table(tmp_path, build, expec
 VERDICT_TEXTS = [
     UNDER_THRESHOLD,
     AT_THRESHOLD,
-    NO_GO,
+    CANONICAL_NO_GO_VERDICT_MD,
     "Total: 40 / 44\nDecision: advance: false\n\n## Critical flags\n\n- `Summary-detail consistency: CONTRADICTED`: page 1 summary\n- Lint: not raised\n",
     "prose that says threshold 35 and advance but no fields",
 ]
@@ -317,6 +318,18 @@ def test_verdict_parser_agrees_with_the_skill_own_parsers():
         assert (ours["total"], ours["denominator"]) == critics.parse_memo_verdict_total(text)
         assert ours["no_go"] == critics.parse_memo_verdict_no_go(text)
         assert ours["critical_flags"] == len(critics._parse_memo_critical_flags(text))
+
+
+def test_trajectory_keeps_a_no_go_review_that_has_no_score(tmp_path):
+    slug = "b1-x"
+    workspace = tmp_path / "ws"
+    _version(workspace, slug, 1, words="one two")
+    _review(workspace, slug, 1, CANONICAL_NO_GO_VERDICT_MD)
+
+    (row,) = bench.collect_trajectory(workspace, slug)
+    assert row["review"]["no_go"] is True
+    assert (row["review"]["total"], row["review"]["advance"]) == (None, None)
+    assert bench.collect_artifact(workspace, slug)["source_path"] == f"{slug}.1/{slug}.md"
 
 
 def test_artifact_and_trajectory_come_from_the_versions_on_disk(tmp_path):
