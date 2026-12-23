@@ -1,0 +1,123 @@
+# Bump VERSION and collate changelog fragments on main (issue #1708).
+#
+# A PR used to bump the single monotonic VERSION and insert its entry at the
+# top of CHANGELOG.md's [Unreleased]. Both are shared edit points, so every
+# merge invalidated every other open installed-surface PR: the slower one was
+# rebased, re-bumped and re-reviewed for as long as siblings kept landing.
+# PRs now write neither file (version-bump-gate.yml enforces that). Each adds
+# its own file under changelog.d/, and this job, the only writer, does the two
+# shared edits on main after the merge. See CLAUDE.md §§ "Changelog
+# discipline" and "Installed-surface VERSION discipline".
+#
+# What a run does (scripts/post-merge-release.sh has the details):
+#   1. Looks at everything merged to main since the last commit that changed
+#      VERSION. If any of it changed the installed surface without the
+#      no-surface-change marker, it bumps the patch version once, in all four
+#      version-bearing files.
+#   2. Moves every pending changelog.d/ fragment into CHANGELOG.md.
+#   3. Pushes both as one commit on top of main's current tip. The push is
+#      never forced: if main moved first, the commit is rebuilt on the new tip.
+#   4. Hands the version commit to tag-on-version.yml, which runs the suite on
+#      it and creates `v<VERSION>`.
+#
+# A run works from main's current state, not from the push that started it.
+# So a run that is retried, or that starts after a later merge, does the same
+# work exactly once: after the version commit lands there is nothing left to
+# bump or collate, and only step 4 repeats until the tag exists.
+#
+# Why step 4 is a dispatch: this job pushes with the repository's
+# GITHUB_TOKEN, and GitHub starts no `push` workflow for such a push.
+# tag-on-version.yml's own `push` trigger therefore never sees the version
+# commit. `workflow_dispatch` is the documented exception: it starts a run
+# even when sent with GITHUB_TOKEN. No personal access token or app key is
+# needed, and none is used.
+#
+# Step 4 repeats on every later push to main for as long as the current
+# version has no tag. If the suite failed on a version commit, the next merge
+# tests it again; a version commit that keeps failing is retried until a newer
+# version commit replaces it. tag-on-version.yml runs one suite per commit at
+# a time and skips it once the tag exists.
+#
+# Requirements on the repository: GITHUB_TOKEN must be allowed to push to
+# main. With a branch protection rule or ruleset that blocks that push, the
+# job fails with "has not moved" and writes nothing; nothing is retried in a
+# loop. Give the workflow a bypass, or move the writer to a token that has
+# one, before adding such a rule.
+#
+# Manual use: dispatch the workflow on main to run the writer now. It hands
+# the current version commit to tag-on-version.yml again if its tag is still
+# missing. To tag an older version commit, dispatch tag-on-version.yml with
+# that commit's `sha`; see "One writer at a time" below for why that request
+# does not come through here.
+name: post-merge-release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One writer at a time. GitHub keeps a single waiting run per concurrency
+# group: a run that arrives while another waits takes its place, and the
+# replaced run never starts. That is safe here because no run carries a
+# request of its own. The workflow takes no inputs, and every run processes
+# all pending work on main, so the newest run covers whatever the replaced one
+# would have done. A started run is never cancelled.
+#
+# It is also why a request to tag one particular older commit does not come
+# through this workflow. Waiting in this group, it would be replaced by the
+# run for the next push, which names no commit, and that version would never
+# be tested or tagged. tag-on-version.yml takes the request instead: it has
+# one group per target commit, so only a request for the same commit can
+# replace it.
+concurrency:
+  group: post-merge-release
+  cancel-in-progress: false
+
+# Granted on the one job below.
+permissions: {}
+
+jobs:
+  write:
+    name: bump VERSION and collate changelog fragments
+    # workflow_dispatch can be started from any branch; only main is written.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the version commit to main
+      pull-requests: read # read a merged PR's body for the no-surface-change marker
+      actions: write # dispatch tag-on-version.yml
+    steps:
+      - name: Checkout main (full history)
+        uses: actions/checkout@v7
+        with:
+          # The tip, not the pushed commit: the writer and the scripts it
+          # calls are always the newest ones on main. The writer fetches main
+          # again itself before it builds anything.
+          ref: main
+          # The writer walks main's first-parent history back to the last
+          # version commit.
+          fetch-depth: 0
+
+      - name: Write the version commit
+        id: write
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          ./scripts/post-merge-release.sh --remote origin --branch main --repo "$REPO" --github-output "$GITHUB_OUTPUT"
+
+      - name: Hand the version commit to tag-on-version
+        if: steps.write.outputs.tag_needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.write.outputs.sha }}
+          TAG: ${{ steps.write.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run tag-on-version.yml --repo "$REPO" --ref main -f "sha=$SHA"
+          echo "Asked tag-on-version to test $SHA and tag it $TAG." >> "$GITHUB_STEP_SUMMARY"
