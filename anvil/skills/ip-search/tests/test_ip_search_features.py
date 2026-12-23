@@ -375,10 +375,20 @@ _COMPOUND_UNITS = (
 _LOWER_CASE_UNITS = ("volts", "ohms", "mph", "cm", "\u00b0C", "%")
 # Both Unicode spellings of the micro prefix occur in briefs.
 _LENGTH_UNITS = ("\u00b5m", "\u03bcm", "inch", "inches")
+# Names whose capitalised spelling is an ordinary label word, and phrases.
+_SPELLED_OUT_UNITS = (
+    "seconds", "minutes", "hours", "meters", "metres", "grams", "liters",
+    "amps", "kelvin", "radians", "turns", "cycles", "feet", "pounds",
+    "meters per second", "square millimeters", "degrees Celsius",
+    "parts per million", "newton-meters", "amp-hours",
+)
 
 
 @pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
-@pytest.mark.parametrize("unit", [*_COMPOUND_UNITS, *_LOWER_CASE_UNITS, *_LENGTH_UNITS])
+@pytest.mark.parametrize(
+    "unit",
+    [*_COMPOUND_UNITS, *_LOWER_CASE_UNITS, *_LENGTH_UNITS, *_SPELLED_OUT_UNITS],
+)
 def test_bold_units_leave_a_labelled_neighbour_a_feature(heading, unit):
     """Two bolded units are two measurements, not a numbered inventory."""
 
@@ -506,6 +516,100 @@ def test_numbered_shape_or_lower_case_name_keeps_its_query(
         (label, body),
         ("Bearing mount", "Damps vibration."),
     ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("marker", ["", "- "], ids=["bare", "bullet"])
+@pytest.mark.parametrize("note", ["- Shield the cable under load.\n", ""])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # The description can be the name's own sentence, or absent.
+        "RPM governor regulates the spindle.",
+        "RPM speed governor automatically limits travel.",
+        "RPM sensors monitor the spindle.",
+        "RPM governor",
+        "PSI regulator limits the pressure.",
+        "PSI relief valve can vent the line.",
+        "pH compensation corrects sensor drift.",
+        "eFuse trim sets the operating point.",
+        # A decimal followed by another number is not a measurement.
+        "10-bit ADC: digitizes the sensor output.",
+        "10-bit ADC digitizes the sensor output.",
+        "3D stack: shortens the path.",
+        "3D stack shortens the path.",
+        "\u03c0-network: matches the antenna.",
+    ],
+)
+def test_numbered_component_keeps_its_query_whatever_opens_its_name(
+    heading, marker, note, entry
+):
+    """From the review of ``3b57dae1``: the entry is not the encoder's note."""
+
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"{marker}3.1 Optical encoder. Measures spindle speed.\n{note}"
+            f"{marker}3.4 {entry}\n"
+            f"{marker}3.7 Bearing mount. Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.1", "3.4", "3.7", "union"]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Optical encoder", f"Measures spindle speed.\n{note}".strip()),
+        ("", entry),
+        ("Bearing mount", "Damps vibration."),
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("marker", ["", "- "], ids=["bare", "bullet"])
+@pytest.mark.parametrize(
+    "measurement",
+    [
+        "3.3 RPM is the minimum stable speed.",
+        "3.3 RPM limits forward travel.",
+        "3.3 RPM at full load.",
+        "3.3 RPM minimum speed holds the spindle.",
+        "3.3 RPM governor setpoint limits travel.",
+        "3.3 PSI line pressure seats the valve.",
+        "3.3 Vdc powers the motor.",
+        "3.3 V regulator powers the encoder.",
+        "3.3 pH is the setpoint.",
+    ],
+)
+def test_sentence_about_a_quantity_stays_in_the_encoder_body(
+    heading, marker, measurement
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"{marker}3.1 Optical encoder. Measures spindle speed.\n"
+            f"{marker}{measurement}\n"
+            f"{marker}3.7 Bearing mount. Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.1", "3.7", "union"]
+    assert feats[0].text == f"Measures spindle speed.\n{marker}{measurement}"
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("marker", ["", "- "], ids=["bare", "bullet"])
+def test_wrapped_line_opening_with_a_rated_part_stays_in_its_feature(
+    heading, marker
+):
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"{marker}3.1 Optical encoder. Its speed is held by a\n"
+            "3.4 RPM governor on the shaft.\n"
+            f"{marker}3.7 Bearing mount. Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.1", "3.7", "union"]
+    assert feats[0].text.split() == (
+        "Its speed is held by a 3.4 RPM governor on the shaft.".split()
+    )
 
 
 @pytest.mark.parametrize("measurement", [

@@ -29,12 +29,13 @@ A capitalised word ("3.4 Isolation slot") or a bold name ("3.4
 **eFuse trim**", "3.4 **eFuse**") can open a label; a bolded unit ("3.3
 **V DC**", "3.3 **m/s**") is a measurement. Two such labels establish
 numbering, and neighbouring numbered entries then help distinguish an ID
-such as "3.4 pH compensation" from a measurement or a decimal at the
-beginning of a wrapped line. A unit written with a capital ("3.3
-MHz-wide", "3.3 RPM", "3.3 Vdc") is not such a label and establishes
-nothing. Where neither reading is established, every bullet stays a
-feature with its text whole. The heading's spelling never decides
-between the two.
+such as "3.4 pH compensation", "3.4 10-bit ADC" or "3.4 RPM governor
+regulates the spindle" from a measurement ("3.3 RPM is the minimum
+speed") or a decimal at the beginning of a wrapped line. A unit written
+with a capital ("3.3 MHz-wide", "3.3 RPM", "3.3 Vdc") is not such a
+label and establishes nothing. Where neither reading is established,
+every bullet stays a feature with its text whole. The heading's spelling
+never decides between the two.
 
 That inventory is the *disclosure denominator* the ``s112`` critic already
 scores against, so it is also the right denominator for a prior-art search:
@@ -208,6 +209,23 @@ _LOWER_UNIT_RE = re.compile(
     r"|h(?:rs?)?|min|sec|rev|\u00b0[CF]?|%|percent)"
 )
 _UNIT_QUALIFIER_RE = re.compile(r"(?:DC|AC|RMS|dc|ac|rms|pk|pp|peak)")
+# Units spelled out in lower case that _CAPITAL_UNIT_RE does not have,
+# alone or joined ("newton-meters"). A quantity after a decimal is plural,
+# so a singular that also names a part ("meter", "amp", "foot", "bit",
+# "turn") is a unit only as the first half of such a pair.
+_UNIT_NAMES = (
+    r"(?:(?:arc)?(?:second|minute)|hour|day|week|month|year|metre|micron|"
+    r"angstrom|yard|mile|gram|tonne|ton|pound|ounce|lit(?:er|re)|gallon|"
+    r"joule|newton|coulomb|tesla|weber|kelvin|mole|candela|lumen|calorie|"
+    r"radian|steradian|byte|knot)s?"
+    r"|meters|feet|amps|bits|turns|cycles|counts|samples|revolutions|"
+    r"rotations|henr(?:y|ies)|siemens|lux|baud"
+)
+_UNIT_NAME_RE = re.compile(
+    rf"(?:(?:{_UNIT_NAMES}|meter|foot|amp|volt|watt|inch)-)*(?:{_UNIT_NAMES})"
+)
+# Words that join spelled-out units ("meters per second", "square feet").
+_UNIT_PHRASE_WORDS = frozenset({"per", "square", "cubic", "squared", "cubed"})
 # One unit can be built from others: a quotient or a product ("m/s",
 # "N·m", "W/(m·K)"), with a power or a root on any factor ("m/s²", "m^2",
 # "nV/√Hz").
@@ -220,8 +238,39 @@ _UNIT_AFFIX_RE = re.compile(
 _SLASH_COMPONENT_RE = re.compile(
     r"[A-Z]/[A-Z]\s+(?i:converter|amplifier|buffer|latch|circuit|stage)\b"
 )
-# A word with a capital after its first letter ("eFuse", "nMOS", "pH").
-_INNER_CAPITAL_RE = re.compile(r"[a-z]+[A-Z]")
+# The first word of a name that cannot take a capital: a digit ("10-bit",
+# "3D"), a Greek letter ("\u03c0-network"), or a capital further in ("eFuse",
+# "nMOS", "pH").
+_UNCAPITALISED_NAME_RE = re.compile(r"\d|[\u00b5\u03b1-\u03c9]|[a-z]+[A-Z]")
+# What follows a unit when the text describes the quantity ("RPM is the
+# minimum", "RPM at full load", "RPM measured under load") ...
+_QUANTITY_WORD_RE = re.compile(
+    r"(?:is|are|was|were|be|has|have|had|does|do|can|could|may|might|must|"
+    r"shall|should|will|would|cannot|and|or|but|nor|than|then|if|when|while|"
+    r"until|unless|as|so|that|which|not|only|just|more|less|a|an|the|this|"
+    r"these|its|each|per|of|at|in|on|to|by|for|from|with|within|without|"
+    r"under|over|above|below|across|after|before|between|during|near|"
+    r"through|via|up|down|measured|required|needed|reached|used|rated|"
+    r"recorded|observed|specified|allowed|applied|held|set)"
+)
+# ... and the head noun when it names one ("RPM minimum speed holds ...").
+_QUANTITY_NOUN_RE = re.compile(
+    r"(?:speed|velocity|acceleration|rate|frequency|pressure|vacuum|voltage|"
+    r"current|power|energy|torque|force|load|flow|level|limit|threshold|"
+    r"set-?point|minimum|maximum|min|max|peak|average|mean|nominal|typical|"
+    r"range|span|bandwidth|tolerance|accuracy|precision|resolution|error|"
+    r"margin|ripple|noise|drift|offset|drop|rise|loss|gain|step|increment|"
+    r"ceiling|floor|target|value|reading|rating|requirement|specification|"
+    r"capacity|temperature|width|clearance|delay|interval|duration|"
+    r"operation|idle|supply|rail|unit)s?"
+)
+# A third-person verb ("limits", "exceeds", "powers"), as against a plural
+# part ("sensors") or a singular in -s ("bus", "chassis").
+_VERB_RE = re.compile(
+    r"(?:pow|cov|low|trigg|deliv|off|ent|alt)ers|monitors"
+    r"|[a-z]+(?<!er)(?<!or)(?<![suia])s"
+)
+_ADVERB_RE = re.compile(r"[a-z]{3,}(?<![bp])ly")
 _MAX_LABEL_LEN = 90
 
 
@@ -396,7 +445,11 @@ def _label_led(text: str) -> bool:
 
 def _unit_phrase(text: str) -> bool:
     """Every word is a unit or, after the first, a unit's qualifier."""
-    words = text.strip().rstrip(".:").split()
+    text = re.sub(r"\bparts per (?:m|b|tr)illion\b", "ppm", text)
+    words = [
+        word for word in text.strip().rstrip(".:").split()
+        if word not in _UNIT_PHRASE_WORDS
+    ]
     return bool(words) and all(
         _unit_word(word) or (index and _UNIT_QUALIFIER_RE.fullmatch(word))
         for index, word in enumerate(words)
@@ -426,7 +479,10 @@ def _unit_symbol(word: str) -> bool:
         if unit:
             # "T-slot" names a shape, as in _capital_unit_led.
             return not unit["modifier"] or unit.start("modifier") > 1
-    return bool(_UNIT_RE.fullmatch(word) or _LOWER_UNIT_RE.fullmatch(word))
+    return any(
+        pattern.fullmatch(word)
+        for pattern in (_UNIT_RE, _LOWER_UNIT_RE, _UNIT_NAME_RE)
+    )
 
 
 def _unit_opening(rest: str) -> bool:
@@ -459,20 +515,62 @@ def _capital_unit_led(text: str) -> bool:
     )
 
 
-def _name_word(word: str) -> bool:
-    """A capitalised word, or one that cannot be ("eFuse", "nMOS", "pH").
+def _symbol_led(rest: str) -> bool:
+    """A common unit symbol follows the decimal ("3.3 V", "3.5 GHz").
 
-    A capital after the first letter is part of the spelling, so the word
-    opens a name as a capitalised one does. A unit spelled that way ("mV",
-    "kHz", "dB") does not. "pH" does: acidity is written "pH 7", so after
-    a decimal it is not that quantity's unit.
+    "A" can also be an article ("A shield ring"), and "pH" is written
+    before its number, so neither shows that the decimal is a quantity.
+    """
+    word = rest.split(maxsplit=1)[0]
+    return word not in ("A", "pH") and bool(_plain_unit_match(_UNIT_RE, rest))
+
+
+def _unit_led_name(rest: str) -> bool:
+    """A unit opens the name of a part ("RPM governor regulates ...").
+
+    Read the words from the unit to the sentence's verb. None at all ("RPM
+    is the minimum", "RPM limits travel"), or a last one that names a
+    quantity ("RPM minimum speed holds ..."), describes the measurement.
+    So does a unit joined to a modifier ("MHz-wide" needs its number), and
+    a common symbol: "3.3 V regulator" is a regulator for 3.3 V.
+    """
+    unit = _plain_unit_match(_CAPITAL_UNIT_RE, rest)
+    if not unit or unit["modifier"] or _symbol_led(rest):
+        return False
+    head = ""
+    for word in rest[unit.end():].split():
+        plain = word.strip("*_`").rstrip(".,:;")
+        if _QUANTITY_WORD_RE.fullmatch(plain) or _VERB_RE.fullmatch(plain):
+            break
+        if _ADVERB_RE.fullmatch(plain):
+            continue
+        head = plain
+        if plain != word:
+            break
+    return head[:1].isalpha() and not _QUANTITY_NOUN_RE.fullmatch(head)
+
+
+def _name_word(word: str) -> bool:
+    """A capitalised word, or one that cannot be ("10-bit", "eFuse", "pH").
+
+    A digit, a Greek letter or a capital after the first letter is part of
+    the spelling, so the word opens a name as a capitalised one does; a
+    decimal followed by another number is not a measurement. A unit spelled
+    that way ("mV", "kHz", "dB") does not. "pH" does: acidity is written
+    "pH 7", so after a decimal it is not that quantity's unit.
     """
     if word[:1].isupper():
         return True
     word = word.rstrip(".,:;")
-    return bool(_INNER_CAPITAL_RE.match(word)) and (
+    return bool(_UNCAPITALISED_NAME_RE.match(word)) and (
         word.split("-")[0] == "pH" or not _unit_word(word)
     )
+
+
+def _continues_line(lines: List[str], start: int) -> bool:
+    """The line above runs on into this one ("limited by a\\n3.4 RPM ...")."""
+    above = lines[start - 1].rstrip() if start else ""
+    return bool(above) and not above.endswith((".", "!", "?"))
 
 
 def _explicit_intake_number(
@@ -481,10 +579,12 @@ def _explicit_intake_number(
     mixed: bool,
     numbered_inventory: bool = False,
     described: bool = False,
+    wrapped: bool = False,
 ) -> bool:
     """Distinguish a section ID from a decimal in an intake label.
 
-    ``described`` says the item goes on below its opening paragraph.
+    ``described`` says the item goes on below its opening paragraph, and
+    ``wrapped`` that its line may continue the sentence above.
     """
     if not entry["ident"].startswith("3."):
         return False
@@ -499,7 +599,7 @@ def _explicit_intake_number(
         if numbered_inventory:
             # A name may end at a colon just as it may at a dash, whether
             # it is capitalised or cannot be ("pH compensation: ...",
-            # "eFuse trim: ..."). Other lower-case text before a colon is
+            # "10-bit ADC: ..."). Other lower-case text before a colon is
             # how a measurement note reads ("mm clearance: ...", "mV
             # offset: ..."), so it stays in the item above.
             separator = (
@@ -507,19 +607,21 @@ def _explicit_intake_number(
             )
             if _numbered_sentence_label(rest, separator):
                 return True
-        # A can open a numbered label ("A shield ring") or denote amperes.
-        if word != "A" and _plain_unit_match(_UNIT_RE, rest):
+        if _symbol_led(rest):
             return False
         if word != "A" and _capital_unit_led(rest):
             # "RPM governor: ..." can name a feature in a numbered list,
-            # and so can "RPM governor." over its description. A lone
-            # unit-led sentence ("RPM is the minimum speed.") is a note.
+            # and so can "RPM governor." over its description or "RPM
+            # governor regulates ...". A sentence about the quantity ("RPM
+            # is the minimum speed.") is a note.
             return numbered_inventory and (
-                described or _numbered_sentence_label(rest, _BULLET_LABEL_END_RE)
+                described
+                or _numbered_sentence_label(rest, _BULLET_LABEL_END_RE)
+                or (not wrapped and _unit_led_name(rest))
             )
-        if not rest[0].isupper():
+        if not _name_word(word):
             return False
-        if word.isupper():
+        if word[0].isalpha() and word.isupper():
             return numbered_inventory and not mixed
         return numbered_inventory or not mixed
     # A bold fragment may be part of a longer colon-delimited label,
@@ -628,7 +730,10 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
                 entry, mixed=continues_bullet
             ):
                 if _explicit_intake_number(
-                    entry, mixed=continues_bullet, numbered_inventory=True
+                    entry,
+                    mixed=continues_bullet,
+                    numbered_inventory=True,
+                    wrapped=_continues_line(lines, start),
                 ):
                     ambiguous_bare[start] = (entry, after_opening)
                 continue
@@ -719,13 +824,16 @@ def _parse_feature_section(body: str, heading: re.Match) -> List[tuple]:
             stop = boundaries[boundaries.index(start) + 1]
             paragraph, end = _opening_paragraph(lines, start, stop)
             opening = _ENTRY_RE.match(paragraph) or entry
+            wrapped = False
             if start not in bullet_starts:
                 stop = entry_starts[entry_starts.index(start) + 1]
+                wrapped = _continues_line(lines, start)
             if entry["ident"] in named_ids or not (
                 _split_text(
                     opening["rest"], _BULLET_LABEL_END_RE, after_number=True
                 )[0]
                 or any(line.strip() for line in lines[end:stop])
+                or (not wrapped and _unit_led_name(opening["rest"]))
             ):
                 del numbered[start]
             else:
