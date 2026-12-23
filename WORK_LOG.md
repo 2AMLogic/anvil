@@ -15,6 +15,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-23
+
+- **PR #1728**: fix(ip-search): pick the brief grammar by content, not by heading
+- **Issue #1722** (closed): ip-search reads the intake bullet inventory only under a heading containing "Key"
+
 ### 2026-12-22
 
 - **PR #1741**: refactor: remove the unused shared XeLaTeX renderer
