@@ -277,6 +277,13 @@ def test_provisional_numbered_bullets_with_supporting_bullet_keep_ids(heading):
         ("3.3 **RPM** is the minimum stable speed.", ""),
         ("3.3 RPM is the minimum stable speed. Measure under load.", ""),
         ("3.5 mm clearance: measured around the casing.", ""),
+        # A unit before a colon is a quantity whatever its spelling, and
+        # so is a bolded unit, including one letter of a shape's name.
+        ("3.5 mV offset: measured at the output.", ""),
+        ("3.5 pH: measured at the probe.", ""),
+        ("3.5 **ms** delay limits the loop.", ""),
+        ("3.5 **m/s** limits forward travel.", ""),
+        ("3.5 **T** field saturates the core.", ""),
     ],
 )
 def test_measurement_in_a_numbered_inventory_stays_with_its_feature(
@@ -442,6 +449,53 @@ def test_plain_numbered_technical_feature_keeps_its_query(heading, marker, label
         _intake_brief(
             f"{marker}3.1 Optical encoder. Measures spindle speed.\n\n"
             f"{marker}3.4 {entry}\n\n"
+            f"{marker}3.7 Bearing mount. Damps vibration.\n",
+            heading,
+        )
+    )
+    assert [q.ident for q in query.build_queries(feats)] == ["3.1", "3.4", "3.7", "union"]
+    assert [(f.label, f.text) for f in feats] == [
+        ("Optical encoder", "Measures spindle speed."),
+        (label, body),
+        ("Bearing mount", "Damps vibration."),
+    ]
+
+
+@pytest.mark.parametrize("heading", _HEADING_SPELLINGS)
+@pytest.mark.parametrize("marker", ["", "- "], ids=["bare", "bullet"])
+@pytest.mark.parametrize(
+    ("entry", "label", "body"),
+    [
+        # One unit letter and a hyphen name a shape, bold or not.
+        ("**T-slot** retains the guide rail.", "T-slot", "retains the guide rail."),
+        ("**H-bridge** drives the motor.", "H-bridge", "drives the motor."),
+        ("**V-groove** aligns the fibre.", "V-groove", "aligns the fibre."),
+        ("**C-clamp** holds the casing.", "C-clamp", "holds the casing."),
+        ("T-slot retains the guide rail.", "", "T-slot retains the guide rail."),
+        # A name that cannot take a capital may end at a colon.
+        (
+            "pH compensation: corrects sensor drift.",
+            "", "pH compensation: corrects sensor drift.",
+        ),
+        (
+            "eFuse trim: sets the operating point.",
+            "", "eFuse trim: sets the operating point.",
+        ),
+        (
+            "nMOS switch: disconnects the load.",
+            "", "nMOS switch: disconnects the load.",
+        ),
+    ],
+)
+def test_numbered_shape_or_lower_case_name_keeps_its_query(
+    heading, marker, entry, label, body
+):
+    """From the review of ``ec3279f8``: the entry is not the encoder's note."""
+
+    feats = brief_features.parse_features(
+        _intake_brief(
+            f"{marker}3.1 Optical encoder. Measures spindle speed.\n"
+            f"{marker}3.4 {entry}\n"
             f"{marker}3.7 Bearing mount. Damps vibration.\n",
             heading,
         )

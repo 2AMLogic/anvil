@@ -220,6 +220,8 @@ _UNIT_AFFIX_RE = re.compile(
 _SLASH_COMPONENT_RE = re.compile(
     r"[A-Z]/[A-Z]\s+(?i:converter|amplifier|buffer|latch|circuit|stage)\b"
 )
+# A word with a capital after its first letter ("eFuse", "nMOS", "pH").
+_INNER_CAPITAL_RE = re.compile(r"[a-z]+[A-Z]")
 _MAX_LABEL_LEN = 90
 
 
@@ -457,6 +459,22 @@ def _capital_unit_led(text: str) -> bool:
     )
 
 
+def _name_word(word: str) -> bool:
+    """A capitalised word, or one that cannot be ("eFuse", "nMOS", "pH").
+
+    A capital after the first letter is part of the spelling, so the word
+    opens a name as a capitalised one does. A unit spelled that way ("mV",
+    "kHz", "dB") does not. "pH" does: acidity is written "pH 7", so after
+    a decimal it is not that quantity's unit.
+    """
+    if word[:1].isupper():
+        return True
+    word = word.rstrip(".,:;")
+    return bool(_INNER_CAPITAL_RE.match(word)) and (
+        word.split("-")[0] == "pH" or not _unit_word(word)
+    )
+
+
 def _explicit_intake_number(
     entry: re.Match,
     *,
@@ -477,15 +495,18 @@ def _explicit_intake_number(
     if not bold:
         # An established inventory can use unit-shaped labels such as
         # "pH compensation". Require a complete label before taking that ID.
+        word = rest.split(maxsplit=1)[0]
         if numbered_inventory:
-            # A capitalised label may use a colon just as it may a dash.
-            # A lowercase "mm clearance: ..." still describes a measurement.
+            # A name may end at a colon just as it may at a dash, whether
+            # it is capitalised or cannot be ("pH compensation: ...",
+            # "eFuse trim: ..."). Other lower-case text before a colon is
+            # how a measurement note reads ("mm clearance: ...", "mV
+            # offset: ..."), so it stays in the item above.
             separator = (
-                _BULLET_LABEL_END_RE if rest[0].isupper() else _NUMBERED_LABEL_END_RE
+                _BULLET_LABEL_END_RE if _name_word(word) else _NUMBERED_LABEL_END_RE
             )
             if _numbered_sentence_label(rest, separator):
                 return True
-        word = rest.split(maxsplit=1)[0]
         # A can open a numbered label ("A shield ring") or denote amperes.
         if word != "A" and _plain_unit_match(_UNIT_RE, rest):
             return False
@@ -512,8 +533,10 @@ def _explicit_intake_number(
     body = bold["body"]
     # In a mixed list, bold text followed by lowercase prose could be an
     # inline unit ("3.7 **mm** clearance limits travel."). Reserve that
-    # ambiguous spelling for lists numbered throughout.
-    if body[:1].islower() and (mixed or _CAPITAL_UNIT_RE.fullmatch(bold["label"])):
+    # ambiguous spelling for lists numbered throughout. A bolded unit is a
+    # measurement in any list; _unit_phrase is the one reading of a bold
+    # span, so a shape name ("**T-slot**", "**H-bridge**") is not a unit.
+    if body[:1].islower() and (mixed or _unit_phrase(bold["label"])):
         return False
     colon = _LABEL_COLON_RE.search(body)
     sentence_end = body.find(". ")
