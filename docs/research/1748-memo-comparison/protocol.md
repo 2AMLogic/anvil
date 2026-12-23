@@ -180,7 +180,9 @@ committed.
 | `failed` | No document, a call failed twice, a cap was hit, or a verdict could not be parsed | Listed with the reason. Excluded from preference. Counted in the failure rate. Replaced. |
 
 A void or failed run is rerun as attempt 2, 3 and so on under the same run
-id with a suffix. The original stays in the ledger.
+id with a suffix. The original stays in the ledger. The runner takes the next
+free number itself when `run` is repeated, never overwrites a record, and does
+not rerun a cell that has an `ok` run of the same kind, backend and model.
 
 ## What this does not test
 

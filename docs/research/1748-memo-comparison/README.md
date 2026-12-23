@@ -87,6 +87,10 @@ $ python3 run.py validate
 $ python3 run.py run --kind measured --operator-approved --execute # only after the go-ahead
 ```
 
+Repeating a `run` command replaces only the runs that are not `ok`, each as
+the next attempt. The committed stub records are void and hold the first
+attempt of both smoke cells, so the live smoke trial's run ids end in `--a2`.
+
 Set both models in `models.json` before the measured run. The run refuses to
 start while a slot is unset. Workspaces and archives go to
 `$TMPDIR/anvil-bench-1748`, which must sit outside every repository and

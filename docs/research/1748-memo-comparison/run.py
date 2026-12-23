@@ -198,6 +198,49 @@ def make_run_id(spec: dict) -> str:
     return run_id
 
 
+def _used_numbers(pattern: str, records: Path, scratch: Path) -> dict[int, str]:
+    """Run ids already taken that match ``pattern``, keyed by the number it captures."""
+
+    names = [p.stem for p in records.glob("*.json")]
+    ledger = records / "ledger.jsonl"
+    if ledger.is_file():
+        names += re.findall(r'"run_id": "([^"]+)"', ledger.read_text(encoding="utf-8"))
+    if scratch.is_dir():
+        names += [p.name for p in scratch.iterdir()]
+    matches = (re.fullmatch(pattern, name) for name in names)
+    return {int(m.group(1) or 1): m.group(0) for m in matches if m}
+
+
+def allocate_attempts(
+    specs: list[dict], *, records: Path, scratch: Path, backends: dict, models: dict
+) -> list[dict]:
+    """Number each planned run after the attempts already on disk.
+
+    A cell that has an ``ok`` run of the same kind, backend and model is
+    dropped: only void and failed runs are replaced.
+    """
+
+    records, scratch = Path(records), Path(scratch)
+    allocated = []
+    for spec in specs:
+        base = make_run_id({**spec, "attempt": 1})
+        used = _used_numbers(re.escape(base) + r"(?:--a([0-9]+))?", records, scratch)
+        wanted = ("ok", spec["kind"], backends[spec["slot"]], models[spec["slot"]])
+        done = None
+        for run_id in used.values():
+            path = records / f"{run_id}.json"
+            if not path.is_file():
+                continue
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if tuple(record.get(k) for k in ("status", "kind", "backend", "requested_model")) == wanted:
+                done = run_id
+        if done:
+            print(f"[{done}] already ok; not run again")
+        else:
+            allocated.append({**spec, "attempt": max(used, default=0) + 1})
+    return allocated
+
+
 def anvil_paths(root: Path) -> list[str]:
     """Every path under ``root`` that is, or is named like, part of Anvil."""
 
@@ -843,9 +886,9 @@ def _archive(run_dir: Path, workspace: Path, slug: str, arm: str, archive: Path)
 
 def _save(record: dict, records: Path) -> None:
     records.mkdir(parents=True, exist_ok=True)
-    (records / f"{record['run_id']}.json").write_text(
-        json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    # "x": a record is never overwritten.
+    with (records / f"{record['run_id']}.json").open("x", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
     with (records / "ledger.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(ledger_line(record), ensure_ascii=False) + "\n")
 
@@ -940,12 +983,8 @@ def _drive_anvil(context: dict) -> dict:
 def _drive_bare(context: dict) -> dict:
     workspace = context["workspace"]
     problem = None
-    for _ in (1, 2):
-        if not _invoke(context, "bare", _read(workspace / "PROMPT.md")):
-            problem = context["cap"] or "cli_error"
-            break
-        if bare_artifact(workspace) is not None:
-            break
+    if not _invoke(context, "bare", _read(workspace / "PROMPT.md")):
+        problem = context["cap"] or "cli_error"
     artifact = bare_artifact(workspace)
     return {"problem": problem, "artifact": artifact, "outcome": "COMPLETE" if artifact else "NO_ARTIFACT"}
 
@@ -1054,7 +1093,7 @@ def run_arm(
     scratch, records, bench = Path(scratch), Path(records), Path(bench)
     slug, arm = spec["brief"], spec["arm"]
     run_dir = scratch / make_run_id(spec)
-    if run_dir.exists():
+    if run_dir.exists() or (records / f"{run_dir.name}.json").exists():
         raise FileExistsError(f"run id already used: {run_dir.name}; rerun it as a new attempt")
     workspace = run_dir / "workspace"
     record = _new_record(spec, backend, model, bench)
@@ -1099,8 +1138,8 @@ def run_probe(
 
     scratch, records, bench = Path(scratch), Path(records), Path(bench)
     slug = list_briefs(bench)[0]
-    existing = list(records.glob("probe--*.json")) if records.is_dir() else []
-    run_id = f"probe--{backend}--r{len(existing) + 1}"
+    used = _used_numbers(rf"probe--{re.escape(backend)}--r([0-9]+)", records, scratch)
+    run_id = f"probe--{backend}--r{max(used, default=0) + 1}"
     run_dir = scratch / run_id
     workspace = run_dir / "workspace"
     record = _new_record(
@@ -1418,6 +1457,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     _require_models(slots, chosen)
     runs = _select_runs(args, slots)
     settings = _settings(args, chosen, backends)
+    runs = allocate_attempts(
+        runs, records=args.records, scratch=args.scratch, backends=backends, models=chosen
+    )
     if not args.execute:
         _preview(runs, settings)
         return 0
@@ -1471,7 +1513,7 @@ def main(argv=None) -> int:
     handlers = {"plan": _cmd_plan, "validate": _cmd_validate, "probe": _cmd_probe, "run": _cmd_run}
     try:
         return handlers[args.verb](args)
-    except _Refusal as exc:
+    except (_Refusal, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

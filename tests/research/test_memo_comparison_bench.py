@@ -715,3 +715,81 @@ def test_cli_plan_lists_the_matrix(tmp_path, capsys):
     assert "--anvil--A--r1" in out and "--bare--A--r1" in out
     assert bench.main(["plan", "--kind", "measured"]) == 0
     assert capsys.readouterr().out.count("--r3") >= 10
+
+
+def _smoke(scratch: Path, records: Path) -> int:
+    return bench.main(
+        _cli(
+            "--kind",
+            "smoke",
+            "--backend",
+            "stub",
+            "--model",
+            "A=stub-model",
+            "--execute",
+            "--no-sync",
+            "--scratch",
+            str(scratch),
+            "--records",
+            str(records),
+        )
+    )
+
+
+@pytest.mark.parametrize("second_scratch", ["scratch", "fresh"])
+def test_rerunning_a_void_run_takes_the_next_attempt_and_keeps_the_original(tmp_path, second_scratch):
+    records = tmp_path / "records"
+    assert _smoke(tmp_path / "scratch", records) == 0
+    originals = {p.name: p.read_bytes() for p in records.glob("*.json")}
+
+    assert _smoke(tmp_path / second_scratch, records) == 0
+
+    assert all((records / name).read_bytes() == data for name, data in originals.items())
+    ids = [json.loads(x)["run_id"] for x in (records / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(ids) == len(set(ids)) == 4
+    assert sum(run_id.endswith("--a2") for run_id in ids) == 2
+    assert bench.validate_records(records) == []
+
+
+def test_a_cell_with_an_ok_run_is_not_run_again(tmp_path):
+    records = tmp_path / "records"
+    records.mkdir()
+    spec = bench.plan_matrix(bench.list_briefs(), ["A"], "smoke")[0]
+    run_id = bench.make_run_id(spec)
+    done = {"run_id": run_id, "status": "ok", "kind": "smoke", "backend": "claude", "requested_model": "m"}
+    (records / f"{run_id}.json").write_text(json.dumps(done), encoding="utf-8")
+
+    def allocate(**change):
+        return bench.allocate_attempts(
+            [{**spec, **change}],
+            records=records,
+            scratch=tmp_path / "scratch",
+            backends={"A": "claude"},
+            models={"A": "m"},
+        )
+
+    assert allocate() == []
+    # A smoke run never stands in for a measured one.
+    assert [s["attempt"] for s in allocate(kind="measured")] == [2]
+
+
+def test_an_existing_record_is_never_overwritten(tmp_path):
+    records = tmp_path / "records"
+    spec = bench.plan_matrix(bench.list_briefs(), ["A"], "smoke")[1]
+    kwargs = {"backend": "stub", "model": "stub-model", "records": records, "anvil_src": ROOT, "sync": False}
+    bench.run_arm(spec, scratch=tmp_path / "one", **kwargs)
+    ledger = (records / "ledger.jsonl").read_bytes()
+
+    with pytest.raises(FileExistsError):
+        bench.run_arm(spec, scratch=tmp_path / "two", **kwargs)
+
+    assert (records / "ledger.jsonl").read_bytes() == ledger
+
+
+def test_bare_arm_makes_one_authoring_call_even_without_a_document(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, "bare_artifact", lambda workspace: None)
+
+    record = _run(tmp_path, "bare")
+
+    assert len(record["calls"]) == 1
+    assert record["failure_reason"] == "no_artifact"
