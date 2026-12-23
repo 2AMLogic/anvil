@@ -1,0 +1,8 @@
+{
+  "slots": {
+    "A": {"backend": "claude", "vendor": "anthropic", "model": null},
+    "B": {"backend": "codex", "vendor": "openai", "model": null}
+  },
+  "judges": [],
+  "note": "The operator sets each slot's model (the exact ID the CLI reports, not an alias) before the first measured run. The same two slots author both arms. judges lists model judges from at least two vendors, ideally none of them a slot's vendor. The file is part of the frozen protocol fingerprint."
+}

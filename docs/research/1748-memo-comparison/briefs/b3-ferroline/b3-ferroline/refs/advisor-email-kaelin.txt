@@ -1,0 +1,25 @@
+From: B. Kaelin, technical advisor
+To: Product strategy group
+Date: 3 October 2026
+Subject: the one-tenth-the-power slide
+
+Colleagues,
+
+Three things I would want answered before this slide leaves the building.
+
+1. The comparison is against a part nobody designs in any more. Against the
+   H-310 your power advantage is real but much smaller than the slide says.
+
+2. Battery-pack engineers I have worked with care about error over the
+   whole temperature range and about drift over fifteen years. They do not
+   buy on room-temperature accuracy. Your report has one number above 85 C
+   and no drift data.
+
+3. Automotive qualification is a gate, not a feature. AEC-Q100 takes a year
+   or more, and you have one wafer lot from one foundry. Who is the second
+   source?
+
+I am not saying the sensor is bad. I am saying the vehicle claim is several
+steps ahead of the evidence.
+
+B.
