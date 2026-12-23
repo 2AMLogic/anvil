@@ -5,7 +5,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-23T17:55:11Z (snapshot; compare against live labels)_
+_Generated: 2026-12-23T19:47:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -44,13 +44,12 @@ Issues currently being built (`loom:building`).
 - **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
-- **#1748**: Compare an anvil skill with a bare agent on the same briefs
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#1750**: docs(research): add memo skill vs bare agent comparison harness
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -64,7 +63,7 @@ Issues carrying `loom:curated`.
 
 - **#1396**: paper-review: add a reader-flow lens (define-before-use, one name per concept, body order vs intro roadmap, figure proximity) *(curated)* *(held)*
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(curated)* *(held)*
-- **#1748**: Compare an anvil skill with a bare agent on the same briefs *(curated)*
+- **#1748**: Compare an anvil skill with a bare agent on the same briefs *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
@@ -82,9 +81,9 @@ _None._
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 3 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 3 |
 | Architect / Hermit proposals | 0 |
