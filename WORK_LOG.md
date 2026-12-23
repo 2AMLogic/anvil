@@ -17,6 +17,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-23
 
+- **PR #1743**: feat: bump VERSION and collate changelog fragments after the merge, not in the PR
+- **Issue #1708** (closed): Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR
 - **PR #1728**: fix(ip-search): pick the brief grammar by content, not by heading
 - **Issue #1722** (closed): ip-search reads the intake bullet inventory only under a heading containing "Key"
 
