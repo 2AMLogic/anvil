@@ -46,8 +46,12 @@ fails, the review loop is the first part to test removing.
 - One command per agent session, each in a fresh context. The session gets
   `prompts/anvil-driver.md` with the command file and the thread name.
 - The runner, not the model, decides what runs next. After each command it
-  reads the thread from disk, by the state table of the memo skill's own
+  reads the thread from disk, by the states of the memo skill's own
   orchestrator (`commands/memo.md`).
+- A review advances by the skill's decision rule (`anvil/lib/critics.py`), in
+  this order: `Verdict: NO-GO` stops the run; any raised critical flag blocks;
+  the total is held to 35/44; the `Decision:` line counts only when there is
+  no total.
 - Stop: a terminal state, or a safety cap.
 
 | After a command | Next |
@@ -55,11 +59,12 @@ fails, the review loop is the first part to test removing.
 | No version, or version 1 is unfinished | `memo-draft` |
 | Newest version is 2 or later and is unfinished | `memo-revise` |
 | Newest version finished, no review | `memo-review` |
-| Review says `advance: false`, version below the cap of 4 | `memo-revise` |
-| Review says `advance: true`, no pending marker | READY, stop |
-| Review says `advance: true`, pending marker present | HELD, stop |
+| Review does not advance, version below the cap of 4 | `memo-revise` |
+| Review advances, no pending marker | READY, stop |
+| Review advances, pending marker present | HELD, stop |
 | Review says `Verdict: NO-GO` | NO-GO, stop |
-| Review says `advance: false`, version at the cap | BLOCKED, stop |
+| Review does not advance, version at the cap | BLOCKED, stop |
+| `memo-revise` writes no version: `advance: true`, no flags, total under 35 | READY or HELD, stop, recorded as `revise_declined` |
 | Review verdict cannot be parsed | failed |
 
 - Safety caps: 16 calls and 90 minutes per run. A call that exits non-zero

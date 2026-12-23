@@ -58,6 +58,8 @@ TOKEN_KEYS = (
     "prompt_tokens",
 )
 DEFAULT_MAX_ITERATIONS = 4
+# The memo skill advances at 35/44 (``SKILL.md``, "Thresholds").
+MEMO_THRESHOLD = 35
 MAX_CALLS = 16
 MAX_WALL_MINUTES = 90
 CALL_TIMEOUT_MINUTES = 20
@@ -72,7 +74,6 @@ CANARY_TEXT = (
 FROZEN = ("protocol.md", "scoring.md", "models.json", "prompts", "briefs", "run.py", "stub_cli.py")
 INSTRUCTION_NAMES = ("CLAUDE.md", "AGENTS.md")
 TREE_MARKERS = (".claude", ".agents", ".anvil", ".git")
-ANSWER_KEY = "ANSWER_KEY.md"
 LEDGER_FIELDS = (
     "run_id",
     "kind",
@@ -465,12 +466,32 @@ def _producing_phase_done(workspace: Path, slug: str, n: int) -> bool:
     return progress.get("phases", {}).get(phase, {}).get("state") == "done"
 
 
+def _advances(verdict: dict) -> bool | None:
+    """The skill's decision rule for a review that is not NO-GO.
+
+    The order is that of ``anvil/lib/critics.py``: a raised critical flag
+    blocks, then the total is held to the threshold, and the ``Decision:``
+    line counts only when there is no total. ``None`` means undecidable.
+    """
+
+    if verdict["critical_flags"]:
+        return False
+    if verdict["total"] is not None:
+        return verdict["total"] >= MEMO_THRESHOLD
+    return verdict["advance"]
+
+
+def _advanced_terminal(workspace: Path, slug: str, n: int) -> str:
+    return "HELD" if (workspace / f"{slug}.{n}.pending").is_dir() else "READY"
+
+
 def derive_state(workspace: Path, slug: str) -> dict:
     """Where the thread stands and which command runs next.
 
-    This is the recommendation table of the memo skill's own portfolio
-    orchestrator (``commands/memo.md``), read from disk. The runner, not the
-    model, decides when the anvil arm stops.
+    The states are those of the memo skill's portfolio orchestrator
+    (``commands/memo.md``), and a finished review is decided by
+    :func:`_advances`. The runner, not the model, decides when the anvil arm
+    stops.
     """
 
     state = {
@@ -508,15 +529,15 @@ def derive_state(workspace: Path, slug: str) -> dict:
         state["lenient_verdict"] = True
     state["verdict"] = verdict
     # NO-GO comes first: the skill writes no ``Decision:`` line on it.
+    advances = None if verdict["no_go"] else _advances(verdict)
     if verdict["no_go"]:
         state["terminal"] = "NO-GO"
-    elif verdict["advance"] is None:
+    elif advances is None:
         state["next"] = "fail"
         state["problem"] = "unparseable_verdict"
         return state
-    elif verdict["advance"]:
-        pending = workspace / f"{slug}.{n}.pending"
-        state["terminal"] = "HELD" if pending.is_dir() else "READY"
+    elif advances:
+        state["terminal"] = _advanced_terminal(workspace, slug, n)
     elif n >= state["max_iterations"]:
         state["terminal"] = "BLOCKED"
     else:
@@ -958,6 +979,7 @@ def _drive_anvil(context: dict) -> dict:
 
     record, workspace, slug = context["record"], context["workspace"], context["record"]["brief"]
     problem = terminal = None
+    record["revise_declined"] = False
     while True:
         state = derive_state(workspace, slug)
         if state["next"] in ("done", "fail"):
@@ -965,6 +987,20 @@ def _drive_anvil(context: dict) -> dict:
             break
         if not _invoke(context, state["next"], driver_prompt(STEPS[state["next"]], slug, context["bench"])):
             problem = context["cap"] or "cli_error"
+            break
+        # ``memo-revise`` step 4 reads only the ``Decision:`` line and the
+        # flags, so it can decline a revision the total calls for. The shipped
+        # skill stops there, and so does the run.
+        verdict = state["verdict"]
+        if (
+            state["next"] == "revise"
+            and verdict is not None
+            and verdict["advance"]
+            and not verdict["critical_flags"]
+            and versions(workspace, slug) == state["versions"]
+        ):
+            record["revise_declined"] = True
+            terminal = _advanced_terminal(workspace, slug, state["latest"])
             break
     record["trajectory"] = collect_trajectory(workspace, slug)
     record["lenient_verdicts"] = sum(1 for row in record["trajectory"] if row["lenient"])

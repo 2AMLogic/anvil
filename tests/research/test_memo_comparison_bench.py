@@ -320,6 +320,78 @@ def test_verdict_parser_agrees_with_the_skill_own_parsers():
         assert ours["critical_flags"] == len(critics._parse_memo_critical_flags(text))
 
 
+# Verdicts whose ``Total:``, ``Decision:`` and critical flags disagree.
+ADVANCE_UNDER_THRESHOLD = "# Verdict\n\nTotal: 30 / 44\n\nDecision: advance: true\n"
+HOLD_OVER_THRESHOLD = "# Verdict\n\nTotal: 38 / 44\n\nDecision: advance: false\n"
+ADVANCE_WITH_FLAG = AT_THRESHOLD + "\n## Critical flags\n\n- `Fabricated figure`: page 2\n"
+SCORE_TABLE = "| # | Dimension | Weight | Score | Why |\n|---|---|---|---|---|\n| 1 | Thesis | 5 | 4 | ok |\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        UNDER_THRESHOLD,
+        AT_THRESHOLD,
+        CANONICAL_NO_GO_VERDICT_MD,
+        ADVANCE_UNDER_THRESHOLD,
+        HOLD_OVER_THRESHOLD,
+        ADVANCE_WITH_FLAG,
+    ],
+)
+def test_derive_state_agrees_with_the_skill_decision_rule(tmp_path, text):
+    from anvil.lib import critics
+
+    slug = "b1-x"
+    workspace = tmp_path / "ws"
+    _version(workspace, slug, 1)
+    _review(workspace, slug, 1, text)
+    review_dir = workspace / f"{slug}.1.review"
+    (review_dir / "scoring.md").write_text(SCORE_TABLE, encoding="utf-8")
+    (review_dir / "comments.md").write_text("", encoding="utf-8")
+    (review_dir / "_meta.json").write_text(json.dumps({"advance_threshold": 35}), encoding="utf-8")
+
+    skill = critics._adapt_memo_legacy(review_dir).verdict
+    expected = {
+        critics.Verdict.NO_GO: ("done", "NO-GO"),
+        critics.Verdict.ADVANCE: ("done", "READY"),
+        critics.Verdict.REVISE: ("revise", None),
+        critics.Verdict.BLOCK: ("revise", None),
+    }[skill]
+    state = bench.derive_state(workspace, slug)
+    assert (state["next"], state["terminal"]) == expected
+
+
+def test_a_critical_flag_at_the_cap_ends_blocked(tmp_path):
+    slug = "b1-x"
+    workspace = tmp_path / "ws"
+    _version(workspace, slug, 4)
+    _review(workspace, slug, 4, ADVANCE_WITH_FLAG)
+
+    assert bench.derive_state(workspace, slug)["terminal"] == "BLOCKED"
+
+
+def test_a_revise_the_skill_declines_ends_the_run_ready(tmp_path, monkeypatch):
+    """``memo-revise`` step 4 writes nothing on ``advance: true`` with no flags."""
+
+    slug = "b1-x"
+    workspace = tmp_path / "ws"
+    _version(workspace, slug, 1)
+    _review(workspace, slug, 1, ADVANCE_UNDER_THRESHOLD)
+    steps = []
+
+    def declines(context, step, prompt):
+        steps.append(step)
+        return len(steps) < 3
+
+    monkeypatch.setattr(bench, "_invoke", declines)
+    context = {"record": {"brief": slug}, "workspace": workspace, "bench": BENCH, "cap": None}
+    result = bench._drive_anvil(context)
+
+    assert steps == ["revise"]
+    assert (result["outcome"], result["problem"]) == ("READY", None)
+    assert context["record"]["revise_declined"] is True
+
+
 def test_trajectory_keeps_a_no_go_review_that_has_no_score(tmp_path):
     slug = "b1-x"
     workspace = tmp_path / "ws"
