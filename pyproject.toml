@@ -27,7 +27,8 @@
 #
 # Practical consequence: every *detector* dependency below lives under
 # `[project.optional-dependencies]`. The base `[project]` table declares
-# only `pydantic` and `pyyaml`. Consumers opt in to advanced detectors
+# the runtime requirements, including the Markdown parser for legacy critic
+# summaries. Consumers opt in to advanced detectors
 # per-skill via extras:
 #
 #     uv pip install -e .[auto_shrink]    # Marp auto-shrink lint (deck)
@@ -60,7 +61,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anvil"
-version = "0.11.86"
+version = "0.11.109"
 description = "AI-orchestrated artifact creation using the filesystem as the coordination layer."
 readme = "README.md"
 license = { text = "MIT" }
@@ -79,10 +80,9 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 
-# Base install: two runtime Python deps. Anvil's core is otherwise
+# Base install: core runtime dependencies. Anvil's core is otherwise
 # subprocess-only (marp, mmdc, pdftoppm, pdfjam, pandoc are all CLI
-# binaries). Both base deps are load-bearing for `anvil/lib/__init__.py`'s
-# import chain (not opt-in detectors):
+# binaries).
 #   - `pydantic` is the schema library that `anvil/lib/review_schema.py`
 #     and downstream modules (`critics`, `rubric`, `cite`, `vision`,
 #     `convergence`) depend on.
@@ -92,10 +92,12 @@ classifiers = [
 #     `discover_venue_rubric`, `from anvil.lib import ...` transitively
 #     requires yaml at import time — same shape as the pydantic
 #     exception. See issue #231 for the canary reproducer.
+#   - `markdown-it-py` identifies Markdown blocks in legacy critic summaries.
 # See the header comment above for the broader philosophy.
 dependencies = [
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
+    "markdown-it-py>=4.0.0",
 ]
 
 # Opt-in extras. Each one corresponds to a single advanced check that needs
@@ -151,16 +153,6 @@ image_lint = [
 # see #744.
 deck_imagegen = [
     "Pillow>=13.0.0",
-]
-# Memo HTML-to-PDF render chain (preferred engine).
-# weasyprint 69.0 is not compatible with Python 3.14 (CSS module import fails).
-# Use xelatex as the fallback engine on Python 3.14+ until weasyprint ships
-# Python 3.14 support. See issue #306 for the canary reproducer.
-html = [
-    # >=70.0: CVE-2025-68616 / GHSA-983w-rhvv-gwmv (redirect bypasses a custom
-    # url_fetcher) is fixed in 68.0; 70.0 is the version verified with
-    # anvil/lib/memo/styles.css.
-    "weasyprint>=70.0; python_version < '3.14'",
 ]
 # Test-time dev deps. Not required for any shipped skill; install for
 # running the test suite locally.

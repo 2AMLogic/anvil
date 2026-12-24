@@ -36,7 +36,7 @@
 #       --list              Print each installed version and its channel(s)
 #       --prune             Remove every version tree no channel points at
 #     --dry-run prints the planned tree / channel move / prune list and
-#     writes nothing; --no-sync skips the host .venv (pydantic + pyyaml via uv).
+#     writes nothing; --no-sync skips the host .venv (core dependencies via uv).
 #   --link[=<channel>] Linked-install consumer mode (issue #1562; INSTALLER-
 #                     CONTRACT L3-L8): commit a fixed set of directory
 #                     symlinks into <target-repo> that resolve Anvil through
@@ -89,7 +89,7 @@
 #     anvil/lib/                       Framework Python (was .anvil/lib/ pre-#230).
 #     anvil/skills/<name>/lib/         Skill-side Python.
 #   .anvil/pyproject.toml              Generated uv project descriptor. Declares
-#                                      pydantic + pyyaml as base deps so a
+#                                      the core dependencies so a
 #                                      `uv sync --project .anvil` from the
 #                                      consumer root pulls the framework's
 #                                      runtime dependencies without referencing
@@ -1845,7 +1845,7 @@ SIDECAR_EOF
 
 # Write the consumer-side pyproject.toml that turns <target>/.anvil/ into
 # a uv-runnable Python project. Issue #230 — the file declares the same
-# base deps as the source repo (pydantic + pyyaml) and points
+# base deps as the source repo and points
 # setuptools.packages.find at the in-tree `anvil/` directory (the
 # importable mirror written by Stage 5 + Stage 7).
 #
@@ -1894,8 +1894,7 @@ description = "AI-orchestrated artifact creation using the filesystem as the coo
 requires-python = ">=3.11"
 license = { text = "MIT" }
 
-# Base deps: load-bearing for \`anvil/lib/__init__.py\`'s import chain.
-# Mirrors the source repo's \`[project] dependencies\` so a consumer-side
+# Runtime dependencies mirror the source repo's \`[project] dependencies\` so a consumer-side
 # \`uv sync --project .anvil\` produces a working framework runtime without
 # manual \`uv add\` steps.
 #   - \`pydantic\` is consumed by \`anvil/lib/review_schema.py\` and the
@@ -1905,9 +1904,11 @@ license = { text = "MIT" }
 #     \`import yaml\`; the rubric loader uses \`yaml.safe_load\`). Both are
 #     transitively required by \`from anvil.lib import ...\` — see issue
 #     #231 for the canary reproducer.
+#   - \`markdown-it-py\` parses Markdown blocks in legacy critic summaries.
 dependencies = [
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
+    "markdown-it-py>=4.0.0",
 ]
 
 # Opt-in extras mirrored from the source repo. Each one corresponds to a
@@ -2121,6 +2122,7 @@ license = { text = "MIT" }
 dependencies = [
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
+    "markdown-it-py>=4.0.0",
 ]
 
 [project.optional-dependencies]
@@ -2998,7 +3000,7 @@ link_consumer_pyproject_text() {
 # installer with --link rather than hand-editing this file.
 #
 # The project is deliberately empty: `uv run --project .anvil ...` finds the
-# channel's ready-made `.venv` (pydantic + pyyaml, `anvil` resolved through
+# channel's ready-made `.venv` (core dependencies, `anvil` resolved through
 # its anvil.pth), so every documented invocation works unchanged and writes
 # nothing under the link root. `version = "0.0.0"` is a placeholder, not the
 # Anvil version -- this file must not state a version, or it would change per
@@ -4434,7 +4436,7 @@ do_action "write Anvil guide to .anvil/CLAUDE.md" \
 # not hand-edit it — the installer overwrites in-place).
 info "Stage 8.5: write consumer-side pyproject.toml"
 CONSUMER_PYPROJECT="$TARGET/.anvil/pyproject.toml"
-do_action "write $CONSUMER_PYPROJECT (declares pydantic + pyyaml; anvil/ package)" \
+do_action "write $CONSUMER_PYPROJECT (declares core dependencies; anvil/ package)" \
   write_consumer_pyproject "$CONSUMER_PYPROJECT" "$ANVIL_VERSION"
 
 # ----- Stage 8.6: write .anvil/.gitignore (issue #674) ----------------------
@@ -4698,7 +4700,7 @@ check_renderer_deps || DEPS_MISSING=$?
 # ----- Stage 10.5: uv sync (issue #230) -------------------------------------
 # Pull the framework's runtime Python deps into a venv rooted at
 # <target>/.anvil/. The pyproject.toml written in Stage 8.5 declares
-# pydantic + pyyaml as base deps; `uv sync --project .anvil` materializes
+# the core dependencies; `uv sync --project .anvil` materializes
 # them so `uv run --project .anvil python -c "from anvil.lib.render_gate
 # import gate"` works from the consumer root with no follow-up `uv add`.
 #
@@ -4717,18 +4719,13 @@ if [[ "$NO_SYNC" == true ]]; then
 elif [[ "$DRY_RUN" == true ]]; then
   echo "  [dry-run] uv sync --project $TARGET/.anvil"
 elif ! command -v uv >/dev/null 2>&1; then
-  warn "uv not on PATH — skipping post-install sync"
-  echo "         Install uv (https://docs.astral.sh/uv/) and run:"
-  echo "             uv sync --project $TARGET/.anvil"
-  echo "         to materialize the consumer-side venv."
+  warn "uv not on PATH — install uv (https://docs.astral.sh/uv/) and run 'uv sync --project .anvil' from the consumer root."
 else
   info "running uv sync --project $TARGET/.anvil"
   if uv sync --project "$TARGET/.anvil"; then
     ok "consumer venv synced ($TARGET/.anvil/.venv)"
   else
-    warn "uv sync exited non-zero — consumer venv may be incomplete"
-    echo "         Re-run manually to see the full error output:"
-    echo "             uv sync --project $TARGET/.anvil"
+    warn "uv sync exited non-zero — consumer venv may be incomplete. Run 'uv sync --project .anvil' from the consumer root to retry."
   fi
 fi
 

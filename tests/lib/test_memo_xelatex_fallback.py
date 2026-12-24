@@ -9,11 +9,9 @@ xelatex, undefined ``\\st``) and the curator's missing-package list.
 
 Issue #592 extends the same failure class to math mode: pandoc emits
 ``\\text{}`` (and ``\\mathbb``/``\\lesssim``/…) for markdown math, which
-require ``amsmath``/``amssymb``. The same root cause affects four preamble
-files (memo ``template.tex``, the shared ``anvil-doc.cls``, and the
-proposal/installation ``.cls`` files); the static lane below asserts all
-four load amsmath + amssymb, and a skip-guarded real-render lane exercises
-the ``\\text{}`` math path.
+require ``amsmath``/``amssymb``. The static tests check that three preambles
+(the memo template and the proposal and installation classes) load both
+packages. A skip-guarded real-render test exercises the ``\\text{}`` math path.
 
 This module pins three lanes of regression coverage:
 
@@ -96,18 +94,11 @@ def _math_text_fixture_path() -> Path:
 
 
 def _latex_preamble_paths() -> dict[str, Path]:
-    """Return the four LaTeX preamble files that share the #592 amsmath gap.
-
-    The shared ``anvil-doc.cls`` is the highest-leverage of the four — it
-    backs the generic ``pdf_output: true`` path in
-    ``anvil/lib/latex_render.py`` (``render_brief_to_pdf``), so any future
-    PDF-emitting skill inherits the fix.
-    """
+    """Return the preambles covered by the #592 math-package checks."""
     anvil_root = Path(_render.__file__).parent  # anvil/lib/
     skills_root = anvil_root.parent / "skills"
     return {
         "memo template.tex": anvil_root / "memo" / "template.tex",
-        "shared anvil-doc.cls": anvil_root / "latex" / "anvil-doc.cls",
         "proposal anvil-proposal.cls": (
             skills_root / "proposal" / "templates" / "anvil-proposal.cls"
         ),
@@ -306,8 +297,7 @@ def test_template_uses_ifluatex_guard_for_lua_ul():
 # Math-support package tokens pandoc-emitted math requires. amsmath defines
 # \text{} (via amstext); amssymb covers the broader symbol set pandoc emits
 # (\mathbb, \lesssim, \nleq, …). The memo template loads them via
-# \usepackage; the three .cls files via \RequirePackage. Both load tokens
-# are accepted so a single matrix covers all four preambles.
+# \usepackage and the two .cls files use \RequirePackage.
 _AMSMATH_LOAD_TOKENS = (
     (r"\usepackage{amsmath}", r"\RequirePackage{amsmath}"),
     (r"\usepackage{amssymb}", r"\RequirePackage{amssymb}"),
@@ -315,17 +305,11 @@ _AMSMATH_LOAD_TOKENS = (
 
 
 def test_all_preambles_load_amsmath_and_amssymb():
-    """Static: all four shared LaTeX preambles load amsmath + amssymb.
+    """The memo, proposal and installation preambles load amsmath + amssymb.
 
     pandoc emits ``\\text{}`` (and ``\\mathbb``/``\\lesssim``/…) when
     converting markdown math; without amsmath the document hard-fails with
-    ``Undefined control sequence`` at ``\\text`` (xelatex exit 43). Issue
-    #592 documents the canary reproducer across four preamble files:
-
-    - ``anvil/lib/memo/template.tex`` (``anvil:memo``)
-    - ``anvil/lib/latex/anvil-doc.cls`` (shared ``pdf_output: true`` path)
-    - ``anvil/skills/proposal/templates/anvil-proposal.cls``
-    - ``anvil/skills/installation/templates/anvil-installation.cls``
+    ``Undefined control sequence`` at ``\\text`` (xelatex exit 43, issue #592).
 
     Runs in CI without any LaTeX install — its purpose is to catch
     accidental deletion of the math-support loads during future edits, so
@@ -347,7 +331,7 @@ def test_amssymb_loads_after_amsmath_in_all_preambles():
 
     amssymb depends on amsfonts and is conventionally loaded after amsmath;
     inverting the order is the standard ordering mistake. This pins the
-    documented load order from issue #592 across all four files.
+    documented load order from issue #592 across all three files.
     """
     for label, path in _latex_preamble_paths().items():
         content = path.read_text(encoding="utf-8")

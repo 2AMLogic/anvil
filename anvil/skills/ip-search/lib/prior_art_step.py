@@ -74,6 +74,7 @@ from .orchestrate import (
     DEFAULT_MIN_SCORE,
     SearchRun,
 )
+from .orchestrate import relaxation_warnings as _relaxation_warnings
 from .orchestrate import run as _default_runner
 
 #: The per-thread config file the ip skills already read for
@@ -544,6 +545,7 @@ def run_step(
             result.written = list(search.written)
             result.preserved = list(search.skipped)
             result.warnings.extend(search.warnings)
+            result.warnings.extend(_relaxation_warnings(search))
             result.state = {
                 "ok": STATE_OK,
                 "degraded": STATE_DEGRADED,

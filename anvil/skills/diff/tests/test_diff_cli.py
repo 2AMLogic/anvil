@@ -201,6 +201,107 @@ class TestCliVersionsMode(unittest.TestCase):
             self.assertIn("Tightened", out)
             self.assertIn("revised", out)
 
+    def test_versions_mode_explicit_from_renders_named_and_pinned_panes(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            bodies = {
+                1: "The cat sat.\n",
+                2: "The cat sat calmly.\n",
+                3: "The cat sat loudly.\n",
+            }
+            for n, body in bodies.items():
+                version_dir = thread_dir / f"acme.{n}"
+                version_dir.mkdir()
+                (version_dir / "acme.md").write_text(body, encoding="utf-8")
+            os.symlink("acme.2", thread_dir / "acme.latest")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "versions",
+                        td,
+                        "acme",
+                        "--from",
+                        "1",
+                        "--no-review-overlay",
+                        "--no-serve",
+                        "--lint",
+                        "none",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("<h2>acme.1</h2>", out)
+            self.assertIn("<h2>acme.latest</h2>", out)
+            self.assertIn("calmly", out)
+            self.assertNotIn("loudly", out)
+
+    def test_versions_mode_diffs_deck_source_not_larger_speaker_notes(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            notes = "ZZSPEAKERNOTE token that dwarfs the slide source.\n" * 40
+            for n, heading in ((1, "North"), (2, "South")):
+                version_dir = thread_dir / f"pitch.{n}"
+                version_dir.mkdir()
+                (version_dir / "deck.md").write_text(
+                    f"---\nmarp: true\n---\n\n# {heading}\n", encoding="utf-8"
+                )
+                (version_dir / "speaker-notes.md").write_text(notes, encoding="utf-8")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "versions",
+                        str(thread_dir),
+                        "pitch",
+                        "--no-serve",
+                        "--lint",
+                        "none",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("North", out)
+            self.assertIn("South", out)
+            self.assertNotIn("ZZSPEAKERNOTE", out)
+
+    def test_versions_mode_diffs_deck_source_not_larger_changelog(self) -> None:
+        with TemporaryDirectory() as td:
+            thread_dir = Path(td)
+            changelog = "ZZCHANGELOG token that dwarfs the slide source.\n" * 40
+            for n, heading in ((1, "North"), (2, "South")):
+                version_dir = thread_dir / f"talk.{n}"
+                version_dir.mkdir()
+                (version_dir / "deck.md").write_text(
+                    f"---\nmarp: true\n---\n\n# {heading}\n", encoding="utf-8"
+                )
+                (version_dir / "changelog.md").write_text(changelog, encoding="utf-8")
+                notes_dir = version_dir / "notes"
+                notes_dir.mkdir()
+                (notes_dir / "slide-1.md").write_text(
+                    "Long notes.\n" * 40, encoding="utf-8"
+                )
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "versions",
+                        str(thread_dir),
+                        "talk",
+                        "--no-serve",
+                        "--lint",
+                        "none",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("North", out)
+            self.assertIn("South", out)
+            self.assertNotIn("ZZCHANGELOG", out)
+
     def test_versions_mode_missing_thread_exits_nonzero(self) -> None:
         with TemporaryDirectory() as td:
             buf_out, buf_err = io.StringIO(), io.StringIO()
@@ -1315,6 +1416,133 @@ class TestCliVersionsModeTexIncludes(unittest.TestCase):
             page,
         )
         self.assertNotIn(self.IDENTICAL, page)
+
+    def _versions_with_appendix(
+        self, thread_dir: Path, words: tuple = ("provisional", "confirmed")
+    ) -> None:
+        """``acme.1`` and ``acme.2``: each master includes an identical
+        background section, the results section and an identical appendix."""
+
+        for n, word in enumerate(words, start=1):
+            version_dir = thread_dir / f"acme.{n}"
+            _write_tex(
+                version_dir / "main.tex",
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "\\input{sections/background}\n"
+                "\\input{sections/results}\n"
+                "\\input{sections/appendix}\n"
+                "\\end{document}\n",
+            )
+            _write_tex(version_dir / "sections/background.tex", "Background.\n")
+            _write_tex(version_dir / "sections/results.tex", self._results(word))
+            _write_tex(version_dir / "sections/appendix.tex", "Extra data.\n")
+
+    def _page_without(self, thread_dir: Path, child: Path, method: str) -> str:
+        """The page rendered while ``Path.<method>`` refuses ``child``."""
+        from unittest import mock
+
+        original = getattr(Path, method)
+
+        def deny_child(path, *args, **kwargs):
+            if path == child:
+                raise PermissionError(str(child))
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, method, deny_child):
+            return self._page(thread_dir)
+
+    def test_unreadable_section_is_unavailable_on_its_side(self) -> None:
+        """Both versions include the appendix, so it is neither added nor
+        removed; only the results edit counts as a change."""
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            self._versions_with_appendix(thread)
+            for n, side in ((1, "before"), (2, "after")):
+                child = thread / f"acme.{n}" / "sections" / "appendix.tex"
+                for method in ("stat", "open"):
+                    with self.subTest(side=side, method=method):
+                        page = self._page_without(thread, child, method)
+                        appendix = self._file_block(page, "sections/appendix.tex")
+                        self.assertIn(
+                            f'<span class="status">unavailable {side}</span>', appendix
+                        )
+                        left_pane, right_pane = appendix.split('pane-left">')[1].split(
+                            'pane-right">'
+                        )
+                        panes = {"before": left_pane, "after": right_pane}
+                        other = "after" if side == "before" else "before"
+                        unread, read = panes[side], panes[other]
+                        self.assertIn("could not be read on this side", unread)
+                        self.assertNotIn("Extra data", unread)
+                        self.assertIn("Extra data", read)
+                        self.assertNotIn("<ins>", read)
+                        self.assertNotIn("<del>", read)
+                        self.assertNotIn("not present on this side", page)
+                        self.assertIn(f"Sources not compared ({side})", page)
+                        self.assertNotIn(f"Sources not compared ({other})", page)
+                        self.assertIn(
+                            "3 files compared, 1 changed, 1 unavailable"
+                            " — comparison incomplete",
+                            page,
+                        )
+                        self.assertNotIn(self.IDENTICAL, page)
+                        results = self._file_block(page, "sections/results.tex")
+                        self.assertIn("<del>provisional.</del>", results)
+                        self.assertIn("<ins>confirmed.</ins>", results)
+
+    def test_unreadable_section_keeps_an_otherwise_identical_comparison_incomplete(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            self._versions_with_appendix(thread, words=("alike", "alike"))
+            child = thread / "acme.1" / "sections" / "appendix.tex"
+            page = self._page_without(thread, child, "open")
+
+        self.assertNotIn("<del>", page)
+        self.assertIn(
+            "no differences in the files that could be compared"
+            " · 3 files compared, 1 unavailable — comparison incomplete",
+            page,
+        )
+        self.assertIn(
+            '<h2 class="file">sections/appendix.tex'
+            '<span class="status">unavailable before</span></h2>',
+            page,
+        )
+
+    def test_one_sided_sections_beside_an_unreadable_one_are_added_and_removed(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as td:
+            thread = Path(td)
+            self._versions_with_appendix(thread)
+            for n, name in ((1, "retired"), (2, "fresh")):
+                version = thread / f"acme.{n}"
+                _write_tex(
+                    version / "main.tex",
+                    (self.MASTER % name).replace(
+                        "\\end{document}", "\\input{sections/appendix}\n\\end{document}"
+                    ),
+                )
+                _write_tex(version / "sections" / f"{name}.tex", f"{name.title()}.\n")
+            child = thread / "acme.1" / "sections" / "appendix.tex"
+            page = self._page_without(thread, child, "open")
+
+        retired = self._file_block(page, "sections/retired.tex")
+        self.assertIn('<span class="status">removed</span>', retired)
+        self.assertRegex(retired.split('pane-left">')[1], r"<del>[^<]*Retired")
+        fresh = self._file_block(page, "sections/fresh.tex")
+        self.assertIn('<span class="status">added</span>', fresh)
+        self.assertRegex(fresh.split('pane-right">')[1], r"<ins>[^<]*Fresh")
+        self.assertIn(
+            '<span class="status">unavailable before</span>',
+            self._file_block(page, "sections/appendix.tex"),
+        )
+        self.assertIn(
+            "3 files compared, 3 changed, 1 unavailable — comparison incomplete", page
+        )
 
     def test_review_notes_still_render_for_a_tex_comparison(self) -> None:
         with TemporaryDirectory() as td:

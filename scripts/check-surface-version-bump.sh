@@ -1,54 +1,64 @@
 #!/usr/bin/env bash
-# check-surface-version-bump.sh - Fail a PR that changes Anvil's installed
-# (consumer-visible) surface without either bumping VERSION or declaring an
-# explicit no-surface-change marker (issue #1152).
+# check-surface-version-bump.sh - The PR-side half of Anvil's installed-surface
+# VERSION discipline (issues #1152, #1708): a PR must leave the version alone,
+# and this reports whether the post-merge writer will bump it for the PR.
 #
-# Why this exists: `scripts/install-anvil.sh` copies Anvil's skills, framework
-# lib, templates, roles, and agents into every consumer's `.anvil/` +
-# `.claude/` + `.agents/` trees at install time -- and NOTHING refreshes those
+# Why VERSION matters: `scripts/install-anvil.sh` copies Anvil's skills,
+# framework lib, templates, roles, and agents into every consumer's `.anvil/` +
+# `.claude/` + `.agents/` trees at install time, and NOTHING refreshes those
 # copies afterwards short of re-running the installer or
 # `.anvil/scripts/resync-installed.sh` (#894). The only mechanical signal a
 # consumer has that its installed copies are behind is a VERSION comparison:
 # `install-anvil.sh` reads `VERSION` at install time and records it in
 # `.anvil/install-metadata.json`, and every downstream "am I current?" check
-# (`/repo:update-tools`, fleet drift tooling) diffs against it.
+# (`/repo:update-tools`, fleet drift tooling) diffs against it. So every change
+# to the installed surface must move VERSION (#1152).
 #
-# If a PR changes the installed surface without bumping VERSION, that signal
-# silently lies. That is exactly the state this repo was in when #1152 was
-# filed: `VERSION` read `0.11.0` while `main` was 61 commits past the `v0.11.0`
-# tag, so every consumer reported "current" for changes it did not have. This
-# is the same failure loom fixed with its `defaults/` gate (loom#5874), and the
-# model this script copies: **VERSION on `main` is the release.** Tags and
-# GitHub Releases stay manual and occasional; this gate says nothing about them.
+# Why the PR no longer moves it (#1708): VERSION is one monotonic number, so two
+# open PRs that both bumped it chose the same value, and whichever merged second
+# had to be rebased, re-bumped and re-reviewed. PR #1685 lost five Doctor ->
+# Judge cycles that way with no code finding after the first. The bump now
+# happens once, on `main`, after the merge: `scripts/post-merge-release.sh`
+# (run by `.github/workflows/post-merge-release.yml`) bumps VERSION for every
+# merged change to the watched surface that does not carry the marker below.
+# Nothing a PR writes can collide with a sibling's, so this check's verdict
+# depends on the PR's own diff alone and does not go stale when `main` moves.
 #
-# Why this is a NEW script rather than a call into the vendored
-# `.loom/scripts/check-defaults-version-bump.sh`: that script hardcodes
-# `defaults/` (loom's own installed-surface concept, which this repo does not
-# have), and it is a vendored copy refreshed wholesale by
-# `.loom/scripts/resync-installed.sh` -- an edit there survives until the next
-# resync and then vanishes, the same reasoning CLAUDE.md already documents for
-# the changelog-discipline and gh-since sections. Once
-# `rjwalters/loom#6480` lands (watched paths as an argument), this script can
-# become a thin wrapper over the vendored one; the CLI contract below is
-# deliberately compatible with it so that swap is mechanical.
+# What this script checks: the PR's own diff, from merge-base(--base, --head)
+# to --head, must not change the version VALUE in any version-bearing file
+# (VERSION, CLAUDE.md, pyproject.toml, README.md -- the set
+# `scripts/version.sh` manages). Values are compared, not files, so an
+# unrelated edit to CLAUDE.md or README.md passes. It then reports, without
+# failing, what the writer will do: no surface change, a bump, or no bump
+# because the marker is present.
 #
-# This is deliberately NOT trying to force version inflation on every doc typo
-# or test-only edit: an explicit marker lets an author declare "this change
-# does not alter installed behavior" without a bump.
+# Why an anvil-owned script rather than the vendored
+# `.loom/scripts/check-defaults-version-bump.sh`: that script hardcodes loom's
+# `defaults/` tree and loom's version-bearing files, and it is a vendored copy
+# refreshed wholesale by `.loom/scripts/resync-installed.sh` -- an edit there
+# survives until the next resync and then vanishes. Its `--forbid-bump` mode
+# (loom#7743) is the model for the check above.
 #
 # Usage:
-#   check-surface-version-bump.sh --base <ref> [--head <ref>] [--tip <ref>]
+#   check-surface-version-bump.sh --base <ref> [--head <ref>]
 #     --base <ref>   Required base-branch ref (CI: its tip at event time).
 #                    Diffs start at its merge base with --head when available,
 #                    otherwise at the supplied ref.
 #     --head <ref>   Git ref/sha to diff TO. Defaults to HEAD.
-#     --tip <ref>    The base branch's CURRENT tip (CI: origin/<base_ref>).
-#                    Optional; see "Concurrent bumps" below.
+#     --tip <ref>    Accepted and ignored. It compared a PR's bumped VERSION
+#                    with the base branch's tip (#1508); a PR carries no VERSION
+#                    any more, so there is nothing to compare.
+#   check-surface-version-bump.sh --classify --base <ref> [--head <ref>]
+#                    Print exactly one word and exit 0, skipping the version
+#                    check: `none` (no surface change), `exempt` (surface
+#                    change with the marker) or `bump` (surface change the
+#                    writer must bump for). scripts/post-merge-release.sh calls
+#                    this per merged commit, so the PR-time report and the
+#                    post-merge decision are the same code.
 #   check-surface-version-bump.sh --pr <number> [--repo <owner/repo>] [--remote <name>]
-#                    Merge-time re-check (#1540): resolve one PR's live
+#                    Champion's pre-merge check (#1540): resolve one PR's live
 #                    metadata, fetch its head and the base branch fresh, and
-#                    run the same gate against the base branch's tip right now.
-#                    See "Merge-time re-check (--pr)" below.
+#                    run the same check. See "Pre-merge check (--pr)" below.
 #     --repo <owner/repo>   Only with --pr. Defaults to $LOOM_REPO, then to
 #                    `gh repo view --json nameWithOwner`.
 #     --remote <name>       Only with --pr. The git remote to fetch from
@@ -56,54 +66,38 @@
 #   check-surface-version-bump.sh --list-paths   # print the watched surface
 #   check-surface-version-bump.sh --help
 #
-# No-surface-change marker: a PR whose body OR whose HEAD-reachable commit
-# messages (between --base and --head) contain the literal string
+# No-surface-change marker: a change to the watched surface that does not alter
+# installed behavior (a comment, a skill-local test-only edit, a typo fix)
+# declares it with the literal string
 #     <!-- loom:no-surface-change -->
-# is exempt even when the surface changed and VERSION did not. Pass the PR body
-# via the PR_BODY environment variable (GitHub Actions:
-# `env: PR_BODY: ${{ github.event.pull_request.body }}`); the commit-message
-# path needs no extra plumbing beyond --base/--head.
+# in the PR body or in a commit message on the PR. The writer then skips the
+# bump for that merge. Pass the PR body via the PR_BODY environment variable
+# (GitHub Actions: `env: PR_BODY: ${{ github.event.pull_request.body }}`); the
+# commit-message path needs no extra plumbing beyond --base/--head.
 #
-# Concurrent bumps (--tip, #1508): the merge-base diff shows whether the PR
-# bumped VERSION. The merge must also advance VERSION relative to main.
-# When a sibling PR bumps VERSION on main after this PR branched, both
-# can land on the same number and both pass --base alone -- the second merge
-# then adds installed surface with no net VERSION change. --tip is NOT a
-# replacement for --base (a direct diff against the tip would count main's own
-# surface changes as the PR's); it adds one extra check: when the surface
-# changed and VERSION was bumped (not exempted by the marker), the head's
-# VERSION must be strictly greater than the tip's (compared with `sort -V`).
-# Known limit: this narrows the race to the time the gate last ran. A sibling
-# can still bump between the last run and the merge; --pr below re-runs the
-# check at merge time instead of closing it.
-#
-# Merge-time re-check (--pr, #1540): the CI gate ran when the PR head was
-# pushed; a sibling can bump VERSION on the base branch afterwards, so by merge
-# time a green check is minutes stale. --pr re-evaluates one PR against the base
-# branch AS IT IS NOW. One uncached REST call (`gh api
-# repos/<owner/repo>/pulls/<N>`, never a cached read) supplies base.ref,
-# head.sha and the body; PR_BODY is then taken from that live body, overriding
-# the environment. `git fetch` refreshes <remote>/<base_ref>
-# (refs/heads/<base_ref>:refs/remotes/<remote>/<base_ref>) and pulls
-# refs/pull/<N>/head; if the fetched head is not the API's head.sha the PR moved
-# mid-check and nothing is evaluated (exit 2). --tip is the commit SHA from
-# refs/remotes/<remote>/<base_ref> immediately after the base fetch. --base is
-# the merge-base of that same commit and head.sha. GH_BIN names the gh
+# Pre-merge check (--pr, #1540): a sibling merge can no longer invalidate a PR,
+# but a PR opened under the old convention can still carry a hand-written bump
+# behind a green check that predates this script. --pr evaluates one PR as it
+# is NOW. One uncached REST call (`gh api repos/<owner/repo>/pulls/<N>`, never
+# a cached read) supplies base.ref, head.sha and the body; PR_BODY is then taken
+# from that live body, overriding the environment. `git fetch` refreshes
+# <remote>/<base_ref> (refs/heads/<base_ref>:refs/remotes/<remote>/<base_ref>)
+# and pulls refs/pull/<N>/head; if the fetched head is not the API's head.sha
+# the PR moved mid-check and nothing is evaluated (exit 2). --base is the
+# merge-base of the fetched base tip and head.sha. GH_BIN names the gh
 # executable (default: gh; tests point it at a stub). Without --pr the script
 # makes no gh call and no fetch.
 #
 # Exit codes:
-#   0 - nothing on the watched surface changed in the diff, OR VERSION was also
-#       changed (and, given --tip, is newer than the tip's), OR the
-#       no-surface-change marker is present.
-#   1 - the surface changed, VERSION was not bumped (or, given --tip, is not
-#       newer than the tip's), and no marker is present.
-#   2 - bad usage (missing/invalid --base, --head or --tip, or a VERSION file
-#       that cannot be read for the --tip comparison). In --pr mode also: a
+#   0 - the PR's own diff leaves every version value alone. (--classify: always
+#       0 once the refs resolve.)
+#   1 - the PR's own diff changes a version value. The message names each file
+#       and prints the command that puts the branch back.
+#   2 - bad usage (missing/invalid --base or --head). In --pr mode also: a
 #       non-numeric --pr, --pr combined with --base/--head/--tip, no gh, a
 #       failed API call, a failed fetch, a PR head that moved mid-check, or an
 #       unresolvable merge-base. A 2 is "could not evaluate", never a verdict:
-#       retry, do not treat it as a bump defect.
+#       retry, do not treat it as a version defect.
 
 set -euo pipefail
 
@@ -133,9 +127,20 @@ SURFACE_PATHS=(
   "scripts/resync-installed.sh"
 )
 
+# The version-bearing files, and the same set scripts/version.sh manages
+# (`version.sh list`). Kept as a literal copy so this script stays
+# self-contained; tests/scripts/test_check_surface_version_bump.py pins the two
+# lists equal.
+VERSION_FILES=(
+  "VERSION"
+  "CLAUDE.md"
+  "pyproject.toml"
+  "README.md"
+)
+
 BASE=""
 HEAD="HEAD"
-TIP=""
+CLASSIFY=0
 PR=""
 REPO=""
 REMOTE="origin"
@@ -164,8 +169,12 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --tip)
-      TIP="${2:-}"
-      shift 2
+      echo "check-surface-version-bump: note: --tip is ignored (#1708): a PR no longer carries a VERSION to compare with the base branch." >&2
+      shift 2 || shift
+      ;;
+    --classify)
+      CLASSIFY=1
+      shift
       ;;
     --pr)
       PR="${2:-}"
@@ -240,7 +249,7 @@ if [[ "$PR_MODE" -eq 1 ]]; then
     echo "check-surface-version-bump: could not fetch refs/heads/${BASE_REF} from remote '${REMOTE}'. Retry; this is not a VERSION defect." >&2
     exit 2
   fi
-  if ! TIP="$(git show-ref --verify --hash "$BASE_TRACKING_REF")"; then
+  if ! BASE_TIP="$(git show-ref --verify --hash "$BASE_TRACKING_REF")"; then
     echo "check-surface-version-bump: could not resolve fetched base ref '$BASE_TRACKING_REF' for PR #${PR}." >&2
     exit 2
   fi
@@ -255,8 +264,8 @@ if [[ "$PR_MODE" -eq 1 ]]; then
     echo "check-surface-version-bump: PR #${PR} head moved mid-check (API reported ${API_HEAD_SHA}, fetch returned '${FETCHED_HEAD:-nothing}'); not evaluating a head the API did not describe. Retry." >&2
     exit 2
   fi
-  if ! BASE="$(git merge-base "$TIP" "$API_HEAD_SHA")"; then
-    echo "check-surface-version-bump: could not compute the merge-base of ${BASE_TRACKING_REF} (${TIP}) and PR #${PR} head ${API_HEAD_SHA} (unrelated histories?). Retry; this is not a VERSION defect." >&2
+  if ! BASE="$(git merge-base "$BASE_TIP" "$API_HEAD_SHA")"; then
+    echo "check-surface-version-bump: could not compute the merge-base of ${BASE_TRACKING_REF} (${BASE_TIP}) and PR #${PR} head ${API_HEAD_SHA} (unrelated histories?). Retry; this is not a VERSION defect." >&2
     exit 2
   fi
   HEAD="$API_HEAD_SHA"
@@ -277,11 +286,6 @@ if ! git rev-parse --verify --quiet "${HEAD}^{commit}" >/dev/null; then
   exit 2
 fi
 
-if [[ -n "$TIP" ]] && ! git rev-parse --verify --quiet "${TIP}^{commit}" >/dev/null; then
-  echo "check-surface-version-bump: tip ref '$TIP' not found (not fetched?)." >&2
-  exit 2
-fi
-
 # Exclude changes that landed only on the base branch after the PR branched.
 # --pr already resolved the merge base above. Explicit refs can come from a
 # shallow checkout or unrelated histories, so keep the direct diff as fallback.
@@ -289,73 +293,104 @@ DIFF_BASE="$BASE"
 if [[ "$PR_MODE" -eq 0 ]]; then
   DIFF_BASE="$(git merge-base "$BASE" "$HEAD")" || DIFF_BASE="$BASE"
 fi
+
+# --- 1. the PR must not change a version value -------------------------------
+
+# Print the version a version-bearing file carries at a ref, or nothing when the
+# file or its version line is absent there. The patterns mirror
+# scripts/version.sh's get_version_from_file(). `grep -m 1` reads a here-string,
+# so no writer is left blocked on a closed pipe under pipefail (#1577).
+version_at() {
+  local ref="$1" file="$2" content line=""
+  content="$(git show "${ref}:${file}" 2>/dev/null)" || return 0
+  case "$file" in
+    VERSION)
+      line="$(grep -m 1 -E '^[0-9]+\.[0-9]+\.[0-9]+[[:space:]]*$' <<<"$content" || true)"
+      ;;
+    CLAUDE.md)
+      line="$(grep -m 1 -oE 'Anvil Version\*\*: [0-9]+\.[0-9]+\.[0-9]+' <<<"$content" || true)"
+      ;;
+    pyproject.toml)
+      line="$(grep -m 1 -E '^version = "[0-9]+\.[0-9]+\.[0-9]+"$' <<<"$content" || true)"
+      ;;
+    README.md)
+      line="$(grep -m 1 -oE '\*\*Status:\*\* v[0-9]+\.[0-9]+\.[0-9]+' <<<"$content" || true)"
+      ;;
+  esac
+  [[ -n "$line" ]] || return 0
+  grep -m 1 -oE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$line" || true
+}
+
+if [[ "$CLASSIFY" -eq 0 ]]; then
+  VERSION_EDITS=()
+  RESTORE_VERSION=""
+  for file in "${VERSION_FILES[@]}"; do
+    before="$(version_at "$DIFF_BASE" "$file")"
+    after="$(version_at "$HEAD" "$file")"
+    # A file (or version line) that exists on one side only cannot be compared:
+    # adding or retiring a version-bearing file is not a bump.
+    [[ -n "$before" && -n "$after" ]] || continue
+    [[ -n "$RESTORE_VERSION" ]] || RESTORE_VERSION="$before"
+    if [[ "$before" != "$after" ]]; then
+      VERSION_EDITS+=("$file: $before -> $after")
+    fi
+  done
+
+  if [[ "${#VERSION_EDITS[@]}" -gt 0 ]]; then
+    echo "check-surface-version-bump: FAIL — this PR changes Anvil's version:" >&2
+    echo "" >&2
+    for edit in "${VERSION_EDITS[@]}"; do
+      echo "  $edit" >&2
+    done
+    echo "" >&2
+    echo "PRs no longer write the version (#1708)." >&2
+    echo ".github/workflows/post-merge-release.yml bumps it on main after the merge," >&2
+    echo "so two open PRs can never choose the same number. Put this branch's" >&2
+    echo "version fields back to where it started:" >&2
+    echo "    ./scripts/version.sh set $RESTORE_VERSION" >&2
+    echo "    git commit -am \"chore: leave the version bump to the post-merge writer\"" >&2
+    echo "" >&2
+    echo "If the branch conflicts with the base branch in a version-bearing file," >&2
+    echo "merge the base branch first, keep its side of those lines, and run this" >&2
+    echo "check again: it will print the value to restore." >&2
+    exit 1
+  fi
+fi
+
+# --- 2. report what the post-merge writer will do -----------------------------
+
 CHANGED_FILES="$(git diff --name-only "$DIFF_BASE" "$HEAD" -- "${SURFACE_PATHS[@]}" 2>/dev/null || true)"
 
 if [[ -z "$CHANGED_FILES" ]]; then
-  echo "check-surface-version-bump: OK — no installed-surface changes in this diff."
-  exit 0
-fi
-
-VERSION_CHANGED="$(git diff --name-only "$DIFF_BASE" "$HEAD" -- VERSION 2>/dev/null || true)"
-
-if [[ -n "$VERSION_CHANGED" ]]; then
-  if [[ -n "$TIP" ]]; then
-    # A VERSION bump on the PR branch must also advance
-    # past what the base branch holds NOW (#1508). `git show` failing means one
-    # side has no VERSION file -- unevaluable, so exit 2 rather than guess.
-    HEAD_VERSION="$(git show "${HEAD}:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
-    TIP_VERSION="$(git show "${TIP}:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
-    if [[ -z "$HEAD_VERSION" || -z "$TIP_VERSION" ]]; then
-      echo "check-surface-version-bump: cannot read VERSION at head ('$HEAD') and tip ('$TIP') to compare." >&2
-      exit 2
-    fi
-    NEWEST="$(printf '%s\n%s\n' "$HEAD_VERSION" "$TIP_VERSION" | sort -V | tail -n 1)"
-    if [[ "$HEAD_VERSION" == "$TIP_VERSION" || "$NEWEST" != "$HEAD_VERSION" ]]; then
-      echo "check-surface-version-bump: FAIL — VERSION $HEAD_VERSION is not newer than $TIP_VERSION on the base branch ($TIP)." >&2
-      echo "" >&2
-      echo "This PR bumped VERSION relative to where it branched, but the base branch" >&2
-      echo "has since reached $TIP_VERSION. Merging would add installed surface with no net" >&2
-      echo "VERSION change for consumers, so their installs would read \"current\"." >&2
-      echo "Rebase onto $TIP and re-bump past it:" >&2
-      echo "    git rebase $TIP   # resolve the VERSION-bearing files" >&2
-      echo "    ./scripts/version.sh bump patch" >&2
-      exit 1
-    fi
-    echo "check-surface-version-bump: OK — installed surface changed and VERSION was bumped ($HEAD_VERSION, tip is $TIP_VERSION)."
-    exit 0
+  if [[ "$CLASSIFY" -eq 1 ]]; then
+    echo "none"
+  else
+    echo "check-surface-version-bump: OK — no installed-surface changes in this diff."
   fi
-  echo "check-surface-version-bump: OK — installed surface changed and VERSION was bumped."
   exit 0
 fi
 
-# --- no-surface-change marker check -----------------------------------------
-
+MARKER_SOURCE=""
 if [[ -n "${PR_BODY:-}" ]] && grep -qF "$MARKER" <<<"$PR_BODY"; then
-  echo "check-surface-version-bump: OK — no-surface-change marker found in the PR body."
+  MARKER_SOURCE="the PR body"
+elif grep -qF "$MARKER" <<<"$(git log --format=%B "${BASE}..${HEAD}" 2>/dev/null)"; then
+  MARKER_SOURCE="a commit message"
+fi
+
+if [[ "$CLASSIFY" -eq 1 ]]; then
+  if [[ -n "$MARKER_SOURCE" ]]; then echo "exempt"; else echo "bump"; fi
   exit 0
 fi
 
-if grep -qF "$MARKER" <<<"$(git log --format=%B "${BASE}..${HEAD}" 2>/dev/null)"; then
-  echo "check-surface-version-bump: OK — no-surface-change marker found in a commit message."
+if [[ -n "$MARKER_SOURCE" ]]; then
+  echo "check-surface-version-bump: OK — no-surface-change marker found in ${MARKER_SOURCE}; the post-merge writer will not bump VERSION for this PR."
   exit 0
 fi
 
-echo "check-surface-version-bump: FAIL — the installed surface changed without a VERSION bump:" >&2
-echo "" >&2
-while IFS= read -r changed; do
-  echo "  $changed" >&2
-done <<<"$CHANGED_FILES"
-echo "" >&2
-echo "These paths are copied into every consumer's .anvil/ (+ .claude/, .agents/)" >&2
-echo "trees by scripts/install-anvil.sh and are NOT refreshed by a git pull." >&2
-echo "VERSION is the only mechanical signal a consumer has that its installed" >&2
-echo "copies are stale, so a surface change must bump it (at minimum the patch" >&2
-echo "component):" >&2
-echo "    ./scripts/version.sh bump patch" >&2
-echo "" >&2
-echo "If this change genuinely does not alter installed behavior (e.g. a" >&2
-echo "comment, a skill-local test-only edit, a typo fix), declare that" >&2
-echo "explicitly instead of bumping VERSION — add this exact marker to the PR" >&2
-echo "body or to a commit message in this PR:" >&2
-echo "    $MARKER" >&2
-exit 1
+CHANGED_COUNT="$(grep -c '' <<<"$CHANGED_FILES")"
+echo "check-surface-version-bump: OK — installed surface changed (${CHANGED_COUNT} file(s)); the post-merge writer bumps VERSION on main after the merge. Do not bump it in the PR."
+echo "If the change does not alter installed behavior (a comment, a skill-local"
+echo "test-only edit, a typo fix), say so with this marker in the PR body or in a"
+echo "commit message, and the writer will skip the bump:"
+echo "    $MARKER"
+exit 0

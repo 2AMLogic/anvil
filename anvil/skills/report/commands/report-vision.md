@@ -199,7 +199,7 @@ Both flag types short-circuit the aggregated verdict to `BLOCK`. Other vision fi
 ## Renderer dependencies
 
 - **pandoc**: `brew install pandoc` (macOS) / `apt-get install pandoc` (Debian). The `anvil.lib.render.render_pandoc_to_pdf` helper assumes `pandoc` is on PATH. (A PDF engine — e.g. a LaTeX install or `wkhtmltopdf` — is required for pandoc to emit PDF; this matches the report skill's existing render dependency.)
-- **pdftoppm** (poppler): `brew install poppler` (macOS) / `apt-get install poppler-utils` (Debian). The `anvil.lib.render` helper falls back to `pdf2image` if installed.
+- **pdftoppm** (poppler): `brew install poppler` (macOS) / `apt-get install poppler-utils` (Debian).
 
 ## VLM dependencies
 

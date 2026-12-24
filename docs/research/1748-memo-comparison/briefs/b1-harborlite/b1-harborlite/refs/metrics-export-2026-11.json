@@ -1,0 +1,17 @@
+{
+  "source": "Harborlite board pack extract, prepared by the interim finance contractor, 12 November 2026. Not reviewed by company management.",
+  "as_of": "2026-10-31",
+  "customers_paying": 41,
+  "arr_recognized_usd": 860000,
+  "arr_run_rate_annualized_from_october_usd": 1130000,
+  "arr_run_rate_note": "October recurring revenue x 12. October includes two new customers signed in the last 30 days (combined $96k ACV); their annualized value is in this figure.",
+  "net_revenue_retention_trailing_12m": 1.08,
+  "logo_churn_trailing_12m": {"starting_customers": 38, "lost": 3},
+  "logo_churn_note": "Three losses: one acquisition (the account moved to the parent company's system), two non-renewals that cited price.",
+  "largest_customer": {"customer": "Halewood Container Terminal", "acv_usd": 140000},
+  "top_3_share_of_arr": 0.31,
+  "crm_accounts_tagged_design_partner": {"count": 2, "paying": 0},
+  "gross_margin": 0.78,
+  "monthly_net_burn_usd": 92000,
+  "cash_on_hand_usd": 1100000
+}

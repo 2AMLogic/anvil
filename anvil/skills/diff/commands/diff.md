@@ -30,6 +30,11 @@ Shared flags (all three modes):
 --out <path>                # also write the rendered HTML to this path (use `--out <path> --no-serve` for non-blocking file output)
 ```
 
+`--out` must name a location that is not an input of the run: a path
+that is one of the inputs, or inside a version dir of the compared
+thread or one of its critic siblings (selected or not), is refused with
+exit `1` and nothing is written (see "Failure modes").
+
 ## Runnable entry point
 
 The flow ships as a directly runnable argparse CLI, `lib/cli.py`
@@ -67,9 +72,10 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   to the version immediately before it.
   `resolve_version_dir` follows each selected version symlink once.
   `resolve_body_file` then locates each resolved version dir's body file
-  (`<slug>.md`, then `<slug>.tex`, then a size-based fallback). A
-  single-version thread with no explicit `--from` raises a clean error
-  naming the flag to pass, rather than crashing.
+  (`<slug>.md`, then `<slug>.tex`, then the per-skill fixed body names
+  such as `deck.md` and `report.md`, then a size-based fallback for
+  custom filenames). A single-version thread with no explicit `--from`
+  raises a clean error naming the flag to pass, rather than crashing.
 - **`deslop`** — `lib/sources.py::resolve_deslop_pair(thread_dir,
   origin)` requires `emit/cleaned.txt` to exist under `thread_dir`
   (written by `anvil/skills/deslop/lib/orchestrate.py::emit`) and
@@ -90,7 +96,10 @@ as `uv run --project .anvil python .anvil/anvil/skills/diff/lib/cli.py
   (`sections/primary.tex > results.tex`). A file reached
   on one side only is kept, against nothing; a `.tex` file the master
   does not reach is not compared. If an include cannot be located or
-  read, record its written target and the including file on that side.
+  read, record its written target and the including file on that side,
+  and keep the include's path and relationship so that a section both
+  versions include stays paired, `unavailable` on the side that could
+  not read it.
 
 ### 2. Read + diff
 
@@ -106,7 +115,13 @@ For a TeX thread this runs once per paired file, so each block's line
 numbers are the file's own. The page is then rendered with
 `anvil.lib.prose_diff.render_files_html`: one two-pane block per file,
 headed by its path and `unchanged`, `changed`, `added` or `removed`; a
-file missing on one side says "not present on this side" in that pane.
+file missing on one side says "not present on this side" in that pane. A
+section both versions include that one of them cannot read is headed
+`unavailable before` or `unavailable after` instead — an unreadable
+source is not an edit — with "could not be read on this side" in that
+pane and the other side's text shown unmarked; the verdict tallies it
+apart from the compared files (`· 3 files compared, 1 changed, 1
+unavailable`).
 Review notes are read against the two masters: a note naming a master's
 line sits on that line, and one naming an included file is a
 document-level note that keeps the span as its location. The lint runs
@@ -161,9 +176,35 @@ than dropped (#1651). Then:
 - `--no-serve`: skip the server; print the HTML to stdout (unless
   `--out` was also given, in which case only the write-confirmation
   line prints).
-- `--out <path>` writes the HTML to the specified file.
+- `--out <path>` writes the HTML to the specified file. As soon as
+  step 1 has resolved the inputs — before the page is rendered or
+  anything is written — `lib/sources.py::check_output_path` compares
+  `<path>` with them and refuses it when it is one of
+  them (`files`: both compared files; `deslop`: the origin,
+  `emit/cleaned.txt` and `emit/rationale.md`) or lies at or under a
+  version dir of the compared thread or any of its `<version>.<tag>/`
+  siblings (`versions`) — selected or not, since every version dir is
+  immutable once written (`lib/sources.py::thread_version_inputs`) —
+  including linked subdirectories even when named by their
+  storage paths. For TeX comparisons, the check also protects included
+  files outside the version directories, including unreadable chapters.
+  The check runs in every serve mode.
 
 ## Failure modes
+
+- **`--out` names an input** (any mode) — a clean message on stderr
+  naming the destination and the input it collides with, e.g.
+  `diff cli: refusing to write --out acme.2/view.html: it is inside
+  acme.2 (selected version directory), an input of this diff.`; exit 1.
+  Nothing is written, rendered or served. Pass a destination outside
+  the inputs — next to the version dirs in the thread dir is fine. In
+  `versions` mode the same refusal covers a version dir the comparison
+  did not select (`it is inside acme.3 (unselected version directory)`),
+  with or without `--no-review-overlay`.
+
+- **A file identity check or protected directory listing fails.**
+  `--out` exits 1 and names the path whose inspection failed. Omit
+  `--out` to view the diff without an explicit export destination.
 
 - **Version dir / body file not found** (`versions` mode) — a clean
   `VersionPairError` message on stderr naming the missing path; exit 1.
@@ -188,8 +229,13 @@ than dropped (#1651). Then:
 
 No input path (version dir, `.review/` sidecar, origin file, arbitrary
 file) is ever written to, in any mode — verified by
-`tests/test_diff_readonly.py`'s SHA-256 zero-mutation contract. The
-server itself (`lib/server.py`) never re-opens a filesystem path at
-request-handling time; it serves the same in-memory HTML string built
-once at startup. Binds `127.0.0.1` only (`lib/server.py::ALLOWED_HOST`)
-— no network exposure, no auth needed, no daemon.
+`tests/test_diff_readonly.py`'s SHA-256 zero-mutation contract. That
+includes the operator-chosen `--out`: a destination that is an input, by
+any spelling (relative path, symlink, hard link), is refused rather than
+overwritten (#1628), and so is one inside any version dir of the
+compared thread, selected or not (#1694). The server itself
+(`lib/server.py`) never re-opens
+a filesystem path at request-handling time; it serves the same in-memory
+HTML string built once at startup. Binds `127.0.0.1` only
+(`lib/server.py::ALLOWED_HOST`) — no network exposure, no auth needed,
+no daemon.

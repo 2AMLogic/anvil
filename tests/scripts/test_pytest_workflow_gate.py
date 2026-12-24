@@ -19,6 +19,12 @@ that need ``uv``. Seven files skip on ``shutil.which("uv")``; on a runner
 without ``uv`` 145 of them skipped on every run and the check stayed green.
 So ``uv`` is installed before the test step, unconditionally and without a
 tolerated failure, and pytest reports each remaining skip with its reason.
+
+The third contract (issue #1708) is that the workflow can be called. The
+version commit that ``post-merge-release.yml`` writes on main has no pull
+request, so ``tag-on-version.yml`` calls this workflow with ``ref`` set to the
+commit it is about to tag and creates ``v<VERSION>`` only if the suite passes
+there. The call must test that commit and must run the same suite a PR gets.
 Distinct file basename per the #58 cross-skill collision convention.
 """
 
@@ -124,3 +130,45 @@ def test_pytest_command_names_every_skip() -> None:
         assert any({"f", "E"} <= chars for chars in reports), (
             f"the pytest command no longer lists failures and errors: {run!r}"
         )
+
+
+def _doc() -> dict:
+    doc = yaml.safe_load(_workflow_text())
+    # PyYAML (YAML 1.1) parses the bare key `on` as boolean True.
+    if True in doc and "on" not in doc:
+        doc["on"] = doc.pop(True)
+    return doc
+
+
+def test_workflow_can_be_called_with_the_commit_to_test() -> None:
+    """tag-on-version.yml runs the suite on the commit it is about to tag (#1708)."""
+    call = _doc()["on"]["workflow_call"]
+    ref = call["inputs"]["ref"]
+    assert ref["type"] == "string"
+    assert ref["required"] is False and ref["default"] == "", (
+        "PR and merge-group runs pass no ref and must keep checkout's default"
+    )
+
+
+def test_a_called_run_checks_out_the_requested_commit() -> None:
+    checkout = _steps()[0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["ref"] == "${{ inputs.ref }}"
+
+
+def test_a_called_run_gets_the_same_suite_as_a_pr() -> None:
+    """No step is conditional on the event, so a tag is gated by the full suite."""
+    for step in _steps():
+        assert "if" not in step, f"conditional step: {step.get('name')}"
+        assert not step.get("continue-on-error")
+
+
+def test_a_called_run_has_its_own_concurrency_group() -> None:
+    """Two version commits under test at once must not share a group."""
+    group = _doc()["concurrency"]["group"]
+    assert group.startswith("pytest-${{ inputs.ref || ")
+
+
+def test_the_workflow_asks_for_read_access_only() -> None:
+    """It runs repository code; the caller's write token must not reach it."""
+    assert _doc()["permissions"] == {"contents": "read"}

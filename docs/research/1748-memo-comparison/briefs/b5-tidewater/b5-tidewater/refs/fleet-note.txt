@@ -1,0 +1,14 @@
+From: Fleet engineer
+To: Operations director
+Date: 5 November 2026
+
+Notes from my walk-round, before the charging quote is finalized.
+
+- North terminal: has a shore-power connection. The charger can go where
+  the old diesel bunker was.
+- South terminal: no three-phase supply within 200 metres of the berth. The
+  utility's estimate to extend it is $0.9M, and their lead time is 12 to 15
+  months after we sign.
+- The 2.0 MW option needs the same grid connection as the 1.5 MW option.
+  The constraint at south is the supply, not the charger.
+- The vessel's crew will need type training. I have no quote for that yet.
