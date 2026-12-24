@@ -15,6 +15,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #1760**: fix(ip-search): require every USPTO term, report query outcomes
+- **Issue #1757** (closed): ip-search: USPTO queries match any word, so results are unrelated or wrongly reported as none
+
 ### 2026-12-23
 
 - **PR #1754**: fix: gate memo READY on the advance threshold, not advance alone
