@@ -101,7 +101,7 @@ Plan siblings do not advance the thread to `REVISED` or gate state (both `<threa
 | `DRAFTED` | Latest `<thread>.{N}/<thread>.md` exists with `_progress.json.draft == done`; no sibling review at `N` (`skeleton.md` optional) |
 | `REVIEWED` | `<thread>.{N}.review/verdict.md` exists for latest `N` |
 | `REVISED` | `<thread>.{N+1}/` exists after `<thread>.{N}.review/` |
-| `READY` | Latest `<thread>.{N}.review/verdict.md` records `advance: true` AND zero unresolved critical flags |
+| `READY` | Latest `<thread>.{N}.review/verdict.md` records `advance: true` AND a total at or above the advance threshold (the cutoff `verdict.md` states, else its `_meta.json` `advance_threshold`, else 35) AND zero unresolved critical flags |
 | `NO-GO` | Latest `<thread>.{N}.review/verdict.md` records `**Verdict**: NO-GO` AND no `<thread>.{N+1}/` exists |
 | `AUDITED` | `<thread>.{N}.audit/` exists alongside a `READY` version |
 

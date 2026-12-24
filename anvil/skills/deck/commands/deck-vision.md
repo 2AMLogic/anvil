@@ -142,7 +142,7 @@ Nested under the thread root `<thread>/`, as a sibling of the `<thread>.{N}/` ve
 ## Renderer dependencies
 
 - **Marp** (Node binary): `npm install -g @marp-team/marp-cli`. The shipped helper assumes `marp` is on PATH.
-- **pdftoppm** (poppler): `brew install poppler` (macOS) / `apt-get install poppler-utils` (Debian). The `anvil.lib.render` helper falls back to `pdf2image` if installed.
+- **pdftoppm** (poppler): `brew install poppler` (macOS) / `apt-get install poppler-utils` (Debian).
 
 ## VLM dependencies
 
