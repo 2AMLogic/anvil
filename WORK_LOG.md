@@ -17,6 +17,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-23
 
+- **PR #1754**: fix: gate memo READY on the advance threshold, not advance alone
+- **Issue #1752** (closed): memo: memo-revise and critics.py disagree when advance is true but the total is below threshold
 - **PR #1750**: docs(research): add memo skill vs bare agent comparison harness
 - **PR #1743**: feat: bump VERSION and collate changelog fragments after the merge, not in the PR
 - **Issue #1708** (closed): Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR
@@ -349,23 +351,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 ### 2026-10-26
 
 - **PR #1415**: chore(deps): update pydantic requirement from >=2.13.5 to >=2.14.1
-
-### 2026-10-24
-
-- **PR #1412**: fix: parse float_proximity aux entries without hyperref label group
-- **Issue #1408** (closed): float_proximity: docstring claims lof/lot parsing works without hyperref, but the regex needs hyperref's 4th group
-- **PR #1403**: feat(paper): add float-proximity pre-flight from compiled PDF/aux
-- **Issue #1398** (closed): paper: float-proximity check from compiled PDF/aux
-- **PR #1410**: fix(install): pin pydantic>=2.13.5 in consumer pyproject and derive test pins from source
-- **PR #1407**: feat(numeric_consistency): flag quoted-number variants and unbridged headline pairs
-- **PR #1406**: feat(paper): add reader_flow_lint define-before-use and roadmap-order lint
-- **PR #1404**: feat(paper-revise): numeral-multiset invariant and reworded-caveats list
-- **PR #1402**: feat(paper): add fresh-context reader-flow lens to paper-review
-- **Issue #1409** (closed): install-anvil.sh pins pydantic>=2.13.4 in consumer pyproject; Anvil itself requires >=2.13.5
-- **Issue #1401** (closed): paper: define-before-use and roadmap-order lint (reader_flow_lint)
-- **Issue #1400** (closed): paper-revise: numeral-multiset pin + reworded-caveats list
-- **Issue #1399** (closed): numeric_consistency: quoted-number variant check
-- **Issue #1397** (closed): paper-review: reader-flow lens subagent + dim 7 checks
 
 ### 2026-06-15 (epic close)
 
