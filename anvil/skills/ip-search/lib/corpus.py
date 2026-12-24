@@ -106,6 +106,10 @@ class CorpusResult:
     #: The terms searched: the query's own, or the head of them once a
     #: strict USPTO query had to be relaxed.
     terms: tuple = ()
+    #: Whether a record had to carry every one of ``terms``. ``False``
+    #: means any one of them was enough, so the report claims no more
+    #: strictness than a searcher states (PatentsView matches any term).
+    all_terms_required: bool = False
     #: Records the corpus says match the query, when it says. ``None``
     #: when it does not report a total.
     matched: Optional[int] = None
@@ -654,7 +658,7 @@ def search_uspto(
     """
 
     terms = tuple(term for term in query.terms if term)
-    result = CorpusResult(terms=terms)
+    result = CorpusResult(terms=terms, all_terms_required=True)
     if not terms:
         return result
     ladder = _relaxation_ladder(len(terms))

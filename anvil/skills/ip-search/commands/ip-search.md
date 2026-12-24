@@ -127,7 +127,9 @@ Surface `result.warnings` verbatim — they carry the real signal (per-query
 corpus failures, searches that matched records but returned nothing usable,
 hits dropped below the relevance floor).
 
-Read **Query outcomes** before calling a search clean. A USPTO query that
+Read **Query outcomes** before calling a search clean. A PatentsView query
+matches **any** of its terms, newest first, so a large `matched` count there
+is not evidence of close or deep coverage. A USPTO query that
 was `relaxed` searched only part of the feature's vocabulary, so its
 references are less closely related than the query list suggests; a query
 that `dropped` every record it returned matched something the corpus could

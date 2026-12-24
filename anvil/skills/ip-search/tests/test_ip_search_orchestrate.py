@@ -157,9 +157,34 @@ def test_report_gives_matched_returned_and_dropped_per_query(tmp_path):
         for line in result.report.splitlines()
         if line.startswith("- `3.1`:")
     ]
+    # PatentsView is asked for any term, so the line must not claim more.
     assert line == (
-        "- `3.1`: all 10 terms required — matched 3, returned 3, dropped 0"
+        "- `3.1`: any of 10 terms (title or abstract), newest first"
+        " — matched 3, returned 3, dropped 0"
     )
+    assert "terms required" not in result.report
+
+
+def test_uspto_report_says_every_term_was_required(tmp_path):
+    thread = make_thread(tmp_path)
+    result = _run(
+        thread,
+        env=ODP_ENV,
+        opener=strict_uspto_opener([], usable_after=10),
+        corpus="uspto",
+    )
+    assert "- `3.1`: all 10 terms required — matched " in result.report
+
+
+def test_empty_search_warning_says_when_no_total_was_reported(tmp_path):
+    thread = make_thread(tmp_path)
+    no_count = json_opener(
+        {"patentFileWrapperDataBag": [uspto_app() for _ in range(10)]}
+    )
+    result = _run(thread, env=ODP_ENV, opener=no_count, corpus="uspto")
+    [warning] = [w for w in result.warnings if "no usable records" in w]
+    assert "`3.1` matched not reported, returned " in warning
+    assert "None" not in warning
 
 
 def test_uspto_report_says_which_terms_a_relaxed_query_actually_used(tmp_path):

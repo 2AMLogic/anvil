@@ -130,8 +130,8 @@ positioning critic is supposed to form its own opinion from.
 in the order above.
 
 PatentsView is asked for a title or abstract match on **any** term, newest
-first. Its request is unchanged by the work below, and its results have not
-been measured the way the ODP's were.
+first, and its **Query outcomes** lines say so. Its request is unchanged by
+the work below, and its results have not been measured the way the ODP's were.
 
 ### What the USPTO search covers
 

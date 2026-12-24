@@ -285,8 +285,7 @@ def _empty_search_warning(
             f"inventive-feature vocabulary."
         )
     counts = "; ".join(
-        f"`{ident}` matched {outcome.matched}, returned {outcome.returned}, "
-        f"dropped {outcome.dropped}"
+        f"`{ident}` {_counts(outcome)}"
         for ident, outcome in came_back
     )
     return (
@@ -298,18 +297,30 @@ def _empty_search_warning(
     )
 
 
-def _outcome_line(query: SearchQuery, outcome: CorpusResult) -> str:
-    """One query's line in the report: the terms searched and the counts."""
+def _counts(outcome: CorpusResult) -> str:
+    """The matched / returned / dropped counts, as every report words them."""
 
     matched = (
         "not reported" if outcome.matched is None else str(outcome.matched)
     )
-    counts = (
+    return (
         f"matched {matched}, returned {outcome.returned}, "
         f"dropped {outcome.dropped}"
     )
+
+
+def _outcome_line(query: SearchQuery, outcome: CorpusResult) -> str:
+    """One query's line in the report: the terms searched and the counts."""
+
+    counts = _counts(outcome)
     if outcome.pages > 1:
         counts += f" ({outcome.pages} pages)"
+    if not outcome.all_terms_required:
+        # Only PatentsView searches this way: see _patentsview_request.
+        return (
+            f"- `{query.ident}`: any of {len(query.terms)} terms"
+            f" (title or abstract), newest first — {counts}"
+        )
     if not outcome.relaxations:
         return (
             f"- `{query.ident}`: all {len(query.terms)} terms required"
