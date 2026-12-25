@@ -181,6 +181,17 @@ read_json_string_field() {
     || true
 }
 
+# Assign the field to $2 so shell substitution cannot strip trailing newlines.
+read_linked_string() {
+  local key="$1" raw reader="$SCRIPT_DIR/read-linked-manifest.py"
+  raw="$(read_json_string_field "$MANIFEST" "$key")"
+  if [[ "$key" == link_root || "$raw" == *'\'* ]] && [[ -f "$reader" ]] && command -v python3 >/dev/null; then
+    raw="$(python3 "$reader" "$MANIFEST" "$key")" || return 1
+    raw="${raw%.}"
+  fi
+  printf -v "$2" '%s' "$raw"
+}
+
 read_json_integer_field() {
   # $1 = file, $2 = field name. The unquoted-integer counterpart of
   # read_json_string_field (a linked manifest's layout_version is a JSON
@@ -226,10 +237,10 @@ version_ge() {
 # refusal, never a write attempt.
 linked_resync() {
   local link_root channel layout min_version channel_dir channel_version channel_layout
-  link_root="$(read_json_string_field "$MANIFEST" link_root)"
-  channel="$(read_json_string_field "$MANIFEST" channel)"
+  read_linked_string link_root link_root || exit 2
+  read_linked_string channel channel || exit 2
   layout="$(read_json_integer_field "$MANIFEST" layout_version)"
-  min_version="$(read_json_string_field "$MANIFEST" min_version)"
+  read_linked_string min_version min_version || exit 2
   if [[ -z "$link_root" || -z "$channel" || -z "$layout" || -z "$min_version" ]]; then
     err "linked manifest at $MANIFEST lacks link_root / channel / layout_version / min_version -- cannot tell whether the channel still satisfies this repo"
     err "re-link this repo to write a complete manifest: install.sh --link $REPO_ROOT"
@@ -275,7 +286,9 @@ linked_resync() {
   exit 0
 }
 
-if [[ "$(read_json_string_field "$MANIFEST" mode)" == "linked" ]]; then
+mode=""
+read_linked_string mode mode || exit 2
+if [[ "$mode" == "linked" ]]; then
   linked_resync
 fi
 

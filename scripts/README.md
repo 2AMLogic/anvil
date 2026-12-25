@@ -176,6 +176,19 @@ The **link root** is the same absolute directory on every machine that will open
 consumer (default `/opt/2amlogic`). `--host` never runs `sudo`: it prints the one-time
 `mkdir`/`chown` command when the root is missing or unwritable. On a hosted CI runner with
 no link root the committed links dangle, which is harmless unless a job walks them.
+`--host`, `--link`, switching a linked install back with `--copy`, and uninstalling
+a linked consumer require `python3`. The linked manifest is read and written as JSON
+so Unicode, quotes and backslashes in the recorded root retain their meaning.
+The writer leaves Unicode in UTF-8 for older channel scripts. If the destination
+channel's uninstaller would misread the root (for example, a path containing a
+literal backslash), both preview and apply stop before changing the consumer.
+Update the channel named in the error, then run `--link` again.
+For roots containing a quote or backslash, use a staleness checker that decodes
+JSON escapes as well.
+When a previous installer wrote a path verbatim and its JSON spelling is ambiguous or invalid,
+the installer and uninstaller check the fixed payload symlinks under `.anvil/`
+for the original path, including when valid JSON has been reformatted. Missing or
+conflicting evidence stops the operation before it changes the consumer.
 
 #### The linked layout (`layout_version = 4`)
 
@@ -230,7 +243,20 @@ version**, so a channel move leaves every one of them byte-identical:
   `.anvil/uv.lock`, and the flat `.claude/agents/anvil-*.md` files), leaving no mix of
   copied and linked payload.
 - **linked → linked:** `--link` is idempotent and re-links to the requested channel and
-  root without erroring on its own existing links.
+  root without erroring on its own existing links. A re-link also **retires** the
+  per-skill registrations the destination channel does not ship (#1618): a depth-one
+  `.claude/skills/anvil-<skill>` or `.agents/skills/anvil-<skill>` symlink is removed when
+  its target is exactly the one the *previous* manifest's `link_root` and `channel` give
+  that registration. Only the link's own text is read and it goes with `rm -f` on the
+  link, so a dangling one (a pruned channel, or a channel that moved to a version without
+  the skill) is retired the same way and neither link root is touched. For names the
+  destination dropped, a consumer symlink or real directory stays in place. Registrations
+  the destination still ships are re-linked to that channel. A previous manifest that
+  names no `link_root` or `channel` retires nothing. If the destination channel moves
+  or another install changes the consumer manifest during preflight or confirmation,
+  the installer asks you to rerun `--link` with a fresh plan. If an interrupted switch
+  leaves the spelling of a legacy `link_root` ambiguous, check the original root and
+  record it as a properly escaped JSON string in the manifest before retrying.
 - **linked → copy:** copy mode (with or without `--force`) refuses a linked consumer — the
   issue #1560 rule; `--force` is about consumer-edited *files*, not the layout — and names
   `--copy`. `--copy` removes the linked payload symlinks, the linked manifest and the linked

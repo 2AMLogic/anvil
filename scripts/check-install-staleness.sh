@@ -17,9 +17,8 @@
 # end-of-install summary (fixed in `install-anvil.sh` Stage 11) and
 # `/repo:update-tools`. This script is the read side for the second one.
 #
-# Deliberately zero-dependency: no jq, no python. The manifest parse reuses the
-# same `tr`/`grep`/`sed` idiom as `install-anvil.sh`'s `read_recorded_version`,
-# so this script works anywhere the installer itself does.
+# Copy manifests and plain linked fields need only standard shell tools. For
+# escaped linked fields, use the installer's JSON reader when available.
 #
 # A LINKED consumer (issue #1562 / #1563) records no version at all: its
 # manifest is `mode: "linked"` plus link_root / channel / layout_version /
@@ -98,6 +97,20 @@ read_scalar() {
     || true
 }
 
+# Older installs can still be inspected with shell tools alone. The current
+# installer ships a reader that can distinguish escaped and legacy raw roots.
+# Assign the field to $2 so shell substitution cannot strip trailing newlines.
+read_linked_string() {
+  local key="$1" raw reader
+  raw="$(read_scalar "$key")"
+  reader="$(dirname "${BASH_SOURCE[0]}")/read-linked-manifest.py"
+  if [[ "$key" == link_root || "$raw" == *'\'* ]] && [[ -f "$reader" ]] && command -v python3 >/dev/null; then
+    raw="$(python3 "$reader" "$MANIFEST" "$key" 2>/dev/null)" || return 1
+    raw="${raw%.}"
+  fi
+  printf -v "$2" '%s' "$raw"
+}
+
 # Read a top-level unquoted integer scalar (a linked manifest's
 # `layout_version`, written by install-anvil.sh's write_linked_manifest).
 # Empty when absent. `read_scalar` matches quoted strings only.
@@ -156,10 +169,10 @@ version_ge() {
 # be read is a `could not evaluate` (exit 2): this script never guesses.
 linked_evaluate() {
   local missing=()
-  LINK_ROOT="$(read_scalar link_root)"
-  LINK_CHANNEL="$(read_scalar channel)"
+  read_linked_string link_root LINK_ROOT || could_not_evaluate "cannot read link_root at $MANIFEST"
+  read_linked_string channel LINK_CHANNEL || could_not_evaluate "cannot read channel at $MANIFEST"
   LINK_LAYOUT="$(read_integer layout_version)"
-  LINK_MIN_VERSION="$(read_scalar min_version)"
+  read_linked_string min_version LINK_MIN_VERSION || could_not_evaluate "cannot read min_version at $MANIFEST"
   [[ -n "$LINK_ROOT" ]] || missing+=(link_root)
   [[ -n "$LINK_CHANNEL" ]] || missing+=(channel)
   [[ -n "$LINK_LAYOUT" ]] || missing+=(layout_version)
@@ -188,23 +201,39 @@ linked_evaluate() {
   fi
 }
 
+json_escape_string() {
+  local j="$1" c ch
+  j="${j//\\/\\\\}"
+  j="${j//\"/\\\"}"
+  j="${j//$'\b'/\\b}"
+  j="${j//$'\f'/\\f}"
+  j="${j//$'\n'/\\n}"
+  j="${j//$'\r'/\\r}"
+  j="${j//$'\t'/\\t}"
+  for c in 01 02 03 04 05 06 07 0b 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f; do
+    printf -v ch "\\x$c"
+    j="${j//"$ch"/\\u00$c}"
+  done
+  printf '%s' "$j"
+}
+
 linked_report() {
   local problem first=true
   if $JSON; then
     printf '{\n'
-    printf '  "manifest": "%s",\n' "$MANIFEST"
+    printf '  "manifest": "%s",\n' "$(json_escape_string "$MANIFEST")"
     printf '  "mode": "linked",\n'
     printf '  "anvil_version": "%s",\n' "$ANVIL_VERSION"
-    printf '  "channel": "%s",\n' "$LINK_CHANNEL"
-    printf '  "link_root": "%s",\n' "$LINK_ROOT"
+    printf '  "channel": "%s",\n' "$(json_escape_string "$LINK_CHANNEL")"
+    printf '  "link_root": "%s",\n' "$(json_escape_string "$LINK_ROOT")"
     printf '  "layout_version": %s,\n' "$LINK_LAYOUT"
     printf '  "channel_layout_version": %s,\n' "$LINK_CHANNEL_LAYOUT"
-    printf '  "min_version": "%s",\n' "$LINK_MIN_VERSION"
+    printf '  "min_version": "%s",\n' "$(json_escape_string "$LINK_MIN_VERSION")"
     printf '  "uniformly_current": %s,\n' "$([[ ${#LINK_PROBLEMS[@]} -eq 0 ]] && echo true || echo false)"
     printf '  "problems": ['
     for problem in ${LINK_PROBLEMS[@]+"${LINK_PROBLEMS[@]}"}; do
       $first && first=false || printf ','
-      printf '\n    "%s"' "$problem"
+      printf '\n    "%s"' "$(json_escape_string "$problem")"
     done
     [[ ${#LINK_PROBLEMS[@]} -gt 0 ]] && printf '\n  '
     printf ']\n}\n'
@@ -221,7 +250,9 @@ linked_report() {
   fi
 }
 
-if [[ "$(read_scalar mode)" == "linked" ]]; then
+mode=""
+read_linked_string mode mode || could_not_evaluate "cannot read mode at $MANIFEST"
+if [[ "$mode" == "linked" ]]; then
   linked_evaluate
   linked_report
   [[ ${#LINK_PROBLEMS[@]} -eq 0 ]] && exit 0
