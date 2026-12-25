@@ -31,6 +31,8 @@ def check_report(report):
         "jinja2 not importable",
         "xelatex chain unavailable",
         "pdflatex/bibtex not on PATH",
+        "TeX Live not installed",
+        "STIX Two Text missing",
         "an HTML/PDF engine required for the end-to-end render",
         "pandoc not on PATH",
         "weasyprint not on PATH",
@@ -73,3 +75,45 @@ def test_renderer_job_runs_both_trees_and_propagates_failures():
     assert "| python -u scripts/check-renderer-skips.py" in step["run"]
     assert step["shell"] == "bash"  # Actions runs explicit bash with pipefail.
     assert not step.get("continue-on-error")
+
+
+def test_scheduled_failures_create_then_comment_on_one_issue():
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    job = doc["jobs"]["report-failure"]
+    assert job["needs"] == "renderers"
+    assert job["if"] == "failure() && github.event_name == 'schedule'"
+    assert job["permissions"] == {"issues": "write"}
+    assert job["concurrency"]
+    [step] = job["steps"]
+    # Run the actual notification script with a local stand-in for the API.
+    stub = """
+    gh() {
+        if [[ "$2" == --paginate ]]; then
+            echo "$OPEN_ISSUE"
+        else
+            echo "$@"
+        fi
+    }
+    """
+
+    def notify(open_issue):
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", stub + step["run"]],
+            env={
+                "OPEN_ISSUE": open_issue,
+                "GITHUB_REPOSITORY": "owner/repo",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_RUN_ID": "123",
+                "GITHUB_SHA": "abc123",
+            },
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    first = notify("")
+    assert first.startswith("api repos/owner/repo/issues ")
+    assert "<!-- renderer-failure -->" in first
+    second = notify("42")
+    assert second.startswith("api repos/owner/repo/issues/42/comments ")
+    assert "https://github.com/owner/repo/actions/runs/123" in second

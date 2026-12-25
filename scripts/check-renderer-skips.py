@@ -7,9 +7,9 @@ import sys
 # test skipped for an unrelated reason. Module-level importorskip uses
 # the same summary format as individual tests, often with an import name.
 DEPENDENCY = re.compile(
-    r"\b(xelatex|pdflatex|bibtex|tex live|pandoc|weasyprint|HTML/PDF engine|"
+    r"\b(xelatex|pdflatex|bibtex|tex ?live|pandoc|weasyprint|HTML/PDF engine|"
     r"poppler|pdfinfo|pdftoppm|pdftotext|marp|mmdc|mermaid|chrome|chromium|"
-    r"uv|pyfakefs|PIL|Pillow|numpy|matplotlib|jsonschema|jinja2|"
+    r"uv|pyfakefs|PIL|Pillow|numpy|matplotlib|jsonschema|jinja2|STIX Two|"
     r"auto_shrink|image_lint|deck_imagegen)\b",
     re.IGNORECASE,
 )

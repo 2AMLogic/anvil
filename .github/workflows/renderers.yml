@@ -12,6 +12,12 @@ on:
 permissions: {}
 
 jobs:
+  # Temporary stock comparison on the same pre-merge commit.
+  stock:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pytest.yml
+
   renderers:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -35,8 +41,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             texlive-xetex texlive-latex-base texlive-latex-extra \
-            texlive-fonts-recommended lmodern fonts-urw-base35 \
+            texlive-fonts-recommended texlive-fonts-extra lmodern fonts-dejavu-core \
             pandoc poppler-utils libpangoft2-1.0-0 libharfbuzz-subset0
+          # The primer requests STIX Two by family name via XeLaTeX.
+          mkdir -p "$HOME/.local/share/fonts"
+          cp /usr/share/texlive/texmf-dist/fonts/opentype/public/stix2-otf/*.otf "$HOME/.local/share/fonts/"
+          fc-cache "$HOME/.local/share/fonts"
 
       - name: Install Python extras and WeasyPrint
         run: |
@@ -50,7 +60,8 @@ jobs:
           chrome=$(command -v google-chrome)
           echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
           echo "PUPPETEER_EXECUTABLE_PATH=$chrome" >> "$GITHUB_ENV"
-          npm install --global @marp-team/marp-cli@4.5.1 @mermaid-js/mermaid-cli@12.2.0
+          # mmdc 12 removed the --width and --height flags Anvil uses (#1769).
+          npm install --global @marp-team/marp-cli@4.5.1 @mermaid-js/mermaid-cli@11.17.1
 
       - name: Show tool versions
         run: |
