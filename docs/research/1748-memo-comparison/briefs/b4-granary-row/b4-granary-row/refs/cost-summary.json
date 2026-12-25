@@ -1,0 +1,22 @@
+{
+  "prepared_by": "Granary Row bookkeeper",
+  "period": "trailing 12 months to September 2026",
+  "currency": "GBP",
+  "current_annual_costs_in_shop_bakeries": {
+    "production_labor": 4100000,
+    "ingredients": 2900000,
+    "equipment_maintenance": 350000
+  },
+  "proposed_central_facility_annual_costs": {
+    "production_labor": 2600000,
+    "ingredients": 2500000,
+    "equipment_maintenance": 500000,
+    "transport_to_sites": 450000,
+    "facility_lease": 600000
+  },
+  "notes": [
+    "Retail staffing and shop leases do not change with the move and are left out of both columns.",
+    "The ingredient saving assumes one contracted supplier at central volumes.",
+    "The transport figure assumes one depot serving every site."
+  ]
+}

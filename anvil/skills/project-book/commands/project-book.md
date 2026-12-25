@@ -65,7 +65,12 @@ result = orchestrate.run(
 ```
 
 `result.threads` is the per-thread collection (resolved version, state, score,
-audit state, recommended next command). `score` / `audit_state` describe the
+audit state, recommended next command). `state` is derived from the staged
+version's own critic siblings: with no review it follows the version
+directory's `_progress.json` (DRAFTED, or REVISED once revised); a review
+that does not advance leaves it REVIEWED; one that advances makes it READY
+until its audit is clean, and AUDITED then (SKILL.md §"How a chapter's state
+is derived"). `score` / `audit_state` / `corpus_audit_state` describe the
 **staged version only** — they are `None` when no critic has read that
 version, even if an earlier (or, when an older version is pinned, later)
 version was reviewed and audited; that other version's result is on

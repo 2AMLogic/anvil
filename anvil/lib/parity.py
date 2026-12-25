@@ -34,7 +34,7 @@ future drift surface.
 
 The reference implementation pattern (``Finding`` / ``LintResult`` /
 ``lint_source`` / ``lint_<artifact>``) descends from
-``anvil/skills/deck/lib/marp_lint.py`` and the parallel
+``anvil/lib/marp_lint.py`` and the parallel
 ``anvil/skills/memo/lib/memo_image_refs.py``. The shared-lib promotion
 preserves the per-side wrapper contract (``lint_deck_memo_parity`` /
 ``lint_memo_deck_parity``) and the per-side rule name

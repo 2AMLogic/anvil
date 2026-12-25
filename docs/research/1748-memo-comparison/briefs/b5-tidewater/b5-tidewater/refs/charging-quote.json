@@ -1,0 +1,14 @@
+{
+  "supplier": "Gridbridge Charging",
+  "date": "2026-10-28",
+  "valid_days": 120,
+  "line_items": [
+    {"item": "1.5 MW fast charger, one unit", "amount_usd": 1100000},
+    {"item": "upgrade of the same unit to 2.0 MW", "amount_usd": 300000}
+  ],
+  "notes": [
+    "Amounts include supply and commissioning at the terminal.",
+    "Grid connection work is excluded and is quoted by the utility.",
+    "At 1.5 MW the charger holds its full rating only above 40 percent state of charge; below that the rate tapers."
+  ]
+}

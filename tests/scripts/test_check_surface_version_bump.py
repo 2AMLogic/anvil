@@ -1,29 +1,31 @@
-"""Tests for ``scripts/check-surface-version-bump.sh`` (issue #1152).
+"""Tests for ``scripts/check-surface-version-bump.sh`` (issues #1152, #1708).
 
 ``VERSION`` is the only mechanical signal a consumer has that its installed
 ``.anvil/`` copies are stale: ``scripts/install-anvil.sh`` reads it at install
 time and records it in ``.anvil/install-metadata.json``, and every downstream
-"am I current?" check diffs against that. Before this gate, ``VERSION`` moved
-only when someone ran a bump by hand — it read ``0.11.0`` while ``main`` was 61
-commits past the ``v0.11.0`` tag, so every consumer reported "current" for
-changes it did not have.
+"am I current?" check diffs against that. So every change to the installed
+surface must move it (#1152).
 
-The gate mirrors ``.loom/scripts/check-defaults-version-bump.sh`` (loom#5874)
-but watches Anvil's real installed surface instead of loom's ``defaults/``:
+A PR used to make that move itself, and the gate enforced it. ``VERSION`` is
+one monotonic number, though, so two open PRs that both bumped chose the same
+value, and whichever merged second was rebased, re-bumped and re-reviewed —
+PR #1685 lost five Doctor → Judge cycles that way (#1708). The bump now
+happens on ``main`` after the merge (``scripts/post-merge-release.sh``), and
+the gate's question is inverted:
 
-- 0 = no surface change in the diff, OR VERSION was also changed, OR the
-  ``<!-- loom:no-surface-change -->`` marker is present
-- 1 = surface changed, VERSION did not, no marker
+- 0 = the PR's own diff leaves every version value alone
+- 1 = the PR's own diff changes a version value
 - 2 = bad usage / unresolvable refs
 
-``--tip <ref>`` (#1508) adds a second question for a PR that did bump: is the
-head's ``VERSION`` strictly greater than the base branch's *current* tip? The
-PR's ``base.sha`` records the base branch's tip at event time. The gate diffs
-from the merge base, so two PRs that branched from the same commit can both
-bump to the same number and pass a ``--base``-only gate.
+On a pass it reports what the writer will do: nothing (no surface change), a
+bump, or no bump because the ``<!-- loom:no-surface-change -->`` marker is
+present. ``--classify`` prints that as one word (``none`` / ``bump`` /
+``exempt``) for the writer, which calls it per merged commit.
 
-``--pr <number>`` (#1540) re-asks both questions at merge time against the live
-base-branch tip, for the case where a sibling bumped after the CI gate ran.
+The verdict depends on the PR's own diff alone, so a sibling landing first can
+no longer fail it. ``--pr <number>`` (#1540) stays as Champion's pre-merge
+check: it catches a PR opened under the old convention that still carries a
+hand-written bump behind a green check.
 
 Each test builds a throwaway git repo so nothing here depends on this
 repository's own history. Distinct file basename per the #58 cross-skill
@@ -99,6 +101,7 @@ def _run(
     head: str = "HEAD",
     pr_body: str | None = None,
     tip: str | None = None,
+    classify: bool = False,
 ):
     env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(repo)}
     if pr_body is not None:
@@ -106,6 +109,8 @@ def _run(
     cmd = ["bash", str(SCRIPT), "--base", base, "--head", head]
     if tip is not None:
         cmd += ["--tip", tip]
+    if classify:
+        cmd.append("--classify")
     return subprocess.run(
         cmd,
         cwd=repo,
@@ -121,6 +126,17 @@ def test_script_exists_and_is_executable() -> None:
     assert SCRIPT.stat().st_mode & 0o111, (
         "check-surface-version-bump.sh must be executable"
     )
+
+
+SURFACE_PATHS = [
+    "anvil/skills/memo/SKILL.md",
+    "anvil/lib/critics.py",
+    "anvil/roles/reviewer.md",
+    "anvil/agents/anvil-memo-draft.md",
+    "anvil/templates/themes/starter/theme.css",
+    "scripts/install-anvil.sh",
+    "scripts/resync-installed.sh",
+]
 
 
 # --- (a) no surface change ----------------------------------------------------
@@ -139,43 +155,47 @@ def test_non_surface_change_passes(repo: Path) -> None:
     assert "no installed-surface changes" in result.stdout
 
 
-def test_changelog_only_change_passes(repo: Path) -> None:
-    """CHANGELOG.md is not installed into a consumer — not part of the surface."""
+def test_changelog_fragment_only_change_passes(repo: Path) -> None:
+    """A fragment is not installed into a consumer — not part of the surface."""
     _git(repo, "checkout", "-q", "-b", "feature")
-    _write(repo, "CHANGELOG.md", "# Changelog\n")
-    _commit(repo, "docs: add changelog")
+    _write(repo, "changelog.d/1702-a-fix.fixed.md", "- **A fix (#1702).**\n")
+    _commit(repo, "fix: a non-surface fix")
 
     result = _run(repo)
     assert result.returncode == 0, result.stderr
+    assert "no installed-surface changes" in result.stdout
 
 
-# --- (b) surface change + VERSION bump ---------------------------------------
+# --- (b) surface change: the PR passes, the writer bumps ----------------------
 
 
-@pytest.mark.parametrize(
-    "relpath",
-    [
-        "anvil/skills/memo/SKILL.md",
-        "anvil/lib/critics.py",
-        "scripts/install-anvil.sh",
-        "scripts/resync-installed.sh",
-    ],
-)
-def test_surface_change_with_version_bump_passes(repo: Path, relpath: str) -> None:
+@pytest.mark.parametrize("relpath", SURFACE_PATHS)
+def test_surface_change_without_a_bump_passes(repo: Path, relpath: str) -> None:
+    """The #1708 inversion: a surface PR that leaves VERSION alone is correct."""
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, relpath, "# changed\n")
-    _write(repo, "VERSION", "0.11.1\n")
-    _commit(repo, "feat: change the surface and bump")
+    _commit(repo, "feat: change the installed surface")
 
     result = _run(repo)
     assert result.returncode == 0, result.stderr
-    assert "VERSION was bumped" in result.stdout
+    assert "installed surface changed" in result.stdout
+    assert "post-merge writer bumps VERSION" in result.stdout
+    assert MARKER in result.stdout, "the pass must still say how to opt out of a bump"
 
 
-# --- (c) marker exemption -----------------------------------------------------
+def test_deleted_surface_file_is_a_surface_change(repo: Path) -> None:
+    """Removing an installed file is a consumer-visible change too."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "anvil/skills/memo/SKILL.md").unlink()
+    _commit(repo, "feat: drop the memo skill body")
+
+    assert _run(repo, classify=True).stdout.strip() == "bump"
 
 
-def test_marker_in_pr_body_exempts(repo: Path) -> None:
+# --- (c) the marker: surface change, no bump ----------------------------------
+
+
+def test_marker_in_pr_body_is_reported(repo: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/skills/memo/SKILL.md", "# memo (typo fix)\n")
     _commit(repo, "docs: fix a typo in the memo skill")
@@ -183,9 +203,10 @@ def test_marker_in_pr_body_exempts(repo: Path) -> None:
     result = _run(repo, pr_body=f"## Summary\n\nTypo only.\n\n{MARKER}\n")
     assert result.returncode == 0, result.stderr
     assert "marker found in the PR body" in result.stdout
+    assert "will not bump VERSION" in result.stdout
 
 
-def test_marker_in_commit_message_exempts(repo: Path) -> None:
+def test_marker_in_commit_message_is_reported(repo: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/skills/memo/SKILL.md", "# memo (typo fix)\n")
     _commit(repo, f"docs: fix a typo in the memo skill\n\n{MARKER}\n")
@@ -195,7 +216,7 @@ def test_marker_in_commit_message_exempts(repo: Path) -> None:
     assert "marker found in a commit message" in result.stdout
 
 
-def test_marker_in_newest_commit_of_a_large_log_exempts(
+def test_marker_in_newest_commit_of_a_large_log_is_found(
     repo: Path, tmp_path: Path
 ) -> None:
     """A marker that IS in the range must not read as absent (#1577).
@@ -206,8 +227,8 @@ def test_marker_in_newest_commit_of_a_large_log_exempts(
     512 KiB — eight Linux pipe buffers — of older commit messages still to
     write, ``git log`` is blocked on a full pipe when ``grep`` goes away,
     dies of SIGPIPE (141), and ``pipefail`` fails the very pipeline that
-    found the marker: the gate then demands a VERSION bump for a change that
-    was explicitly exempted.
+    found the marker: the writer would then bump for a change that was
+    explicitly exempted.
     """
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/lib/critics.py", "# changed\n")
@@ -222,115 +243,188 @@ def test_marker_in_newest_commit_of_a_large_log_exempts(
     result = _run(repo)
     assert result.returncode == 0, result.stderr
     assert "marker found in a commit message" in result.stdout
+    assert _run(repo, classify=True).stdout.strip() == "exempt"
 
 
-def test_unrelated_pr_body_does_not_exempt(repo: Path) -> None:
-    """A body without the exact marker string is not an exemption."""
+def test_unrelated_pr_body_is_not_the_marker(repo: Path) -> None:
+    """A body without the exact marker string does not opt out of the bump."""
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/lib/critics.py", "# critics, revised\n")
     _commit(repo, "feat: revise critics")
 
-    result = _run(repo, pr_body="## Summary\n\nNo surface change, honest.\n")
-    assert result.returncode == 1
+    body = "## Summary\n\nNo surface change, honest.\n"
+    assert _run(repo, pr_body=body, classify=True).stdout.strip() == "bump"
 
 
-# --- (d) surface change alone -------------------------------------------------
+# --- (d) the PR must not write the version ------------------------------------
 
 
-@pytest.mark.parametrize(
-    "relpath",
-    [
-        "anvil/skills/memo/SKILL.md",
-        "anvil/lib/critics.py",
-        "anvil/roles/reviewer.md",
-        "anvil/agents/anvil-memo-draft.md",
-        "anvil/templates/themes/starter/theme.css",
-        "scripts/install-anvil.sh",
-        "scripts/resync-installed.sh",
-    ],
-)
-def test_surface_change_without_bump_fails(repo: Path, relpath: str) -> None:
+def test_version_bump_in_a_surface_pr_fails(repo: Path) -> None:
+    """What every surface PR did before #1708 is now the defect."""
     _git(repo, "checkout", "-q", "-b", "feature")
-    _write(repo, relpath, "# changed\n")
-    _commit(repo, "feat: change the installed surface")
-
-    result = _run(repo)
-    assert result.returncode == 1
-    assert "without a VERSION bump" in result.stderr
-    assert relpath in result.stderr
-    assert "./scripts/version.sh bump patch" in result.stderr
-    assert MARKER in result.stderr
-
-
-def test_deleted_surface_file_without_bump_fails(repo: Path) -> None:
-    """Removing an installed file is a consumer-visible change too."""
-    _git(repo, "checkout", "-q", "-b", "feature")
-    (repo / "anvil/skills/memo/SKILL.md").unlink()
-    _commit(repo, "feat: drop the memo skill body")
-
-    result = _run(repo)
-    assert result.returncode == 1
-
-
-# --- (e) --tip: concurrent VERSION bump on the base branch (#1508) -----------
-
-
-def _branched_pr(
-    repo: Path, pr_version: str, *, relpath: str = "anvil/lib/critics.py"
-) -> str:
-    """Branch ``feature`` off ``main``, change the surface, bump to ``pr_version``.
-
-    Returns the merge-base sha for tests that pass it directly, then
-    leaves ``main`` checked out so a test can advance it as a "sibling PR".
-    """
-    merge_base = _git(repo, "rev-parse", "HEAD").strip()
-    _git(repo, "checkout", "-q", "-b", "feature")
-    _write(repo, relpath, "# changed\n")
-    _write(repo, "VERSION", f"{pr_version}\n")
+    _write(repo, "anvil/lib/critics.py", "# changed\n")
+    _write(repo, "VERSION", "0.11.1\n")
     _commit(repo, "feat: change the surface and bump")
-    _git(repo, "checkout", "-q", "main")
-    return merge_base
+
+    result = _run(repo)
+    assert result.returncode == 1, result.stdout
+    assert "changes Anvil's version" in result.stderr
+    assert "VERSION: 0.11.0 -> 0.11.1" in result.stderr
+    assert "./scripts/version.sh set 0.11.0" in result.stderr, (
+        "the failure must print the command that converts the branch"
+    )
+    assert "post-merge-release" in result.stderr
 
 
-def _advance_main(repo: Path, version: str) -> None:
-    """A sibling PR lands on main after ``feature`` branched, bumping VERSION."""
+def test_version_bump_without_a_surface_change_fails(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "VERSION", "0.11.1\n")
+    _commit(repo, "chore: bump")
+
+    result = _run(repo)
+    assert result.returncode == 1, result.stdout
+    assert "VERSION: 0.11.0 -> 0.11.1" in result.stderr
+
+
+def test_marker_does_not_excuse_a_version_bump(repo: Path) -> None:
+    """The marker opts out of a bump; it is not a licence to write one."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed\n")
+    _write(repo, "VERSION", "0.11.1\n")
+    _commit(repo, f"feat: change the surface and bump\n\n{MARKER}\n")
+
+    assert _run(repo, pr_body=MARKER).returncode == 1
+
+
+VERSION_LINES = {
+    "CLAUDE.md": "# Anvil\n\n**Anvil Version**: {v}\n**Status**: fine\n",
+    "pyproject.toml": '[project]\nname = "anvil"\nversion = "{v}"\n',
+    "README.md": "# Anvil\n\n**Status:** v{v} — canary-hardened\n",
+}
+
+
+@pytest.mark.parametrize("relpath", sorted(VERSION_LINES))
+def test_every_version_bearing_file_is_guarded(repo: Path, relpath: str) -> None:
+    """A hand-edited version line outside VERSION is the same collision."""
+    for name, template in VERSION_LINES.items():
+        _write(repo, name, template.format(v="0.11.0"))
+    _commit(repo, "chore: add the other version-bearing files")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, relpath, VERSION_LINES[relpath].format(v="0.11.1"))
+    _commit(repo, "chore: hand-edit one version line")
+
+    result = _run(repo)
+    assert result.returncode == 1, result.stdout
+    assert f"{relpath}: 0.11.0 -> 0.11.1" in result.stderr
+
+
+def test_guarded_files_match_version_sh() -> None:
+    """The gate's file list is a literal copy of ``version.sh list``; pin them equal."""
+    listed = subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts" / "version.sh"), "list"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    script = SCRIPT.read_text(encoding="utf-8")
+    declared = script.split("VERSION_FILES=(", 1)[1].split(")", 1)[0]
+    assert [token.strip('"') for token in declared.split()] == listed
+
+
+def test_unrelated_edit_to_a_version_bearing_file_passes(repo: Path) -> None:
+    """Values are compared, not files: README and CLAUDE.md change all the time."""
+    for name, template in VERSION_LINES.items():
+        _write(repo, name, template.format(v="0.11.0"))
+    _commit(repo, "chore: add the other version-bearing files")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "README.md", VERSION_LINES["README.md"].format(v="0.11.0") + "\nMore.\n")
+    _write(repo, "CLAUDE.md", VERSION_LINES["CLAUDE.md"].format(v="0.11.0") + "\nMore.\n")
+    _commit(repo, "docs: update the guides")
+
+    result = _run(repo)
+    assert result.returncode == 0, result.stderr
+
+
+def test_adding_a_version_bearing_file_is_not_a_bump(repo: Path) -> None:
+    """One side has no value to compare; that is not a changed value."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "pyproject.toml", VERSION_LINES["pyproject.toml"].format(v="0.11.0"))
+    _commit(repo, "chore: add pyproject.toml")
+
+    result = _run(repo)
+    assert result.returncode == 0, result.stderr
+
+
+# --- (e) a sibling landing first cannot fail the PR (#1708) -------------------
+
+
+def _writer_bumps_main(repo: Path, version: str) -> None:
+    """A sibling PR merged and the post-merge writer bumped VERSION on main."""
     _write(repo, "anvil/skills/memo/SKILL.md", f"# memo {version}\n")
+    _commit(repo, "feat: sibling changes the surface")
     _write(repo, "VERSION", f"{version}\n")
-    _commit(repo, f"feat: sibling bumps to {version}")
+    _commit(repo, f"chore(release): bump Anvil to {version}")
 
 
-@pytest.mark.parametrize("main_bumps_version", [False, True])
 @pytest.mark.parametrize("tip", [None, "main"])
-def test_diverged_docs_pr_ignores_base_changes(
-    repo: Path, main_bumps_version: bool, tip: str | None
-) -> None:
+def test_surface_pr_passes_after_a_sibling_lands(repo: Path, tip: str | None) -> None:
+    """The regression this issue is about.
+
+    Under the in-PR bump the second of two concurrent surface PRs failed
+    here every time: it had chosen the number the first one landed.
+    """
     _git(repo, "branch", "feature")
-    _write(repo, "scripts/install-anvil.sh", "# changed on main\n")
-    if main_bumps_version:
-        _write(repo, "VERSION", "0.11.1\n")
-    _commit(repo, "change installer on main")
+    _writer_bumps_main(repo, "0.11.1")
+    _git(repo, "checkout", "-q", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed on feature\n")
+    _commit(repo, "fix: change critics")
+
+    result = _run(repo, tip=tip)
+    assert result.returncode == 0, result.stderr
+    assert "installed surface changed (1 file(s))" in result.stdout, (
+        "the sibling's surface change is not this PR's"
+    )
+
+
+def test_docs_pr_passes_after_a_sibling_lands(repo: Path) -> None:
+    _git(repo, "branch", "feature")
+    _writer_bumps_main(repo, "0.11.1")
     _git(repo, "checkout", "-q", "feature")
     _write(repo, "WORK_LOG.md", "# revised work log\n")
     _commit(repo, "docs: update work log")
 
-    result = _run(repo, tip=tip)
+    result = _run(repo)
     assert result.returncode == 0, result.stderr
     assert "no installed-surface changes" in result.stdout
 
 
-@pytest.mark.parametrize("tip", [None, "main"])
-def test_diverged_surface_pr_cannot_use_base_bump(repo: Path, tip: str | None) -> None:
-    _git(repo, "branch", "feature")
-    _advance_main(repo, "0.11.1")
-    _git(repo, "checkout", "-q", "feature")
+def test_pr_that_merged_the_bumped_base_passes(repo: Path) -> None:
+    """Updating a branch brings main's new VERSION in; that is not the PR's edit."""
+    _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/lib/critics.py", "# changed on feature\n")
-    _commit(repo, "change critics without bumping VERSION")
+    _commit(repo, "fix: change critics")
+    _git(repo, "checkout", "-q", "main")
+    _writer_bumps_main(repo, "0.11.1")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge main into feature", "main")
 
-    result = _run(repo, tip=tip)
+    result = _run(repo)
+    assert result.returncode == 0, result.stderr
+    assert (repo / "VERSION").read_text(encoding="utf-8").strip() == "0.11.1"
+
+
+def test_stale_in_pr_bump_fails_after_a_sibling_lands(repo: Path) -> None:
+    """A PR still carrying its own bump is told what to restore, whatever main holds."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed\n")
+    _write(repo, "VERSION", "0.11.1\n")
+    _commit(repo, "feat: change the surface and bump")
+    _git(repo, "checkout", "-q", "main")
+    _writer_bumps_main(repo, "0.11.1")
+
+    result = _run(repo, head="feature")
     assert result.returncode == 1, result.stdout
-    assert "without a VERSION bump" in result.stderr
-    assert "anvil/lib/critics.py" in result.stderr
-    assert "anvil/skills/memo/SKILL.md" not in result.stderr
+    assert "./scripts/version.sh set 0.11.0" in result.stderr
 
 
 def test_unrelated_histories_use_direct_diff(repo: Path) -> None:
@@ -339,134 +433,71 @@ def test_unrelated_histories_use_direct_diff(repo: Path) -> None:
     _commit(repo, "independent root with the same VERSION")
 
     result = _run(repo)
-    assert result.returncode == 1, result.stdout
-    assert "without a VERSION bump" in result.stderr
-    assert "anvil/lib/critics.py" in result.stderr
-
-
-def test_tip_collision_with_concurrent_bump_fails(repo: Path) -> None:
-    """The #1504 shape: both PRs bump to the same number off the same base."""
-    merge_base = _branched_pr(repo, "0.11.1")
-    _advance_main(repo, "0.11.1")
-
-    # Without --tip the gate is blind to the collision: that is the bug.
-    assert _run(repo, base=merge_base, head="feature").returncode == 0
-
-    result = _run(repo, base=merge_base, head="feature", tip="main")
-    assert result.returncode == 1
-    assert "0.11.1" in result.stderr
-    assert "not newer than" in result.stderr
-    assert "./scripts/version.sh bump patch" in result.stderr
-
-
-def test_tip_ahead_of_head_fails(repo: Path) -> None:
-    """Main moved past the PR's bumped number: head is strictly lower, not equal."""
-    merge_base = _branched_pr(repo, "0.11.1")
-    _advance_main(repo, "0.11.2")
-
-    result = _run(repo, base=merge_base, head="feature", tip="main")
-    assert result.returncode == 1
-
-
-def test_tip_numeric_not_lexical_ordering(repo: Path) -> None:
-    """0.11.10 is newer than 0.11.9 — a plain string compare gets this wrong."""
-    _write(repo, "VERSION", "0.11.9\n")
-    _commit(repo, "chore: version 0.11.9")
-    merge_base = _branched_pr(repo, "0.11.10")
-    result = _run(repo, base=merge_base, head="feature", tip="main")
     assert result.returncode == 0, result.stderr
+    assert "installed surface changed" in result.stdout
 
 
-def test_tip_below_head_passes(repo: Path) -> None:
-    """The ordinary case: main has not moved, so head's bump is a real advance."""
-    merge_base = _branched_pr(repo, "0.11.1")
-
-    result = _run(repo, base=merge_base, head="feature", tip="main")
-    assert result.returncode == 0, result.stderr
-    assert "VERSION was bumped" in result.stdout
+# --- (f) --classify: the writer's per-commit question -------------------------
 
 
-def test_tip_below_head_after_unrelated_main_change_passes(repo: Path) -> None:
-    """Main moved on a non-VERSION change: still a real advance over its tip."""
-    merge_base = _branched_pr(repo, "0.11.1")
-    _write(repo, "docs/README.md", "# docs, revised\n")
-    _commit(repo, "docs: unrelated")
-
-    result = _run(repo, base=merge_base, head="feature", tip="main")
-    assert result.returncode == 0, result.stderr
-
-
-def test_tip_ignored_when_no_surface_change(repo: Path) -> None:
-    """A docs-only PR owes no bump, so a colliding tip VERSION is irrelevant."""
-    merge_base = _git(repo, "rev-parse", "HEAD").strip()
-    _git(repo, "checkout", "-q", "-b", "feature")
+def test_classify_prints_one_word_per_case(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "docs-only")
     _write(repo, "docs/README.md", "# docs, revised\n")
     _commit(repo, "docs: revise notes")
-    _git(repo, "checkout", "-q", "main")
-    _advance_main(repo, "0.11.1")
+    none = _run(repo, classify=True)
 
-    result = _run(repo, base=merge_base, head="feature", tip="main")
+    _git(repo, "checkout", "-q", "-b", "surface", "main")
+    _write(repo, "anvil/lib/critics.py", "# changed\n")
+    _commit(repo, "feat: change critics")
+    bump = _run(repo, classify=True)
+    exempt = _run(repo, classify=True, pr_body=MARKER)
+
+    for result, word in ((none, "none"), (bump, "bump"), (exempt, "exempt")):
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == f"{word}\n", "the writer parses this output"
+
+
+def test_classify_does_not_judge_a_version_edit(repo: Path) -> None:
+    """A merge that carried its own bump is history, not something to refuse."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "anvil/lib/critics.py", "# changed\n")
+    _write(repo, "VERSION", "0.11.1\n")
+    _commit(repo, "feat: change the surface and bump")
+
+    result = _run(repo, classify=True)
     assert result.returncode == 0, result.stderr
-    assert "no installed-surface changes" in result.stdout
+    assert result.stdout == "bump\n"
 
 
-def test_tip_skipped_when_marker_exempts(repo: Path) -> None:
-    """The marker declares no installed-behavior change; there is nothing to bump."""
-    merge_base = _git(repo, "rev-parse", "HEAD").strip()
+def test_classify_reads_a_merge_commit_against_its_first_parent(repo: Path) -> None:
+    """How the writer asks: ``--base <merge>^ --head <merge>``."""
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/skills/memo/SKILL.md", "# memo (typo fix)\n")
-    _commit(repo, "docs: fix a typo in the memo skill")
+    _commit(repo, f"docs: fix a typo\n\n{MARKER}\n")
     _git(repo, "checkout", "-q", "main")
-    _advance_main(repo, "0.11.1")
+    _write(repo, "docs/README.md", "# docs, revised on main\n")
+    _commit(repo, "docs: unrelated")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #9", "feature")
 
-    result = _run(repo, base=merge_base, head="feature", tip="main", pr_body=MARKER)
-    assert result.returncode == 0, result.stderr
-    assert "marker found in the PR body" in result.stdout
+    result = _run(repo, base="HEAD^", head="HEAD", classify=True)
+    assert result.stdout == "exempt\n", (
+        "the marker in a PR commit must be visible from the merge commit"
+    )
 
 
-def test_surface_change_without_bump_still_fails_with_tip(repo: Path) -> None:
-    """--tip only adds a check; the original no-bump failure is unchanged."""
-    merge_base = _git(repo, "rev-parse", "HEAD").strip()
+# --- (g) --tip is accepted and ignored ----------------------------------------
+
+
+@pytest.mark.parametrize("tip", ["main", "origin/", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"])
+def test_tip_is_ignored(repo: Path, tip: str) -> None:
+    """Old guidance still passes ``--tip``; it must not become a usage error."""
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/lib/critics.py", "# changed\n")
     _commit(repo, "feat: change the surface")
-    _git(repo, "checkout", "-q", "main")
 
-    result = _run(repo, base=merge_base, head="feature", tip="main")
-    assert result.returncode == 1
-    assert "without a VERSION bump" in result.stderr
-
-
-def test_unresolvable_tip_is_usage_error(repo: Path) -> None:
-    result = _run(repo, tip="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
-    assert result.returncode == 2
-    assert "tip ref" in result.stderr
-    assert "not found" in result.stderr
-
-
-def test_origin_slash_tip_is_usage_error(repo: Path) -> None:
-    """The exact tip a merge-group run exports when base_ref is absent/empty.
-
-    The workflow strips refs/heads/ off merge_group.base_ref and exports
-    GATE_TIP_REF=origin/<branch>; an absent/empty field yields the literal
-    string "origin/" -- non-empty, so the workflow's :? expansion never fires
-    (issue #1529). The script's tip-ref existence check is what fails the
-    run loudly (exit 2), and this pins that reliance explicitly.
-    """
-    result = _run(repo, tip="origin/")
-    assert result.returncode == 2
-    assert "tip ref 'origin/' not found" in result.stderr
-
-
-def test_tip_without_version_file_is_usage_error(repo: Path) -> None:
-    """A tip that has no VERSION to compare against is unevaluable, not a pass."""
-    merge_base = _branched_pr(repo, "0.11.1")
-    (repo / "VERSION").unlink()
-    _commit(repo, "chore: drop VERSION on main")
-
-    result = _run(repo, base=merge_base, head="feature", tip="main")
-    assert result.returncode == 2
-    assert "VERSION" in result.stderr
+    result = _run(repo, tip=tip)
+    assert result.returncode == 0, result.stderr
+    assert "--tip is ignored" in result.stderr
 
 
 # --- usage / contract ---------------------------------------------------------
@@ -534,25 +565,21 @@ def test_workflow_wires_the_script() -> None:
     assert "pull_request:" in text
 
 
-def test_workflow_passes_the_base_branch_tip() -> None:
-    """The gate must compare against the base branch's tip, not only base.sha (#1508)."""
+def test_workflow_no_longer_compares_against_the_base_tip() -> None:
+    """A PR carries no VERSION, so there is no tip to compare it with (#1708)."""
     text = (REPO_ROOT / ".github" / "workflows" / "version-bump-gate.yml").read_text(
         encoding="utf-8"
     )
-    # The invocation is event-branched: each arm derives TIP, and the gate call
-    # passes --tip "$TIP" once for both.
-    assert 'TIP="origin/$BASE_REF"' in text, (
-        "pull_request arm must target the base branch's tip (#1508)"
+    assert "--tip" not in text
+    assert "GATE_TIP_REF" not in text
+
+
+def test_workflow_checks_changelog_fragments() -> None:
+    """The other shared edit point is gated in the same workflow."""
+    text = (REPO_ROOT / ".github" / "workflows" / "version-bump-gate.yml").read_text(
+        encoding="utf-8"
     )
-    assert 'TIP="${GATE_TIP_REF:?' in text, (
-        "merge_group arm must consume the resolve step's exported tip (#1508)"
-    )
-    assert 'GATE_TIP_REF=origin/' in text, (
-        "resolve step must export the base branch's tip for the queue arm (#1508)"
-    )
-    assert '--tip "$TIP"' in text, (
-        "gate invocation must pass the derived tip (#1508)"
-    )
+    assert "scripts/changelog-fragments.py check" in text
 
 
 def test_marker_convention_is_documented_in_claude_md() -> None:
@@ -563,21 +590,26 @@ def test_marker_convention_is_documented_in_claude_md() -> None:
     assert "check-surface-version-bump.sh" in text
 
 
-def test_tip_flag_is_documented_in_claude_md() -> None:
+def test_post_merge_bump_is_documented_in_claude_md() -> None:
     text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "--tip" in text, "the --tip flag and its residual race must be documented"
+    section = text.split("### Installed-surface VERSION discipline", 1)[1]
+    section = section.split("\n### ", 1)[0]
+    assert "post-merge-release" in section
+    assert "#1708" in section
+    assert "./scripts/version.sh bump patch" not in section, (
+        "the section must no longer tell a Builder to bump in the PR"
+    )
 
 
-# --- (f) --pr: merge-time re-check against the live base tip (#1540) ----------
+# --- (h) --pr: Champion's pre-merge check (#1540) -----------------------------
 #
-# The CI gate ran when the PR head was pushed. A sibling PR can bump VERSION on
-# the base branch afterwards, so by merge time a green check is minutes stale
-# and the collision costs a Doctor round-trip (PR #1532). ``--pr <number>``
-# re-evaluates one PR against the base branch AS IT IS NOW: one uncached REST
-# call for ``base.ref`` / ``head.sha`` / ``body``, a fresh fetch of the base
-# branch and of ``refs/pull/<N>/head``, then the existing gate with
-# ``--base`` = merge-base, ``--tip`` = the live base tip and ``PR_BODY`` = the
-# live PR body.
+# A sibling merge can no longer invalidate a PR, so this is no longer a race
+# detector. It stays because a PR opened under the old convention can still
+# carry a hand-written bump behind a green check that predates the inverted
+# gate. ``--pr <number>`` evaluates one PR as it is NOW: one uncached REST call
+# for ``base.ref`` / ``head.sha`` / ``body``, a fresh fetch of the base branch
+# and of ``refs/pull/<N>/head``, then the same check with ``--base`` =
+# merge-base and ``PR_BODY`` = the live PR body.
 #
 # The fixture is offline: a bare repo stands in for the forge (it carries
 # ``refs/heads/main`` and ``refs/pull/<N>/head``), a clone of it is Champion's
@@ -747,15 +779,12 @@ def _stub_calls(tmp_path: Path) -> str:
     return log.read_text(encoding="utf-8") if log.exists() else ""
 
 
-def test_pr_passes_when_bump_is_newer_than_live_tip(tmp_path: Path) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+def test_pr_surface_change_passes(tmp_path: Path) -> None:
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
     assert result.returncode == 0, result.stderr
-    assert "VERSION was bumped" in result.stdout
-    assert "tip is 0.11.0" in result.stdout
+    assert "post-merge writer bumps VERSION" in result.stdout
     assert f"api repos/{PR_REPO}/pulls/{PR_NUMBER}" in _stub_calls(tmp_path)
 
 
@@ -763,36 +792,46 @@ def test_pr_passes_when_bump_is_newer_than_live_tip(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "shadow_ref", ["refs/heads/main", f"refs/pull/{PR_NUMBER}/head"]
 )
-def test_pr_collision_after_base_advances_fails(
+def test_pr_passes_after_a_sibling_and_the_writer_land(
     tmp_path: Path, subdir: str, shadow_ref: str
 ) -> None:
-    """The PR #1532 race: a green CI check, then a sibling lands the same number.
+    """The PR #1532 / #1685 shape, which used to exit 1 here.
 
-    A local branch named origin/main at the old base would mask the tip's
-    VERSION. At the PR head it would make the merge-base diff empty.
+    A green check, then a sibling lands and the writer bumps ``main``.
+    Nothing about this PR changed, so nothing about its verdict may. A local
+    branch named origin/main must not shadow the remote-tracking ref either.
     """
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
     _git(remote.clone, "fetch", "origin", f"{shadow_ref}:refs/heads/origin/main")
     remote.advance_main(
         {"anvil/skills/memo/SKILL.md": "# memo 0.11.1\n", "VERSION": "0.11.1\n"},
-        "feat: sibling bumps to 0.11.1",
+        "chore(release): bump Anvil to 0.11.1",
     )
     assert remote.clone_version_at("refs/remotes/origin/main") == "0.11.0"
 
     result = _run_pr(
         tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), cwd=remote.clone / subdir
     )
-    assert result.returncode == 1, (result.stdout, result.stderr)
-    assert "0.11.1 is not newer than 0.11.1" in result.stderr
-    assert "./scripts/version.sh bump patch" in result.stderr
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "installed surface changed (1 file(s))" in result.stdout
     assert remote.clone_version_at("refs/remotes/origin/main") == "0.11.1", (
         "--pr must refresh the base branch's remote-tracking ref"
     )
 
 
-def test_pr_marker_in_live_body_exempts(tmp_path: Path) -> None:
+def test_pr_carrying_its_own_bump_fails(tmp_path: Path) -> None:
+    """The case --pr is kept for: an old-convention PR behind a stale green check."""
+    remote = _build_pr_remote(
+        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
+    )
+
+    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
+    assert result.returncode == 1, result.stdout
+    assert "VERSION: 0.11.0 -> 0.11.1" in result.stderr
+    assert "./scripts/version.sh set 0.11.0" in result.stderr
+
+
+def test_pr_marker_in_live_body_is_reported(tmp_path: Path) -> None:
     remote = _build_pr_remote(
         tmp_path, {"anvil/skills/memo/SKILL.md": "# memo (typo fix)\n"}
     )
@@ -804,7 +843,7 @@ def test_pr_marker_in_live_body_exempts(tmp_path: Path) -> None:
 
 def test_pr_live_body_overrides_a_stale_pr_body_env(tmp_path: Path) -> None:
     """Only the live body speaks for the PR: a marker in the ambient PR_BODY
-    that the PR itself no longer carries is not an exemption."""
+    that the PR itself no longer carries does not opt out of the bump."""
     remote = _build_pr_remote(
         tmp_path, {"anvil/skills/memo/SKILL.md": "# memo, revised\n"}
     )
@@ -815,15 +854,16 @@ def test_pr_live_body_overrides_a_stale_pr_body_env(tmp_path: Path) -> None:
         pr_meta=_pr_meta(remote.pr_head, "no marker here"),
         env_extra={"PR_BODY": MARKER},
     )
-    assert result.returncode == 1
-    assert "without a VERSION bump" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert "post-merge writer bumps VERSION" in result.stdout
+    assert "marker found" not in result.stdout
 
 
-def test_pr_non_surface_pr_after_base_advances_passes(tmp_path: Path) -> None:
+def test_pr_non_surface_pr_passes(tmp_path: Path) -> None:
     remote = _build_pr_remote(tmp_path, {"docs/README.md": "# docs, revised\n"})
     remote.advance_main(
         {"anvil/skills/memo/SKILL.md": "# memo 0.11.1\n", "VERSION": "0.11.1\n"},
-        "feat: sibling bumps to 0.11.1",
+        "chore(release): bump Anvil to 0.11.1",
     )
 
     result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
@@ -831,15 +871,7 @@ def test_pr_non_surface_pr_after_base_advances_passes(tmp_path: Path) -> None:
     assert "no installed-surface changes" in result.stdout
 
 
-def test_pr_surface_change_without_bump_fails(tmp_path: Path) -> None:
-    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
-
-    result = _run_pr(tmp_path, remote, pr_meta=_pr_meta(remote.pr_head))
-    assert result.returncode == 1
-    assert "without a VERSION bump" in result.stderr
-
-
-def test_pr_marker_in_commit_message_exempts(tmp_path: Path) -> None:
+def test_pr_marker_in_commit_message_is_reported(tmp_path: Path) -> None:
     remote = _build_pr_remote(
         tmp_path,
         {"anvil/skills/memo/SKILL.md": "# memo (typo fix)\n"},
@@ -851,14 +883,12 @@ def test_pr_marker_in_commit_message_exempts(tmp_path: Path) -> None:
     assert "marker found in a commit message" in result.stdout
 
 
-# --- (g) --pr fail-closed: exit 2 is "could not evaluate", never a verdict ----
+# --- (i) --pr fail-closed: exit 2 is "could not evaluate", never a verdict ----
 
 
 def test_pr_head_moved_mid_check_is_fail_closed(tmp_path: Path) -> None:
     """The API's head.sha is stale by the time the fetch runs: do not guess."""
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
     stale_sha = remote.pr_head
     moved_sha = remote.commit_on_pr(
         {"anvil/lib/critics.py": "# changed again\n"},
@@ -870,13 +900,11 @@ def test_pr_head_moved_mid_check_is_fail_closed(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert "moved" in result.stderr
     assert stale_sha in result.stderr
-    assert "not newer than" not in result.stderr
+    assert "OK" not in result.stdout
 
 
 def test_pr_base_fetch_failure_is_fail_closed(tmp_path: Path) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(
         tmp_path,
@@ -891,9 +919,7 @@ def test_pr_base_fetch_failure_is_fail_closed(tmp_path: Path) -> None:
 
 def test_pr_head_fetch_failure_is_fail_closed(tmp_path: Path) -> None:
     """No refs/pull/<N>/head on the remote (a closed PR, a wrong --remote)."""
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(
         tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), pr_number=PR_NUMBER + 1
@@ -904,9 +930,7 @@ def test_pr_head_fetch_failure_is_fail_closed(tmp_path: Path) -> None:
 
 
 def test_pr_api_failure_is_fail_closed(tmp_path: Path) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(tmp_path, remote, pr_meta=None)
     assert result.returncode == 2
@@ -915,9 +939,7 @@ def test_pr_api_failure_is_fail_closed(tmp_path: Path) -> None:
 
 
 def test_pr_missing_gh_is_fail_closed(tmp_path: Path) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(
         tmp_path,
@@ -931,9 +953,7 @@ def test_pr_missing_gh_is_fail_closed(tmp_path: Path) -> None:
 
 def test_pr_unresolvable_merge_base_is_fail_closed(tmp_path: Path) -> None:
     """A PR head with no common ancestor with the base branch cannot be diffed."""
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
     _git(remote.src, "checkout", "-q", "--orphan", "unrelated")
     _git(remote.src, "rm", "-rq", "--cached", ".")
     for path in remote.src.iterdir():
@@ -952,9 +972,7 @@ def test_pr_unresolvable_merge_base_is_fail_closed(tmp_path: Path) -> None:
 
 
 def test_pr_non_numeric_is_usage_error(tmp_path: Path) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(
         tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), pr_number="seven"
@@ -971,9 +989,7 @@ def test_pr_non_numeric_is_usage_error(tmp_path: Path) -> None:
 def test_pr_conflicts_with_explicit_refs(
     tmp_path: Path, flag: str, operand: tuple[str, ...]
 ) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(
         tmp_path, remote, pr_meta=_pr_meta(remote.pr_head), args=(flag, *operand)
@@ -998,9 +1014,7 @@ def test_pr_repo_resolution(
     env_extra: dict[str, str] | None,
     expect_repo_view: bool,
 ) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(
         tmp_path,
@@ -1016,9 +1030,7 @@ def test_pr_repo_resolution(
 
 
 def test_pr_explicit_repo_wins_over_loom_repo(tmp_path: Path) -> None:
-    remote = _build_pr_remote(
-        tmp_path, {"anvil/lib/critics.py": "# changed\n", "VERSION": "0.11.1\n"}
-    )
+    remote = _build_pr_remote(tmp_path, {"anvil/lib/critics.py": "# changed\n"})
 
     result = _run_pr(
         tmp_path,
@@ -1030,7 +1042,7 @@ def test_pr_explicit_repo_wins_over_loom_repo(tmp_path: Path) -> None:
     assert f"api repos/{PR_REPO}/pulls/{PR_NUMBER}" in _stub_calls(tmp_path)
 
 
-# --- (h) --pr leaves the --base/--head/--tip contract untouched ----------------
+# --- (j) --pr leaves the --base/--head contract untouched ---------------------
 
 
 def _git_logging_wrapper(tmp_path: Path) -> Path:
@@ -1059,8 +1071,7 @@ def test_without_pr_makes_no_gh_call_and_no_fetch(
 ) -> None:
     _git(repo, "checkout", "-q", "-b", "feature")
     _write(repo, "anvil/lib/critics.py", "# changed\n")
-    _write(repo, "VERSION", "0.11.1\n")
-    _commit(repo, "feat: change the surface and bump")
+    _commit(repo, "feat: change the surface")
     _git(repo, "checkout", "-q", "main")
 
     wrapper = _git_logging_wrapper(tmp_path)
@@ -1070,16 +1081,7 @@ def test_without_pr_makes_no_gh_call_and_no_fetch(
         "GH_BIN": str(_gh_stub(tmp_path, None)),
     }
     result = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--base",
-            "main",
-            "--head",
-            "feature",
-            "--tip",
-            "main",
-        ],
+        ["bash", str(SCRIPT), "--base", "main", "--head", "feature"],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -1087,20 +1089,26 @@ def test_without_pr_makes_no_gh_call_and_no_fetch(
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "VERSION was bumped" in result.stdout
+    assert "post-merge writer bumps VERSION" in result.stdout
     git_calls = (tmp_path / "gitbin" / "git.log").read_text(encoding="utf-8")
     assert not any(
         line.split(" ")[0] in {"fetch", "pull"} for line in git_calls.splitlines()
-    ), f"--base/--head/--tip must not fetch:\n{git_calls}"
-    assert _stub_calls(tmp_path) == "", "--base/--head/--tip must not call gh"
+    ), f"--base/--head must not fetch:\n{git_calls}"
+    assert _stub_calls(tmp_path) == "", "--base/--head must not call gh"
 
 
-def test_help_documents_pr_mode_without_leaking_code() -> None:
+def test_help_documents_every_mode_without_leaking_code() -> None:
     result = subprocess.run(
         ["bash", str(SCRIPT), "--help"], capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stderr
-    for needle in ("--pr <number>", "--repo <owner/repo>", "--remote <name>", "GH_BIN"):
+    for needle in (
+        "--pr <number>",
+        "--repo <owner/repo>",
+        "--remote <name>",
+        "GH_BIN",
+        "--classify",
+    ):
         assert needle in result.stdout, f"--help must document {needle!r}"
     assert "set -euo pipefail" not in result.stdout, "--help must not leak code"
     assert "Exit codes" in result.stdout and "0 -" in result.stdout, (
@@ -1115,9 +1123,7 @@ def test_champion_pre_merge_check_is_documented_in_claude_md() -> None:
     assert "check-surface-version-bump.sh --pr <" in section, (
         "Champion's pre-merge invocation must be documented in the VERSION section"
     )
-    assert "#1540" in section and "2026-12-02" in section, (
-        "the section must record the operator ruling that kept the in-PR model"
-    )
+    assert "#1540" in section, "the section must say where the check came from"
     assert "loom:changes-requested" in section, (
         "exit 1 must route the PR to Doctor via loom:changes-requested"
     )
@@ -1126,11 +1132,11 @@ def test_champion_pre_merge_check_is_documented_in_claude_md() -> None:
     )
 
 
-def test_scripts_readme_lists_pr_mode() -> None:
+def test_scripts_readme_lists_the_modes() -> None:
     readme = (REPO_ROOT / "scripts" / "README.md").read_text(encoding="utf-8")
     row = next(
         line
         for line in readme.splitlines()
         if line.startswith("| `check-surface-version-bump.sh`")
     )
-    assert "--tip" in row and "--pr <number>" in row
+    assert "--classify" in row and "--pr <number>" in row

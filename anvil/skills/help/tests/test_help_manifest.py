@@ -1,7 +1,8 @@
-"""Manifest parsing + degraded-mode fallback (issue #725), and the linked
+"""Manifest parsing + degraded-mode fallback (issue #725), the linked
 manifest a ``install.sh --link`` consumer carries (issue #1563): it names a
 channel instead of listing skills and a version, so both are read through the
-link."""
+link -- and the ``skipped_overrides`` list beside ``installed_skills``, whose
+consumer-modified skills are installed too (issue #1666)."""
 
 from __future__ import annotations
 
@@ -207,6 +208,117 @@ def test_skill_named_in_manifest_but_dir_absent(tmp_path):
     assert "ghost" in model.unknown_skills
     assert model.find("ghost") is None
     assert model.find("memo") is not None
+
+
+# ---------------------------------------------------------------------------
+# Consumer-modified skills (issue #1666): the installer records a skill it
+# preserved rather than copied under `skipped_overrides`, not under
+# `installed_skills`. Its body is on disk like any other skill, so the
+# installed set is both lists together.
+# ---------------------------------------------------------------------------
+
+
+def test_manifest_reads_skipped_overrides(tmp_path):
+    write_manifest(
+        tmp_path,
+        installed_skills=["memo"],
+        skipped_overrides=["essay"],
+        skill_versions={"memo": "0.9.0", "essay": "0.8.0"},
+    )
+    result = introspect.read_manifest(tmp_path)
+    assert result.ok is True
+    assert result.installed_skills == ("memo",)
+    assert result.skipped_overrides == ("essay",)
+
+
+def test_manifest_without_skipped_overrides_still_parses(tmp_path):
+    """A pre-#152 manifest carries no `skipped_overrides`: none are frozen."""
+    write_manifest(tmp_path, installed_skills=["memo"])
+    result = introspect.read_manifest(tmp_path)
+    assert result.ok is True
+    assert result.skipped_overrides == ()
+
+
+@pytest.mark.parametrize("skipped_overrides", ["essay", {"essay": "0.8.0"}, 7, None])
+def test_manifest_tolerates_a_skipped_overrides_that_is_not_a_list(
+    tmp_path, skipped_overrides
+):
+    """Only a list is read; anything else is "none", never a bad manifest."""
+    write_manifest(
+        tmp_path,
+        installed_skills=["memo"],
+        raw=json.dumps(
+            {"installed_skills": ["memo"], "skipped_overrides": skipped_overrides}
+        ),
+    )
+    result = introspect.read_manifest(tmp_path)
+    assert result.ok is True
+    assert result.skipped_overrides == ()
+
+
+def test_manifest_keeps_the_string_entries_of_a_malformed_skipped_overrides(tmp_path):
+    """As check-install-staleness.sh reads the field: the strings count."""
+    write_manifest(
+        tmp_path,
+        installed_skills=["memo"],
+        raw=json.dumps(
+            {"installed_skills": ["memo"], "skipped_overrides": ["essay", 7]}
+        ),
+    )
+    result = introspect.read_manifest(tmp_path)
+    assert result.ok is True
+    assert result.skipped_overrides == ("essay",)
+
+
+def test_build_model_lists_consumer_modified_skills(tmp_path):
+    build_repo(tmp_path)
+    write_manifest(
+        tmp_path,
+        installed_skills=["memo"],
+        skipped_overrides=["essay"],
+        skill_versions={"memo": "0.9.0", "essay": "0.8.0"},
+    )
+
+    model = introspect.build_model(tmp_path)
+
+    assert model.degraded is False
+    assert [s.name for s in model.skills] == ["essay", "memo"]
+    assert model.unknown_skills == ()
+    essay = model.find("essay")
+    assert essay is not None
+    assert essay.consumer_modified is True
+    assert essay.version == "0.8.0"
+    memo = model.find("memo")
+    assert memo is not None
+    assert memo.consumer_modified is False
+    assert memo.version == "0.9.0"
+
+
+def test_build_model_names_a_skill_listed_twice_once(tmp_path):
+    """The two lists are disjoint by contract; a hand-edited manifest that
+    names a skill in both still lists it once, as consumer-modified."""
+    build_repo(tmp_path)
+    write_manifest(
+        tmp_path,
+        installed_skills=["memo", "essay"],
+        skipped_overrides=["essay"],
+        skill_versions={"memo": "0.9.0", "essay": "0.8.0"},
+    )
+
+    model = introspect.build_model(tmp_path)
+
+    assert [s.name for s in model.skills] == ["essay", "memo"]
+    assert model.find("essay").consumer_modified is True
+
+
+def test_build_model_consumer_modified_skill_with_no_dir_is_unknown(tmp_path):
+    build_repo(tmp_path)
+    write_manifest(tmp_path, installed_skills=["memo"], skipped_overrides=["ghost"])
+
+    model = introspect.build_model(tmp_path)
+
+    assert model.unknown_skills == ("ghost",)
+    assert [s.name for s in model.skills] == ["memo"]
 
 
 # ---------------------------------------------------------------------------

@@ -26,6 +26,13 @@
 # `uv run --project .anvil ...` skip without it, and 145 of them skipped green
 # on every run. `-rfEs` lists each skip that remains with its reason, on top of
 # the default failed/error lines (a bare -rs replaces those).
+#
+# Reusable (#1708): tag-on-version.yml calls this workflow with `ref` set to
+# the commit it is about to tag. The version commit that
+# post-merge-release.yml writes on main has no pull request and so no PR run
+# of this suite; the call tests exactly that commit before `v<VERSION>` is
+# created for it. `ref` is empty on PR and merge-group events, where checkout
+# keeps its default.
 name: pytest
 
 on:
@@ -33,6 +40,13 @@ on:
     types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to test. Empty: the triggering event's default ref."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -42,8 +56,10 @@ concurrency:
   # pending merge-group run can never be superseded by another run (ci
   # principles rule 11 / .loom/docs/merge-queue-ci.md). PR runs key on the PR
   # number and cancel superseded runs; `cancel-in-progress` is PR-only so a
-  # started merge-group run is never cancelled (rule 2).
-  group: pytest-${{ github.event.merge_group.head_sha || github.event.pull_request.number || github.ref }}
+  # started merge-group run is never cancelled (rule 2). A called run keys on
+  # the commit it was asked to test, so two version commits never share a
+  # group, and the caller's event is not `pull_request`, so it is not cancelled.
+  group: pytest-${{ inputs.ref || github.event.merge_group.head_sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -54,6 +70,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v7

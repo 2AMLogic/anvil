@@ -8,9 +8,12 @@ Operational scripts for anvil maintenance and installation.
 |---|---|---|
 | `version.sh` | working | Show / check / set the anvil version across all version-bearing files |
 | `install-anvil.sh` | working | Install anvil into a consumer repo (`./install-anvil.sh /path/to/repo`, or the root `install.sh` shim); linked mode via `--host` / `--link` / `--copy` |
-| `check-changelog-entry.sh` | working | Deterministic pre-flight: does a `feat`/`fix`/`security` PR carry a `CHANGELOG.md` entry, or a stated exemption? (`<pr-number>` live, or `--title/--body-file/--files-file` offline; exit 0/1/2 — issue #1037, contract in `CLAUDE.md` § "Changelog discipline") |
+| `check-changelog-entry.sh` | working | Deterministic pre-flight: does a `feat`/`fix`/`security` PR add a `changelog.d/` fragment, or state an exemption? (`<pr-number>` live, or `--title/--body-file/--files-file` offline with `git diff --name-status --no-renames` output; exit 0/1/2 — issues #1037, #1708, contract in `CLAUDE.md` § "Changelog discipline") |
 | `resync-installed.sh` | working | Ships into a consumer at `.anvil/scripts/resync-installed.sh`; refreshes an existing install from its recorded source, non-destructively (issue #894) |
-| `check-surface-version-bump.sh` | working | Deterministic pre-flight: does an installed-surface change carry a `VERSION` bump or a `<!-- loom:no-surface-change -->` marker? (`--base`/`--head`/`--tip`/`--list-paths`; `--pr <number>` re-runs it against the live base-branch tip right before a merge, with `--repo`/`--remote` and a `GH_BIN` override for offline tests; exit 0/1/2 — issue #1152, contract in `CLAUDE.md` § "Installed-surface VERSION discipline") |
+| `check-surface-version-bump.sh` | working | Deterministic pre-flight: a PR must not change the version; reports whether its installed-surface change earns a post-merge bump or carries the `<!-- loom:no-surface-change -->` marker (`--base`/`--head`/`--list-paths`; `--classify` prints `none`/`exempt`/`bump` for the post-merge writer; `--pr <number>` checks a live PR right before a merge, with `--repo`/`--remote` and a `GH_BIN` override for offline tests; `--tip` is accepted and ignored; exit 0/1/2 — issues #1152, #1708, contract in `CLAUDE.md` § "Installed-surface VERSION discipline") |
+| `changelog-fragments.py` | working | Changelog fragments (`changelog.d/<slug>.<category>.md`): `check --base <ref>` fails a PR that edits `CHANGELOG.md` directly, turns it into anything but a regular file, changes a pending entry, or adds a malformed fragment, `collate` moves pending fragments under `[Unreleased]` and deletes them (and refuses a `CHANGELOG.md` that is not a regular file, leaving every fragment in place), `list` prints the pending ones (stdlib only; exit 0/1/2 — issue #1708) |
+| `version-commit.sh` | working | Resolve the first-parent commit that introduced the version at a branch tip, or validate an explicit backfill SHA against that history (`tag-on-version.yml` does, for a `sha` it is dispatched with) |
+| `post-merge-release.sh` | working | The one writer of `VERSION` and `CHANGELOG.md`, run on `main` by `.github/workflows/post-merge-release.yml`: bumps the patch version for merged installed-surface changes, collates pending fragments, pushes one commit without force and rebuilds it if `main` moved, then reports the current version commit for tagging (`--dry-run`, `--repo`; exit 0/2 — issue #1708) |
 | `check-install-staleness.sh` | working | Strictly read-only: is a consumer's `.anvil/` tree *actually* at the `anvil_version` its manifest claims, or are skills frozen behind it? (`[<target-repo>] [--json] [--quiet]`; exit 0 = uniformly current / 1 = N frozen / 2 = could not evaluate — issue #1320) |
 | `generate-anvil-agents.py` | working | Regenerate the checked-in `anvil/agents/` per-(skill, phase) agent definitions from each skill's command list |
 | `new-skill.sh` | planned | Scaffold a new skill from `anvil/templates/` |
@@ -82,11 +85,14 @@ every install by Stage 8) closes that gap from the consumer side:
 
 It resolves the recorded source checkout (the gitignored `.anvil/.install-local.json` sidecar
 first, falling back to a legacy pre-#894 install's inline `anvil_source` field in
-`install-metadata.json`), reads the manifest's `installed_skills`, and re-invokes that source's
-own `install-anvil.sh` with exactly that skill set and no `--force` — the existing hash-tracked
-"preserve consumer edits, auto-upgrade unmodified files" contract *is* the non-destructive
-refresh, and passing back the unchanged skill selection means the installer's removed-skill
-prune can never fire (resync never uninstalls).
+`install-metadata.json`), reads the manifest's `installed_skills` **and** `skipped_overrides`
+together — a consumer-modified skill the installer preserved (#152) is still on disk, so it stays
+in the set; the installer re-evaluates it, skips it again while it is still edited, and carries its
+hash and version forward (#1666) — and re-invokes that source's own `install-anvil.sh` with
+exactly that skill set and no `--force` — the existing hash-tracked "preserve consumer edits,
+auto-upgrade unmodified files" contract *is* the non-destructive refresh, and passing back the
+unchanged on-disk skill selection means the installer's removed-skill prune can never fire
+(resync never uninstalls).
 
 ### Install layout convention (resolved per issue #1)
 
@@ -194,6 +200,19 @@ The **link root** is the same absolute directory on every machine that will open
 consumer (default `/opt/2amlogic`). `--host` never runs `sudo`: it prints the one-time
 `mkdir`/`chown` command when the root is missing or unwritable. On a hosted CI runner with
 no link root the committed links dangle, which is harmless unless a job walks them.
+`--host`, `--link`, switching a linked install back with `--copy`, and uninstalling
+a linked consumer require `python3`. The linked manifest is read and written as JSON
+so Unicode, quotes and backslashes in the recorded root retain their meaning.
+The writer leaves Unicode in UTF-8 for older channel scripts. If the destination
+channel's uninstaller would misread the root (for example, a path containing a
+literal backslash), both preview and apply stop before changing the consumer.
+Update the channel named in the error, then run `--link` again.
+For roots containing a quote or backslash, use a staleness checker that decodes
+JSON escapes as well.
+When a previous installer wrote a path verbatim and its JSON spelling is ambiguous or invalid,
+the installer and uninstaller check the fixed payload symlinks under `.anvil/`
+for the original path, including when valid JSON has been reformatted. Missing or
+conflicting evidence stops the operation before it changes the consumer.
 
 #### The linked layout (`layout_version = 4`)
 
@@ -248,7 +267,20 @@ version**, so a channel move leaves every one of them byte-identical:
   `.anvil/uv.lock`, and the flat `.claude/agents/anvil-*.md` files), leaving no mix of
   copied and linked payload.
 - **linked → linked:** `--link` is idempotent and re-links to the requested channel and
-  root without erroring on its own existing links.
+  root without erroring on its own existing links. A re-link also **retires** the
+  per-skill registrations the destination channel does not ship (#1618): a depth-one
+  `.claude/skills/anvil-<skill>` or `.agents/skills/anvil-<skill>` symlink is removed when
+  its target is exactly the one the *previous* manifest's `link_root` and `channel` give
+  that registration. Only the link's own text is read and it goes with `rm -f` on the
+  link, so a dangling one (a pruned channel, or a channel that moved to a version without
+  the skill) is retired the same way and neither link root is touched. For names the
+  destination dropped, a consumer symlink or real directory stays in place. Registrations
+  the destination still ships are re-linked to that channel. A previous manifest that
+  names no `link_root` or `channel` retires nothing. If the destination channel moves
+  or another install changes the consumer manifest during preflight or confirmation,
+  the installer asks you to rerun `--link` with a fresh plan. If an interrupted switch
+  leaves the spelling of a legacy `link_root` ambiguous, check the original root and
+  record it as a properly escaped JSON string in the manifest before retrying.
 - **linked → copy:** copy mode (with or without `--force`) refuses a linked consumer — the
   issue #1560 rule; `--force` is about consumer-edited *files*, not the layout — and names
   `--copy`. `--copy` removes the linked payload symlinks, the linked manifest and the linked

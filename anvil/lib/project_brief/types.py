@@ -407,13 +407,6 @@ _DIM_CALIBRATION_RE = re.compile(r"^dim_(\d+)_calibration$")
 # non-empty rationale string (`dim_6_waiver: "<why this dim is excluded>"`).
 _DIM_WAIVER_RE = re.compile(r"^dim_(\d+)_waiver$")
 
-# Recognized top-level keys inside a ``rubric_overrides:`` block.
-# Anything else is preserved verbatim under ``unknown_keys`` (forward-
-# compat surface — a future-shipped ``memo_subtype`` enum or a
-# "Concision Discipline" knob can land in BRIEF.md ahead of loader
-# support without breaking existing consumers).
-_KNOWN_RUBRIC_OVERRIDE_KEYS = {"memo_subtype", "target_length"}
-
 # Recognized sub-keys inside the optional top-level ``voice:`` block
 # (issue #461 — the voice/persona grounding-docs contract; see
 # ``anvil/lib/snippets/voice_grounding.md``). ``rhetoric_rules`` (issue

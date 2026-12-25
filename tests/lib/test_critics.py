@@ -18,13 +18,18 @@ Covers:
   reviews list.
 - ``compute_verdict`` boundary cases: at threshold, just below, just
   above, with critical flag (top-level and per-dim).
-- Legacy adapter for the memo prose triple.
+- Legacy adapter for the memo prose triple, including the stated advance
+  threshold a ``verdict.md`` carries (issue #1630) and the review's own
+  ``_meta.json`` stamp behind it (issue #1726).
 - Legacy adapter for the ip-uspto hybrid.
+- Threshold selection in ``aggregate``: scoring reviews before unscored
+  ones, caller order within each (issue #1726).
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import warnings
 from pathlib import Path
 
@@ -40,6 +45,7 @@ from anvil.lib.critics import (
     load_review,
     parse_memo_scoring_table,
     parse_memo_verdict_decision,
+    parse_memo_verdict_threshold,
     parse_memo_verdict_total,
 )
 from anvil.lib.review_schema import (
@@ -675,6 +681,615 @@ def test_legacy_memo_adapter_advance_hint_used_when_total_missing(tmp_path):
     assert review.threshold is None
 
 
+def _load_memo_legacy_verdict(
+    review_dir: Path, verdict_md: str, meta: object = None
+) -> Review:
+    """Write a memo prose triple carrying ``verdict_md`` and load it.
+
+    ``meta`` is the sibling's ``_meta.json``: ``None`` writes no file, a
+    string is written verbatim, anything else as JSON.
+    """
+    review_dir.mkdir()
+    (review_dir / "verdict.md").write_text(verdict_md)
+    (review_dir / "scoring.md").write_text(
+        "| # | Dimension | Weight | Score | Justification |\n"
+        "| 1 | dim1 | 5 | 5 | Good. |\n"
+    )
+    (review_dir / "comments.md").write_text("")
+    if meta is not None:
+        (review_dir / "_meta.json").write_text(
+            meta if isinstance(meta, str) else json.dumps(meta)
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return load_review(review_dir)
+
+
+# A verdict that states its own cutoff is compared against that cutoff,
+# not against the point pool (issue #1630). The exact parenthetical each
+# shipped example uses, covering both word orders.
+_STATED_CUTOFF_PHRASES = [
+    ("(threshold ≥39, customer-facing tier)", 39),
+    ("(rubric `anvil-essay-v1`, advance threshold ≥35)", 35),
+]
+
+
+@pytest.mark.parametrize(
+    "phrase, stated", _STATED_CUTOFF_PHRASES, ids=["datasheet", "essay"]
+)
+def test_legacy_memo_adapter_uses_stated_advance_threshold(
+    tmp_path, phrase, stated
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        f"**Total: 40 / 44** {phrase}\n**Decision**: advance: true\n",
+    )
+    assert review.threshold == stated
+    assert review.verdict == Verdict.ADVANCE
+
+
+def test_legacy_memo_adapter_stated_threshold_score_below_cutoff(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 38 / 44 (threshold ≥39)\n**Decision**: advance: false\n",
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.REVISE
+
+
+def test_legacy_memo_adapter_stated_threshold_feeds_canonical_rule(tmp_path):
+    """The stated cutoff drives the canonical comparison, hint or no hint."""
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 36 / 44 (advance threshold ≥35)\n**Decision**: advance: false\n",
+    )
+    # 36 >= 35 → ADVANCE despite the "advance: false" hint.
+    assert review.threshold == 35
+    assert review.verdict == Verdict.ADVANCE
+
+
+def test_legacy_memo_adapter_critical_flag_beats_stated_threshold(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 40 / 44 (threshold ≥39)\n**Decision**: advance: true\n\n"
+        "## Critical flags\n\n"
+        "- **factual_error**: TAM figure contradicts the cited source.\n",
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.BLOCK
+
+
+def test_legacy_memo_adapter_no_go_beats_stated_threshold(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Verdict**: NO-GO\n**Total**: 40 / 44 (threshold ≥39)\n"
+        "**Decision**: advance: true\n",
+    )
+    assert review.verdict == Verdict.NO_GO
+
+
+@pytest.mark.parametrize(
+    "verdict_md",
+    [
+        # Two different cutoffs stated: which one applies is not decidable.
+        (
+            "**Total**: 40 / 44 (threshold ≥39, customer-facing tier; the "
+            "general-work threshold ≥35 does not apply)\n"
+            "**Decision**: advance: true\n"
+        ),
+        # A cutoff above the point pool can never be met, so it is not the
+        # cutoff the reviewer's own decision was made against.
+        "**Total**: 40 / 44 (threshold ≥80)\n**Decision**: advance: true\n",
+    ],
+    ids=["two-cutoffs", "above-pool"],
+)
+def test_legacy_memo_adapter_unclear_cutoff_falls_back_to_pool(
+    tmp_path, verdict_md
+):
+    review = _load_memo_legacy_verdict(tmp_path / "acme.1.review", verdict_md)
+    assert review.threshold == 44
+    assert review.verdict == Verdict.REVISE
+
+
+# The review's own ``_meta.json`` ``advance_threshold`` stands between a
+# cutoff its verdict states and the point pool (issue #1726).
+@pytest.mark.parametrize(
+    "total, stamp, verdict",
+    [(38, 35, Verdict.REVISE), (40, 42, Verdict.ADVANCE)],
+    ids=["stamp-lower", "stamp-higher"],
+)
+def test_legacy_memo_adapter_stated_cutoff_outranks_own_stamp(
+    tmp_path, total, stamp, verdict
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        f"**Total**: {total} / 44 (threshold ≥39)\n",
+        meta={"advance_threshold": stamp},
+    )
+    assert review.threshold == 39
+    assert review.verdict == verdict
+
+
+def test_legacy_memo_adapter_uses_own_stamp_when_no_cutoff_is_stated(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total: 41/44. Advance: true.**\n",
+        meta={"rubric_total": 44, "advance_threshold": 39},
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.ADVANCE
+
+
+@pytest.mark.parametrize(
+    "verdict_md",
+    [
+        (
+            "**Total**: 40 / 44 (threshold ≥39, customer-facing tier; the "
+            "general-work threshold ≥35 does not apply)\n"
+        ),
+        "**Total**: 40 / 44 (threshold ≥80)\n",
+        "**Total**: 40 / 44 (threshold ≥5 for each dimension)\n",
+    ],
+    ids=["two-cutoffs", "above-pool", "per-dimension-bar"],
+)
+def test_legacy_memo_adapter_unclear_cutoff_falls_back_to_own_stamp(
+    tmp_path, verdict_md
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review", verdict_md, meta={"advance_threshold": 39}
+    )
+    assert review.threshold == 39
+    assert review.verdict == Verdict.ADVANCE
+
+
+def test_legacy_memo_adapter_own_stamp_needs_no_declared_pool(tmp_path):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Decision**: advance: true\n",
+        meta={"advance_threshold": 39},
+    )
+    assert review.total is None
+    assert review.threshold == 39
+    assert review.verdict == Verdict.ADVANCE
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        None,
+        {"critic": "review", "rubric_total": 44},
+        {"advance_threshold": None},
+        {"advance_threshold": 80},
+        {"advance_threshold": 5},
+        {"advance_threshold": 0},
+        {"advance_threshold": "39"},
+        {"advance_threshold": 39.5},
+        {"advance_threshold": True},
+        [39],
+        "{not json",
+    ],
+    ids=[
+        "no-meta-file", "no-stamp", "null", "above-pool", "heaviest-weight",
+        "zero", "string", "fraction", "bool", "non-object", "unreadable",
+    ],
+)
+def test_legacy_memo_adapter_unusable_own_stamp_falls_back_to_pool(
+    tmp_path, meta
+):
+    review = _load_memo_legacy_verdict(
+        tmp_path / "acme.1.review",
+        "**Total**: 40 / 44\n**Decision**: advance: true\n",
+        meta=meta,
+    )
+    assert review.threshold == 44
+    assert review.verdict == Verdict.REVISE
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_DATASHEET_EXAMPLE = (
+    "anvil/skills/datasheet/examples/ax101-family/ax101-objdet/"
+    "ax101-objdet.1.review"
+)
+_ESSAY_EXAMPLE = (
+    "anvil/skills/essay/examples/the-version-dir-is-the-unit/"
+    "the-version-dir-is-the-unit/the-version-dir-is-the-unit.1.review"
+)
+
+# Shipped examples with no ``_review.json`` whose verdict.md states its
+# cutoff and whose reviewer advanced them (issue #1630), pinned to the
+# cutoff each states.
+_SHIPPED_STATED_CUTOFF_EXAMPLES = [
+    (_DATASHEET_EXAMPLE, 39),
+    (_ESSAY_EXAMPLE, 35),
+]
+
+
+@pytest.mark.parametrize(
+    "relative, stated",
+    _SHIPPED_STATED_CUTOFF_EXAMPLES,
+    ids=["datasheet", "essay"],
+)
+def test_shipped_examples_advance_on_their_stated_threshold(relative, stated):
+    review_dir = _REPO_ROOT / relative
+    assert (review_dir / "verdict.md").is_file(), review_dir
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        review = load_review(review_dir)
+    assert review.threshold == stated
+    assert review.verdict == Verdict.ADVANCE
+    agg = aggregate([review])
+    assert agg.threshold == stated
+    assert agg.verdict == Verdict.ADVANCE
+
+
+@pytest.mark.parametrize(
+    "verdict_md, cutoff, verdict",
+    [
+        ("**Total: 40 / 44**\nQuorum threshold ≥4 of 9.", 44, Verdict.REVISE),
+        (
+            "**Total: 40 / 44**. Quorum required to advance (threshold ≥4 of 9).",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44** (threshold ≥39), quorum required (threshold ≥4 of 9).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44** (threshold ≥39) (threshold ≥35)",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44**\nDimension 5 score: 4/5 (threshold ≥4).",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: ≥35 for general work or ≥39 for customer-facing work.",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44** (threshold ≥35 for general work or ≥39 for customer-facing work).",
+            44,
+            Verdict.REVISE,
+        ),
+        ("**Total: 40 / 44** (threshold ≥35 or 39).", 44, Verdict.REVISE),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: ≥35 (general), ≥39 (customer-facing).",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: 35 (general), 39 (customer-facing).",
+            44,
+            Verdict.REVISE,
+        ),
+        ("**Total: 40 / 44** (threshold ≥35, 39).", 44, Verdict.REVISE),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: 35 for general work and 39 for customer-facing work.",
+            44,
+            Verdict.REVISE,
+        ),
+        ("**Total: 40 / 44**\nAdvance threshold: 35 vs. 39.", 44, Verdict.REVISE),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: 39, 4 reviewers required.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44**\nAdvance threshold: 39; 4 (quorum of reviewers).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44**. Advance threshold: ≥39. A quorum of 4 or 5 reviewers is required.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44** (threshold ≥39, with a quorum of 4 or 5 reviewers).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44** (advance threshold ≥39), with a quorum of 4 or 5 reviewers.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44**. Advance threshold: ≥39 (a quorum of 4 or 5 reviewers also applies).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        ("**Total: 40 / 44**\n(≥ 39/44 advance threshold)", 39, Verdict.ADVANCE),
+        (
+            "Total: 40 / 44 < advance threshold\nDecision: advance: false",
+            44,
+            Verdict.REVISE,
+        ),
+        (
+            "**Total: 40 / 44**\n40 >= advance threshold.",
+            44,
+            Verdict.REVISE,
+        ),
+        ("Total: 40 / 44 advance threshold", 44, Verdict.REVISE),
+        ("**Total: 40 / 44** (< 41 advance threshold)", 41, Verdict.REVISE),
+        (
+            "**Total: 40 / 44**\nThe advance threshold is **≥39/44** (customer-facing tier).",
+            39,
+            Verdict.ADVANCE,
+        ),
+        (
+            "**Total: 40 / 44**. The advance threshold is 39 points.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        ("**Total: 40 / 44**\nAdvance threshold: ≥39", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\nAdvance threshold: >=39", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\n**Advance threshold**: 39", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44** **Advance threshold**: 39", 39, Verdict.ADVANCE),
+        (
+            "**Total: 40 / 44** (customer-facing tier)\nAdvance threshold: 39.",
+            39,
+            Verdict.ADVANCE,
+        ),
+        ("**Total: 40 / 44**\nAdvance threshold: 35 (or 39 for customer-facing work).", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\nAdvance threshold: 35 (or ≥39 for customer-facing work).", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\n(≥35 or ≥39 advance threshold)", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\n(35 or 39 advance threshold)", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**\n(≥35, ≥39 advance threshold)", 44, Verdict.REVISE),
+        ("**Total: 40 / 44**, ≥39 advance threshold", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\nThe advance threshold is 39.", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\nThe advance threshold is 39 for customer-facing work.", 39, Verdict.ADVANCE),
+        ("**Total: 40 / 44**\nThe advance threshold is 35 or 39.", 44, Verdict.REVISE),
+    ],
+    ids=[
+        "quorum", "same-line-quorum", "score-and-quorum", "conflicting-annotations",
+        "dimension-score", "tiers-or", "bare-tiers-or", "bare-tiers-with-one-operator", "tiers-comma",
+        "plain-tiers-comma", "bare-plain-tiers-comma", "plain-tiers-and", "plain-tiers-vs",
+        "comma-reviewer-count", "reviewer-count-next-field",
+        "quorum-in-next-sentence", "quorum-in-annotation", "quorum-after-annotation",
+        "quorum-in-qualifier",
+        "number-first-fraction", "score-left-of-comparison", "scalar-left-of-comparison",
+        "score-field-adjacent-label", "number-first-below-cutoff", "is-fraction", "is-points",
+        "colon-unicode", "colon-ascii", "adjacent-lines", "same-line-fields", "sentence-period",
+        "paren-or", "paren-or-marked", "number-first-tiers", "number-first-bare-tiers", "number-first-comma-tiers", "number-first-after-score", "is-sentence", "is-qualified", "is-tiers",
+    ],
+)
+def test_legacy_threshold_fields_feed_aggregate(tmp_path, verdict_md, cutoff, verdict):
+    _assert_legacy_threshold_aggregate(tmp_path, verdict_md, cutoff, verdict)
+
+
+def _assert_legacy_threshold_aggregate(
+    tmp_path,
+    verdict_md,
+    cutoff,
+    verdict,
+    example=_DATASHEET_EXAMPLE,
+    total=40,
+    scoring_md=None,
+    stamp=None,
+):
+    review_dir = tmp_path / "ax101.1.review"
+    shutil.copytree(_REPO_ROOT / example, review_dir)
+    (review_dir / "verdict.md").write_text(verdict_md)
+    if scoring_md is not None:
+        (review_dir / "scoring.md").write_text(scoring_md)
+    # Both shipped fixtures carry an ``advance_threshold`` stamp, which the
+    # adapter reads when the prose states no usable cutoff (issue #1726).
+    # Drop it unless a case asks for one, so the prose is all that is read.
+    meta_path = review_dir / "_meta.json"
+    meta = json.loads(meta_path.read_text())
+    del meta["advance_threshold"]
+    if stamp is not None:
+        meta["advance_threshold"] = stamp
+    meta_path.write_text(json.dumps(meta))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        review = load_review(review_dir)
+    result = aggregate([review])
+    assert (review.total, review.threshold, review.verdict) == (total, cutoff, verdict)
+    assert (result.total, result.threshold, result.verdict) == (total, cutoff, verdict)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "Advance threshold: 3 of 9 reviewers.",
+        "Decision: advance: false (threshold ≥3 of 5 reviewers).",
+        "Advance threshold: 35 percent.",
+        "Advance threshold: 35 (general) / 39 (customer-facing).",
+        "Advance threshold: 35 for general; 39 for customer-facing.",
+        "Advance threshold: 35–39 points depending on tier.",
+        # Unit validation applies to every separator and to fractions.
+        "Advance threshold ≥3 reviewers.",
+        "Advance threshold is ≥35 percent.",
+        "Advance threshold: 3/9 reviewers.",
+        "Advance threshold: **35** percent.",
+        "Decision: advance: false (threshold >=35 percent).",
+        "Advance threshold: 35-39 points.",
+        "Advance threshold is 35 to 39 points.",
+        "Advance threshold: 35 (general); ≥39 (customer-facing).",
+        "(35–39 advance threshold)",
+        "(35; 39 advance threshold)",
+        "(35—39 advance threshold)",
+        "Advance threshold: 35–39 percent.",
+        "Advance threshold: 35–39.5 points.",
+        "Advance threshold: 3 (reviewers).",
+        "Advance threshold: 35 (percent).",
+        "(3 of 9 advance threshold)",
+    ],
+)
+def test_legacy_threshold_non_point_or_ambiguous_fields_fall_back(tmp_path, field):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, f"**Total: 40 / 44**\n{field}", 44, Verdict.REVISE
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "Advance threshold: 39/44.",
+        "Decision: advance: true (threshold ≥39/44).",
+        "Advance threshold is 39 points; 4 (quorum of reviewers).",
+        "Advance threshold: **39** points, 4 reviewers required.",
+        "4 reviewers; ≥39 advance threshold.",
+        "Advance threshold: 39, 4 (reviewers needed).",
+        "Advance threshold: 39/44 points.",
+    ],
+)
+def test_legacy_threshold_point_fields_with_other_numbers(tmp_path, field):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, f"**Total: 40 / 44**\n{field}", 39, Verdict.ADVANCE
+    )
+
+
+# A bar a single dimension must clear, written beside a failing total. The
+# parser reads each as a stated cutoff of 4, which every total meets
+# (issue #1715).
+_PER_DIMENSION_BAR_ANNOTATIONS = [
+    "**Total: 20 / 44**, threshold ≥4 for each of the nine dimensions.",
+    "**Total: 20 / 44** (threshold ≥4 for each dimension)",
+    "**Total: 20 / 44** (threshold ≥4)",
+    "**Total: 20 / 44**, threshold ≥4, no dimension below it",
+    "**Total: 20 / 44**, threshold ≥4 and no critical flag",
+]
+
+# The datasheet example's weights, scored to the 20 above so the adapter
+# and ``aggregate`` see the same total.
+_TWENTY_OF_FORTY_FOUR_SCORING_MD = (
+    "| # | Dimension | Weight | Score | Justification |\n"
+    "|---|---|---|---|---|\n"
+    "| 1 | Spec accuracy | 6 | 2 | Weak. |\n"
+    "| 2 | Internal consistency | 6 | 2 | Weak. |\n"
+    "| 3 | Completeness | 5 | 2 | Weak. |\n"
+    "| 4 | Measured-vs-projected | 5 | 2 | Weak. |\n"
+    "| 5 | Family coherence | 5 | 2 | Weak. |\n"
+    "| 6 | Usability | 5 | 3 | Weak. |\n"
+    "| 7 | Layout | 4 | 3 | Weak. |\n"
+    "| 8 | Provenance | 4 | 2 | Weak. |\n"
+    "| 9 | Rhetorical economy | 4 | 2 | Weak. |\n"
+)
+
+
+@pytest.mark.parametrize(
+    "verdict_md",
+    _PER_DIMENSION_BAR_ANNOTATIONS,
+    ids=["for-each-of-nine", "for-each-dimension", "bare", "none-below", "no-flag"],
+)
+def test_legacy_per_dimension_bar_falls_back_to_pool(tmp_path, verdict_md):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        verdict_md,
+        44,
+        Verdict.REVISE,
+        total=20,
+        scoring_md=_TWENTY_OF_FORTY_FOUR_SCORING_MD,
+    )
+
+
+# The floor is the heaviest dimension weight of the review's own scoring.md;
+# each total is the one that scoring.md's dimension scores sum to.
+@pytest.mark.parametrize(
+    "example, total, heaviest",
+    [(_DATASHEET_EXAMPLE, 40, 6), (_ESSAY_EXAMPLE, 39, 7)],
+    ids=["datasheet", "essay"],
+)
+def test_legacy_stated_cutoff_at_heaviest_weight_falls_back(
+    tmp_path, example, total, heaviest
+):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        f"**Total: {total} / 44** (threshold ≥{heaviest})",
+        44,
+        Verdict.REVISE,
+        example=example,
+        total=total,
+    )
+
+
+def test_legacy_stated_cutoff_above_heaviest_weight_is_kept(tmp_path):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, "**Total: 40 / 44** (threshold ≥7)", 7, Verdict.ADVANCE
+    )
+
+
+# The same fixture with its stamp in place (issue #1726): prose that
+# states no usable cutoff is held to the stamp, not to the point pool.
+@pytest.mark.parametrize(
+    "field",
+    [
+        "Quorum threshold ≥4 of 9.",
+        "Advance threshold: 35 (general) / 39 (customer-facing).",
+        "Advance threshold: 35–39 points depending on tier.",
+        "(threshold ≥80)",
+    ],
+    ids=["no-cutoff", "two-tiers", "range", "above-pool"],
+)
+def test_legacy_unstated_cutoff_uses_the_reviews_own_stamp(tmp_path, field):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, f"**Total: 40 / 44**\n{field}", 39, Verdict.ADVANCE, stamp=39
+    )
+
+
+def test_legacy_per_dimension_bar_falls_back_to_the_reviews_own_stamp(tmp_path):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        _PER_DIMENSION_BAR_ANNOTATIONS[0],
+        39,
+        Verdict.REVISE,
+        total=20,
+        scoring_md=_TWENTY_OF_FORTY_FOUR_SCORING_MD,
+        stamp=39,
+    )
+
+
+@pytest.mark.parametrize(
+    "stated, stamp, verdict",
+    [(41, 39, Verdict.REVISE), (39, 43, Verdict.ADVANCE)],
+    ids=["stamp-lower", "stamp-higher"],
+)
+def test_legacy_stated_cutoff_outranks_the_reviews_own_stamp(
+    tmp_path, stated, stamp, verdict
+):
+    _assert_legacy_threshold_aggregate(
+        tmp_path,
+        f"**Total: 40 / 44**\nAdvance threshold: ≥{stated}",
+        stated,
+        verdict,
+        stamp=stamp,
+    )
+
+
+@pytest.mark.parametrize("stamp", [45, 6], ids=["above-pool", "heaviest-weight"])
+def test_legacy_unusable_own_stamp_falls_back_to_pool(tmp_path, stamp):
+    _assert_legacy_threshold_aggregate(
+        tmp_path, "**Total: 40 / 44**", 44, Verdict.REVISE, stamp=stamp
+    )
+
+
+_MEMOIR_EXAMPLE = (
+    "anvil/skills/memoir/examples/grani-memoir-mini/00-introduction/"
+    "00-introduction.1.review"
+)
+
+
+def test_shipped_memoir_review_advances_on_its_own_stamp():
+    """Its verdict states no cutoff, so the 39 it stamped is the gate."""
+    review_dir = _REPO_ROOT / _MEMOIR_EXAMPLE
+    assert parse_memo_verdict_threshold((review_dir / "verdict.md").read_text()) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        review = load_review(review_dir)
+    agg = aggregate([review])
+    assert (review.total, review.threshold, review.verdict) == (41, 39, Verdict.ADVANCE)
+    assert (agg.total, agg.threshold, agg.verdict) == (41, 39, Verdict.ADVANCE)
+
+
 def test_legacy_memo_adapter_null_scores(tmp_path):
     review_dir = tmp_path / "acme.1.review"
     review_dir.mkdir()
@@ -1126,6 +1741,77 @@ def test_aggregate_default_threshold_when_none():
     assert agg.verdict == Verdict.REVISE
 
 
+# A sibling that owns no rubric dimension does not set the bar for one that
+# does, wherever it sits in the list (issue #1726).
+def _make_unscored_review(
+    *, critic_id: str = "audit", threshold: int | None = None
+) -> Review:
+    return Review(
+        version_dir="thread.1",
+        critic_id=critic_id,
+        scores=[],
+        unscored=True,
+        threshold=threshold,
+    )
+
+
+@pytest.mark.parametrize(
+    "score, audit_threshold, verdict",
+    [(3, 2, Verdict.REVISE), (4, 5, Verdict.ADVANCE)],
+    ids=["audit-lower", "audit-higher"],
+)
+@pytest.mark.parametrize(
+    "audit_first", [True, False], ids=["audit-first", "review-first"]
+)
+def test_aggregate_scoring_threshold_outranks_unscored(
+    score, audit_threshold, verdict, audit_first
+):
+    review = _make_review(
+        scores=[Score(dimension="d", score=score, max=5)], threshold=4
+    )
+    audit = _make_unscored_review(threshold=audit_threshold)
+
+    agg = aggregate([audit, review] if audit_first else [review, audit])
+
+    assert agg.threshold == 4
+    assert agg.verdict == verdict
+
+
+@pytest.mark.parametrize(
+    "audit_first", [True, False], ids=["audit-first", "review-first"]
+)
+def test_aggregate_unscored_threshold_fills_in_for_scoring_reviews_without_one(
+    audit_first,
+):
+    review = _make_review(threshold=None)
+    audit = _make_unscored_review(threshold=3)
+
+    agg = aggregate([audit, review] if audit_first else [review, audit])
+
+    assert agg.threshold == 3
+    assert agg.verdict == Verdict.ADVANCE
+
+
+def test_aggregate_all_null_thresholds_fall_back_to_dimension_maxima():
+    agg = aggregate([_make_unscored_review(), _make_review(threshold=None)])
+
+    assert agg.threshold == 5
+    assert agg.verdict == Verdict.REVISE
+
+
+def test_aggregate_keeps_caller_order_within_scoring_and_unscored_groups():
+    audit = _make_unscored_review(critic_id="audit", threshold=2)
+    corpus_audit = _make_unscored_review(critic_id="corpus-audit", threshold=3)
+    silent = _make_review(critic_id="a", threshold=None)
+    b = _make_review(critic_id="b", threshold=4)
+    c = _make_review(critic_id="c", threshold=5)
+
+    assert aggregate([audit, corpus_audit, silent, b, c]).threshold == 4
+    assert aggregate([corpus_audit, c, audit, b]).threshold == 5
+    assert aggregate([audit, silent, corpus_audit]).threshold == 2
+    assert aggregate([silent, corpus_audit, audit]).threshold == 3
+
+
 def test_aggregate_all_null_dim_contributes_zero():
     a = _make_review(
         critic_id="a",
@@ -1318,3 +2004,71 @@ def test_parse_memo_verdict_decision_bolded_value():
     """``Decision: `advance: **true**` `` (value-bolded) parses correctly."""
     assert parse_memo_verdict_decision("Decision: `advance: **true**`") is True
     assert parse_memo_verdict_decision("Decision: advance: false") is False
+
+
+def test_parse_memo_verdict_threshold_label_first():
+    """A cutoff stated label-first: ``threshold ≥39``, ``advance threshold: 35``."""
+    assert parse_memo_verdict_threshold(
+        "**Total: 40 / 44** (threshold ≥39, customer-facing tier)"
+    ) == 39
+    assert parse_memo_verdict_threshold(
+        "**Total: 39 / 44** (rubric `anvil-essay-v1`, advance threshold ≥35)"
+    ) == 35
+    assert parse_memo_verdict_threshold("Total **44/44** (threshold >= 35)") == 35
+    assert parse_memo_verdict_threshold("**Advance threshold**: 39") == 39
+
+
+def test_parse_memo_verdict_threshold_number_first():
+    """A cutoff stated number-first; the operator describes the total."""
+    assert parse_memo_verdict_threshold(
+        "Total **43/44** (≥ 35 advance threshold)"
+    ) == 35
+    assert parse_memo_verdict_threshold(
+        "Total **33/44** (< 35 advance threshold)"
+    ) == 35
+    assert parse_memo_verdict_threshold(
+        "**Total **44/44** (≥ 39 audit-grade threshold)"
+    ) == 39
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # No cutoff stated (the threshold-less legacy shapes).
+        "**Total**: 35 / 40\n**Decision**: advance: true\n",
+        "**Total**: 41/44. Advance: true.**",
+        # "threshold" as an identifier, a heading or ordinary prose.
+        "`bridge_threshold_floor=t_scp`",
+        "quorum intersection + Byzantine threshold — at `:92–94`",
+        "total is above threshold and there are zero unresolved",
+        'is the SCP safety threshold" — §Threshold authorization',
+        "The **threshold-floor invariant** `t \\geq t_{",
+        # A threshold that is not the advance cutoff.
+        "Quorum threshold: 4 of 9",
+        "Quorum required to advance (threshold ≥4 of 9).",
+        "placeholder scan passed (threshold: 0)",
+        # Only whole points count as a cutoff.
+        "advance threshold ≥80%",
+        "advance threshold: 39.5.",
+        "advance threshold is 39.5 points",
+        "advance threshold is 3 of 9",
+        "advance threshold is 39%",
+        "39.5 advance threshold",
+    ],
+)
+def test_parse_memo_verdict_threshold_ignores_unlabeled_numbers(text):
+    assert parse_memo_verdict_threshold(text) is None
+
+
+def test_parse_memo_verdict_threshold_requires_a_single_cutoff():
+    # Stated twice with the same value: unambiguous.
+    assert parse_memo_verdict_threshold("advance threshold ≥35 (threshold ≥ 35)") == 35
+    assert parse_memo_verdict_threshold("advance threshold ≥35 (threshold ≥ 39)") is None
+    # Two different cutoffs: which one applies is not decidable.
+    assert (
+        parse_memo_verdict_threshold(
+            "(threshold ≥39, customer-facing tier) — the general-work "
+            "threshold ≥35 does not apply here"
+        )
+        is None
+    )

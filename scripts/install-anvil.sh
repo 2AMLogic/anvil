@@ -36,7 +36,7 @@
 #       --list              Print each installed version and its channel(s)
 #       --prune             Remove every version tree no channel points at
 #     --dry-run prints the planned tree / channel move / prune list and
-#     writes nothing; --no-sync skips the host .venv (pydantic + pyyaml via uv).
+#     writes nothing; --no-sync skips the host .venv (core dependencies via uv).
 #   --link[=<channel>] Linked-install consumer mode (issue #1562; INSTALLER-
 #                     CONTRACT L3-L8): commit a fixed set of directory
 #                     symlinks into <target-repo> that resolve Anvil through
@@ -89,7 +89,7 @@
 #     anvil/lib/                       Framework Python (was .anvil/lib/ pre-#230).
 #     anvil/skills/<name>/lib/         Skill-side Python.
 #   .anvil/pyproject.toml              Generated uv project descriptor. Declares
-#                                      pydantic + pyyaml as base deps so a
+#                                      the core dependencies so a
 #                                      `uv sync --project .anvil` from the
 #                                      consumer root pulls the framework's
 #                                      runtime dependencies without referencing
@@ -384,19 +384,22 @@ refuse_symlinked_destinations() {
 }
 
 link_manifest_is_linked() {
-  [[ -f "$1" ]] && grep -qE '"mode"[[:space:]]*:[[:space:]]*"linked"' "$1"
+  local mode
+  [[ -f "$1" ]] || return 1
+  mode="$(read_linked_manifest_field "$1" mode)" || error "cannot read manifest at $1"
+  [[ "$mode" == linked. ]]
 }
 
-# Read a quoted string scalar ($2) from a linked install-metadata.json ($1).
-# Pure-bash tr/grep/sed (no jq dependency), mirroring read_recorded_lib_hash.
+# The writer records the normalized root. Preserve its spelling even for
+# "/", where the link text starts with "//".
+host_tool_dir() { printf '%s/anvil' "$1"; }
+
+# Decode a string scalar ($2) from install-metadata.json ($1). Append a
+# sentinel so command substitution cannot strip newlines from the value.
+# A missing, non-string or NUL-containing value gives no ownership evidence.
 read_linked_manifest_field() {
-  local manifest="$1" key="$2"
-  [[ -f "$manifest" ]] || { echo ""; return; }
-  tr '\n' ' ' < "$manifest" \
-    | grep -oE "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]+\"" \
-    | head -n1 \
-    | sed -E "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"([^\"]+)\".*/\1/" \
-    || true
+  command -v python3 >/dev/null 2>&1 || error "python3 is required to read the linked manifest"
+  python3 "$ANVIL_ROOT/scripts/read-linked-manifest.py" "$1" "$2"
 }
 
 # True when $1 (a path relative to $TARGET) is one of the directory symlinks
@@ -983,8 +986,10 @@ if [[ "$HOST_MODE" != true && "$LINK_MODE" != true ]]; then
     if link_manifest_is_linked "$TARGET/.anvil/install-metadata.json"; then
       _cs_root="$(read_linked_manifest_field "$TARGET/.anvil/install-metadata.json" "link_root")"
       _cs_chan="$(read_linked_manifest_field "$TARGET/.anvil/install-metadata.json" "channel")"
+      _cs_root="${_cs_root%.}"
+      _cs_chan="${_cs_chan%.}"
       if [[ -n "$_cs_root" && -n "$_cs_chan" ]]; then
-        COPY_SWITCH_CHANNEL_DIR="${_cs_root%/}/anvil/$_cs_chan"
+        COPY_SWITCH_CHANNEL_DIR="$(host_tool_dir "$_cs_root")/$_cs_chan"
       fi
     fi
     if [[ -d "$TARGET/.claude/skills" && ! -L "$TARGET/.claude/skills" ]]; then
@@ -2131,7 +2136,7 @@ SIDECAR_EOF
 
 # Write the consumer-side pyproject.toml that turns <target>/.anvil/ into
 # a uv-runnable Python project. Issue #230 — the file declares the same
-# base deps as the source repo (pydantic + pyyaml) and points
+# base deps as the source repo and points
 # setuptools.packages.find at the in-tree `anvil/` directory (the
 # importable mirror written by Stage 5 + Stage 7).
 #
@@ -2180,8 +2185,7 @@ description = "AI-orchestrated artifact creation using the filesystem as the coo
 requires-python = ">=3.11"
 license = { text = "MIT" }
 
-# Base deps: load-bearing for \`anvil/lib/__init__.py\`'s import chain.
-# Mirrors the source repo's \`[project] dependencies\` so a consumer-side
+# Runtime dependencies mirror the source repo's \`[project] dependencies\` so a consumer-side
 # \`uv sync --project .anvil\` produces a working framework runtime without
 # manual \`uv add\` steps.
 #   - \`pydantic\` is consumed by \`anvil/lib/review_schema.py\` and the
@@ -2191,9 +2195,11 @@ license = { text = "MIT" }
 #     \`import yaml\`; the rubric loader uses \`yaml.safe_load\`). Both are
 #     transitively required by \`from anvil.lib import ...\` — see issue
 #     #231 for the canary reproducer.
+#   - \`markdown-it-py\` parses Markdown blocks in legacy critic summaries.
 dependencies = [
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
+    "markdown-it-py>=4.0.0",
 ]
 
 # Opt-in extras mirrored from the source repo. Each one corresponds to a
@@ -2348,7 +2354,7 @@ host_resolve_root() {
   while [[ "$HOST_ROOT" != "/" && "$HOST_ROOT" == */ ]]; do
     HOST_ROOT="${HOST_ROOT%/}"
   done
-  HOST_TOOL_DIR="$HOST_ROOT/anvil"
+  HOST_TOOL_DIR="$(host_tool_dir "$HOST_ROOT")"
   HOST_VERSIONS_DIR="$HOST_TOOL_DIR/versions"
   HOST_VERSION_DIR="$HOST_VERSIONS_DIR/$ANVIL_VERSION"
 }
@@ -2407,6 +2413,7 @@ license = { text = "MIT" }
 dependencies = [
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
+    "markdown-it-py>=4.0.0",
 ]
 
 [project.optional-dependencies]
@@ -2466,6 +2473,7 @@ host_build_payload() {
   if [[ -f "$ANVIL_ROOT/scripts/uninstall-anvil.sh" ]]; then
     mkdir -p "$stage/scripts"
     cp "$ANVIL_ROOT/scripts/uninstall-anvil.sh" "$stage/scripts/uninstall-anvil.sh"
+    cp "$ANVIL_ROOT/scripts/read-linked-manifest.py" "$stage/scripts/"
     chmod 0755 "$stage/scripts/uninstall-anvil.sh"
   else
     warn "source checkout missing scripts/uninstall-anvil.sh -- skipping it"
@@ -2510,7 +2518,7 @@ host_print_plan() {
   echo "  [dry-run]     skills/<name>/ x ${#ALL_SKILLS[@]}       <- anvil/skills/<name>/ (lib/ included)"
   echo "  [dry-run]     roles/                   <- anvil/roles/"
   echo "  [dry-run]     scripts/resync-installed.sh (0755)"
-  echo "  [dry-run]     scripts/uninstall-anvil.sh (0755)"
+  echo "  [dry-run]     scripts/uninstall-anvil.sh (0755) and scripts/read-linked-manifest.py"
   echo "  [dry-run]     claude-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
   echo "  [dry-run]     codex-skills/anvil-<skill>/SKILL.md x ${#ALL_SKILLS[@]}"
   echo "  [dry-run]     agents/anvil-*.md x $agent_count    <- anvil/agents/"
@@ -2871,7 +2879,9 @@ fi
 #       force is whatever the channel points at. No C6 sidecar is written.
 #   L7  Running --link again re-links idempotently; copy mode over a linked
 #       consumer is refused unless --copy is passed (Stage 4.5 and the --copy
-#       switch above).
+#       switch above). A re-link also retires the per-skill registration
+#       links the destination channel no longer ships (issue #1618; see
+#       link_collect_retired_links).
 #   L8  .anvil/pyproject.toml, .anvil/.gitignore, .anvil/install-metadata.json,
 #       .anvil/themes/, .anvil/voice/, the root .gitignore additions and the
 #       Anvil marker blocks stay in the consumer. None states the Anvil
@@ -2894,10 +2904,14 @@ fi
 # Filled by link_preflight_consumer and read by link_print_plan / link_apply:
 # LINK_ACTIONS holds one `action<TAB>relative path<TAB>link target` per link
 # of the layout; the REMOVE arrays and LINK_COPY_ONLY_FILES hold the copy-mode
-# registration directories / files the linked directories replace.
+# registration directories / files the linked directories replace, and
+# LINK_RETIRED_LINKS and LINK_RETIRED_TARGETS hold matching pairs of paths
+# and prior targets for registrations the destination dropped (issue #1618).
 LINK_ACTIONS=()
 LINK_REMOVE_DIRS=()
 LINK_REMOVE_FILES=()
+LINK_RETIRED_LINKS=()
+LINK_RETIRED_TARGETS=()
 LINK_COPY_ONLY_FILES=()
 LINK_PROBLEMS=()
 LINK_SHIM_DIRS=()
@@ -2905,8 +2919,15 @@ LINK_SKILL_NAMES=()
 LINK_PRIOR_SKILLS=()
 LINK_REMOVED_SKILLS=()
 LINK_MANIFEST="$TARGET/.anvil/install-metadata.json"
+LINK_PRIOR_MANIFEST=""
 LINK_PRIOR_LINKED=false
+# <link_root>/anvil/<channel> as the PRIOR linked manifest records it: where
+# the links of the install being re-linked point. Empty when the consumer was
+# not linked, or its manifest names no link_root / channel.
+LINK_PRIOR_CHANNEL_DIR=""
 LINK_CHANNEL_DIR=""
+LINK_CHANNEL_TREE=""
+LINK_CHANNEL_TREE_ID=""
 LINK_CHANNEL_VERSION=""
 LINK_CHANNEL_LAYOUT=""
 LINK_BLOCK_CLAUDE=""
@@ -2925,13 +2946,11 @@ link_in_list() {
   return 1
 }
 
-# Refuse (exit 1, error on stderr) when $1 -- a consumer-owned path --link
-# writes itself -- or an ancestor of it below $TARGET is a symlink: the
-# --link counterpart of copy mode's Stage 4.5, for the paths that are files.
+# Refuse a symlink at a consumer-owned path or any parent below $TARGET.
 link_require_no_symlink() {
   local rel="$1" found
   if found="$(find_symlink_below "$TARGET" "$TARGET/$rel")"; then
-    error "symlinked destination refused: $found -> $(readlink "$found" 2>/dev/null || echo '?') (--link writes $rel as a consumer-owned file and never writes through a symlink; issue #1560)"
+    error "symlinked destination refused: $found -> $(readlink "$found" 2>/dev/null || echo '?') (--link requires $rel to be a consumer-owned path and never writes through a symlink; issue #1560)"
   fi
 }
 
@@ -2980,42 +2999,94 @@ link_check_pure_shim() {
   return 0
 }
 
+# Identify the directory behind the channel so an activation during preflight
+# or confirmation cannot apply a layout from a different version tree.
+link_channel_tree_id() {
+  python3 -c 'import os, sys; tree = os.stat(sys.argv[1]); print(f"{tree.st_dev}:{tree.st_ino}")' "$1"
+}
+
+# Capture the manifest before reading any fields used to build the plan.
+link_manifest_snapshot() {
+  link_require_no_symlink ".anvil/install-metadata.json"
+  if [[ -f "$LINK_MANIFEST" ]]; then
+    python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' < "$LINK_MANIFEST"
+  elif [[ -e "$LINK_MANIFEST" ]]; then
+    error "expected a regular file at $LINK_MANIFEST"
+  else
+    echo absent
+  fi
+}
+
+link_require_current_plan() {
+  local current
+  if ! current="$(link_channel_tree_id "$LINK_CHANNEL_DIR" 2>/dev/null)" ||
+    [[ "$current" != "$LINK_CHANNEL_TREE_ID" ]]; then
+    error "channel '$LINK_CHANNEL' changed since preflight started; rerun --link for a fresh plan. No consumer files were written"
+  fi
+  if ! current="$(link_manifest_snapshot)" || [[ "$current" != "$LINK_PRIOR_MANIFEST" ]]; then
+    error "consumer install manifest changed since preflight started; rerun --link for a fresh plan. No consumer files were written"
+  fi
+}
+
 # Resolve the channel and refuse, naming what is missing and the host command
 # that would provide it, when it is not installed, carries no readable VERSION
 # or layout_version, or lacks any subdirectory the layout links.
 link_verify_channel() {
-  local sub
+  local sub legacy_root
   [[ -d "$LINK_CHANNEL_DIR" ]] \
     || error "channel '$LINK_CHANNEL' is not installed under $HOST_TOOL_DIR (nothing at $LINK_CHANNEL_DIR); install and activate it first: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  [[ -r "$LINK_CHANNEL_DIR/VERSION" ]] \
+  # Read the immutable version tree throughout preflight. Consumer links still
+  # point through the channel.
+  LINK_CHANNEL_TREE="$(cd -P -- "$LINK_CHANNEL_DIR" && printf '%s.' "$PWD")" \
+    || error "cannot resolve channel '$LINK_CHANNEL'; rerun --link for a fresh plan"
+  LINK_CHANNEL_TREE="${LINK_CHANNEL_TREE%.}"
+  LINK_CHANNEL_TREE_ID="$(link_channel_tree_id "$LINK_CHANNEL_TREE")" \
+    || error "cannot identify the version tree for channel '$LINK_CHANNEL'; rerun --link for a fresh plan"
+  [[ -r "$LINK_CHANNEL_TREE/VERSION" ]] \
     || error "channel '$LINK_CHANNEL' has no readable VERSION file at $LINK_CHANNEL_DIR/VERSION; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  LINK_CHANNEL_VERSION="$(tr -d '[:space:]' < "$LINK_CHANNEL_DIR/VERSION")"
+  LINK_CHANNEL_VERSION="$(tr -d '[:space:]' < "$LINK_CHANNEL_TREE/VERSION")"
   [[ "$LINK_CHANNEL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || error "channel '$LINK_CHANNEL' carries an invalid VERSION at $LINK_CHANNEL_DIR/VERSION (got: '$LINK_CHANNEL_VERSION'); re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  [[ -r "$LINK_CHANNEL_DIR/layout_version" ]] \
+  [[ -r "$LINK_CHANNEL_TREE/layout_version" ]] \
     || error "channel '$LINK_CHANNEL' has no readable layout_version file at $LINK_CHANNEL_DIR/layout_version; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
-  LINK_CHANNEL_LAYOUT="$(tr -d '[:space:]' < "$LINK_CHANNEL_DIR/layout_version")"
+  LINK_CHANNEL_LAYOUT="$(tr -d '[:space:]' < "$LINK_CHANNEL_TREE/layout_version")"
   [[ "$LINK_CHANNEL_LAYOUT" =~ ^[0-9]+$ ]] \
     || error "channel '$LINK_CHANNEL' carries an invalid layout_version at $LINK_CHANNEL_DIR/layout_version (got: '$LINK_CHANNEL_LAYOUT'); re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   for sub in "${LINK_REQUIRED_SUBDIRS[@]}"; do
-    [[ -d "$LINK_CHANNEL_DIR/$sub" ]] \
+    [[ -d "$LINK_CHANNEL_TREE/$sub" ]] \
       || error "channel '$LINK_CHANNEL' ($LINK_CHANNEL_DIR) has no $sub/ directory, so a linked consumer could not resolve it$( [[ "$sub" == ".venv" ]] && printf ' -- the version tree was installed with --no-sync; install a venv-bearing tree and point the channel at it' ); nothing was linked. Re-install the channel: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   done
+  # The consumer runs the destination's uninstaller through .anvil/scripts.
+  # Releases before the JSON reader took link_root literally up to the next
+  # quote and stripped a trailing slash. Check the manifest we would write.
+  if [[ ! -r "$LINK_CHANNEL_TREE/scripts/read-linked-manifest.py" ]]; then
+    legacy_root="$(write_linked_manifest | sed -n 's/^  "link_root": "\([^"]*\)".*/\1/p')"
+    [[ "${legacy_root%/}" == "$HOST_ROOT" ]] \
+      || error "update channel '$LINK_CHANNEL' under $HOST_ROOT before linking: its installed uninstaller cannot read this link root from the new manifest"
+  fi
   ok "channel '$LINK_CHANNEL' -> v$LINK_CHANNEL_VERSION (layout_version $LINK_CHANNEL_LAYOUT)"
+}
+
+# Both the destination layout and retirement depend on a complete directory
+# listing. Only a successful find and sort append the empty end record.
+link_list_shims() {
+  find "$1" -mindepth 1 -maxdepth 1 -type "$2" -name 'anvil-*' -print0 | LC_ALL=C sort -z && printf '\0'
 }
 
 # The link set is derived from the channel, never from this checkout, so a
 # consumer links exactly what the channel ships.
 link_derive_layout() {
   local dir skill
-  while IFS= read -r -d '' dir; do
+  while :; do
+    IFS= read -r -d '' dir || error "cannot scan $LINK_CHANNEL_DIR/claude-skills for channel registrations"
+    [[ -n "$dir" ]] || break
     LINK_SHIM_DIRS+=("${dir##*/}")
-  done < <(find "$LINK_CHANNEL_DIR/claude-skills" -mindepth 1 -maxdepth 1 -type d -name 'anvil-*' -print0 | LC_ALL=C sort -z)
+  done < <(link_list_shims "$LINK_CHANNEL_TREE/claude-skills" d)
   [[ ${#LINK_SHIM_DIRS[@]} -gt 0 ]] \
     || error "channel '$LINK_CHANNEL' ships no claude-skills/anvil-<skill>/ directory; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
   for dir in "${LINK_SHIM_DIRS[@]}"; do
     skill="${dir#anvil-}"
-    [[ -d "$LINK_CHANNEL_DIR/skills/$skill" && -f "$LINK_CHANNEL_DIR/codex-skills/$dir/SKILL.md" ]] \
+    [[ -d "$LINK_CHANNEL_TREE/skills/$skill" && -f "$LINK_CHANNEL_TREE/codex-skills/$dir/SKILL.md" ]] \
       || error "channel '$LINK_CHANNEL' is incomplete: $dir has no matching skills/$skill/ or codex-skills/$dir/SKILL.md; re-install it: install.sh --host --root $HOST_ROOT --channel $LINK_CHANNEL"
     LINK_SKILL_NAMES+=("$skill")
   done
@@ -3066,7 +3137,7 @@ link_check_skill_bodies() {
         continue
       fi
       recorded="$(read_recorded_hash "$LINK_MANIFEST" "$name")"
-      channel="$LINK_CHANNEL_DIR/skills/$name"
+      channel="$LINK_CHANNEL_TREE/skills/$name"
       if [[ -z "$recorded" ]]; then
         dirs_identical_body_only "$channel" "$entry" \
           || link_problem ".anvil/skills/$name (differs from the channel's copy and has no recorded as-installed hash to vouch for it -- treated as consumer-modified)"
@@ -3106,7 +3177,7 @@ link_check_skill_bodies() {
 # channel's, or identical to the recorded as-installed hash (source moved).
 # Anything else is a consumer override, which a linked directory cannot hold.
 link_check_lib_overrides() {
-  local dst_lib="$TARGET/.anvil/anvil/lib" src_lib="$LINK_CHANNEL_DIR/anvil/lib"
+  local dst_lib="$TARGET/.anvil/anvil/lib" src_lib="$LINK_CHANNEL_TREE/anvil/lib"
   local recorded current source t
   [[ -d "$dst_lib" && ! -L "$dst_lib" ]] || return 0
   current="$(lib_override_hash "$dst_lib")"
@@ -3122,16 +3193,84 @@ link_check_lib_overrides() {
   done
 }
 
+# Keep readlink's terminating newline inside the substitution, so trailing
+# newlines in the link text remain distinguishable from the output delimiter.
+link_points_to() {
+  local output
+  [[ -L "$1" ]] || return 1
+  output="$(readlink "$1" && printf '.')" || error "cannot read link target at $1"
+  [[ "$output" == "$2"$'\n.' ]]
+}
+
+# Fill LINK_RETIRED_LINKS with the per-skill registration links of the linked
+# install being re-linked that the destination channel no longer ships (issue
+# #1618). The link set is derived from the destination channel, so without
+# this a registration for a skill the new channel dropped would be planned
+# for nothing and stay behind -- still resolving through the PREVIOUS channel
+# while .anvil/skills had moved on, and refused by the uninstaller as a link
+# that is not into the recorded channel.
+#
+# A link is Anvil's to remove only when it is one --link itself wrote: a
+# depth-one `anvil-*` symlink whose text is exactly the target the prior
+# manifest's link root and channel give that registration, under the same
+# name. Only the link's own text is read, so a dangling one (a pruned or
+# moved channel) is recognised the same way. Anything else at those paths --
+# a consumer's own symlink, a real directory, a link into the channel under
+# another name -- is not provably Anvil's and is left exactly as it is. A
+# registration the destination still ships is a LINK_ACTIONS entry instead.
+link_collect_retired_links() {
+  local pair parent sub entry shim expected
+  LINK_RETIRED_LINKS=()
+  LINK_RETIRED_TARGETS=()
+  [[ -n "$LINK_PRIOR_CHANNEL_DIR" ]] || return 0
+  for pair in ".claude/skills:claude-skills" ".agents/skills:codex-skills"; do
+    parent="${pair%%:*}"
+    sub="${pair##*:}"
+    # The layout loop has already recorded any symlinked parent as a problem.
+    if find_symlink_below "$TARGET" "$TARGET/$parent" >/dev/null; then continue; fi
+    if [[ -d "$TARGET/${parent%/*}" && ! -x "$TARGET/${parent%/*}" ]]; then
+      error "cannot scan $parent for retired registrations"
+    fi
+    [[ -d "$TARGET/$parent" ]] || continue
+    [[ -x "$TARGET/$parent" ]] || error "cannot scan $parent for retired registrations"
+    while :; do
+      IFS= read -r -d '' entry || error "cannot scan $parent for retired registrations"
+      [[ -n "$entry" ]] || break
+      shim="${entry##*/}"
+      link_in_list "$shim" ${LINK_SHIM_DIRS[@]+"${LINK_SHIM_DIRS[@]}"} && continue
+      expected="$LINK_PRIOR_CHANNEL_DIR/$sub/$shim"
+      link_points_to "$entry" "$expected" || continue
+      LINK_RETIRED_LINKS+=("$parent/$shim")
+      LINK_RETIRED_TARGETS+=("$expected")
+    done < <(link_list_shims "$TARGET/$parent" l)
+  done
+}
+
 # Everything that must be true before the first write, or --link refuses and
 # names every offender. Fills LINK_ACTIONS / LINK_REMOVE_DIRS /
-# LINK_REMOVE_FILES / LINK_COPY_ONLY_FILES for the plan and the apply.
+# LINK_REMOVE_FILES / LINK_RETIRED_LINKS / LINK_COPY_ONLY_FILES for the plan
+# and the apply.
 link_preflight_consumer() {
   local action rel sub target path found line f base owner skill shim
+  local prior_root prior_channel
   local replaces_copy=false
   local -a refs=()
   LINK_PROBLEMS=()
+  LINK_PRIOR_MANIFEST="$(link_manifest_snapshot)"
   LINK_PRIOR_LINKED=false
   link_manifest_is_linked "$LINK_MANIFEST" && LINK_PRIOR_LINKED=true
+  # Where the install being re-linked points, read before anything rewrites
+  # the manifest. The prior root was normalized by the link writer.
+  LINK_PRIOR_CHANNEL_DIR=""
+  if [[ "$LINK_PRIOR_LINKED" == true ]]; then
+    prior_root="$(read_linked_manifest_field "$LINK_MANIFEST" "link_root")"
+    prior_channel="$(read_linked_manifest_field "$LINK_MANIFEST" "channel")"
+    prior_root="${prior_root%.}"
+    prior_channel="${prior_channel%.}"
+    if [[ -n "$prior_root" && -n "$prior_channel" ]]; then
+      LINK_PRIOR_CHANNEL_DIR="$(host_tool_dir "$prior_root")/$prior_channel"
+    fi
+  fi
   LINK_PRIOR_SKILLS=()
   if [[ -f "$LINK_MANIFEST" && "$LINK_PRIOR_LINKED" != true ]]; then
     while IFS= read -r skill; do
@@ -3161,7 +3300,7 @@ link_preflight_consumer() {
       continue
     fi
     if [[ -L "$path" ]]; then
-      if [[ "$(readlink "$path")" == "$target" ]]; then action="keep"; else action="re-link"; fi
+      if link_points_to "$path" "$target"; then action="keep"; else action="re-link"; fi
     elif [[ -d "$path" ]]; then
       action="replace"
     elif [[ -e "$path" ]]; then
@@ -3186,7 +3325,7 @@ link_preflight_consumer() {
       .anvil/skills) link_check_skill_bodies ;;
       .anvil/anvil)
         link_check_lib_overrides
-        refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/anvil")
+        refs=("$LINK_CHANNEL_TREE/$sub" "$ANVIL_ROOT/anvil")
         while IFS= read -r f; do
           if [[ "$f" == skills/*/* ]]; then
             skill="${f#skills/}"
@@ -3198,18 +3337,18 @@ link_preflight_consumer() {
         ;;
       .anvil/.venv) ;;
       .anvil/roles)
-        refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/anvil/roles")
+        refs=("$LINK_CHANNEL_TREE/$sub" "$ANVIL_ROOT/anvil/roles")
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
           < <(link_foreign_files "$path" "${refs[@]}")
         ;;
       .anvil/scripts)
-        refs=("$LINK_CHANNEL_DIR/$sub" "$ANVIL_ROOT/scripts")
+        refs=("$LINK_CHANNEL_TREE/$sub" "$ANVIL_ROOT/scripts")
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
           < <(link_foreign_files "$path" "${refs[@]}")
         ;;
       .claude/agents/anvil)
         while IFS= read -r f; do link_problem "$rel/$f (a file Anvil did not ship)"; done \
-          < <(link_foreign_files "$path" "$LINK_CHANNEL_DIR/$sub")
+          < <(link_foreign_files "$path" "$LINK_CHANNEL_TREE/$sub")
         ;;
       .claude/skills/anvil-*|.agents/skills/anvil-*)
         link_check_pure_shim "$rel" || true
@@ -3236,11 +3375,14 @@ link_preflight_consumer() {
       fi
     done
   done
+  # Re-linking: the registrations the previous channel shipped and this one
+  # does not (issue #1618).
+  link_collect_retired_links
   LINK_REMOVE_FILES=()
   if [[ -d "$TARGET/.claude/agents" && ! -L "$TARGET/.claude/agents" ]]; then
     while IFS= read -r -d '' f; do
       base="${f##*/}"
-      if [[ -f "$LINK_CHANNEL_DIR/agents/$base" ]]; then
+      if [[ -f "$LINK_CHANNEL_TREE/agents/$base" ]]; then
         owner="shipped"
       else
         owner="$(agent_skill_for "$base" ${LINK_SKILL_NAMES[@]+"${LINK_SKILL_NAMES[@]}"} ${LINK_REMOVED_SKILLS[@]+"${LINK_REMOVED_SKILLS[@]}"})"
@@ -3303,7 +3445,7 @@ link_consumer_pyproject_text() {
 # installer with --link rather than hand-editing this file.
 #
 # The project is deliberately empty: `uv run --project .anvil ...` finds the
-# channel's ready-made `.venv` (pydantic + pyyaml, `anvil` resolved through
+# channel's ready-made `.venv` (core dependencies, `anvil` resolved through
 # its anvil.pth), so every documented invocation works unchanged and writes
 # nothing under the link root. `version = "0.0.0"` is a placeholder, not the
 # Anvil version -- this file must not state a version, or it would change per
@@ -3328,16 +3470,22 @@ PYPROJECT_EOF
 # repo is known to work with), and no machine-local field, so it is
 # byte-identical on every machine that links the same channel.
 write_linked_manifest() {
-  local manifest_path="$1" link_root="$2" channel="$3" layout_version="$4" min_version="$5"
-  cat > "$manifest_path" <<MANIFEST_EOF
-{
-  "mode": "linked",
-  "link_root": "$link_root",
-  "channel": "$channel",
-  "layout_version": $layout_version,
-  "min_version": "$min_version"
-}
-MANIFEST_EOF
+  python3 - "$HOST_ROOT" "$LINK_CHANNEL" "$LINK_CHANNEL_LAYOUT" "$LINK_CHANNEL_VERSION" <<'PY'
+import json
+import sys
+
+# Older channel scripts read literal UTF-8 from this field. Keep their
+# spelling on disk while still escaping quotes, backslashes and controls.
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+json.dump({
+    "mode": "linked",
+    "link_root": sys.argv[1],
+    "channel": sys.argv[2],
+    "layout_version": int(sys.argv[3]),
+    "min_version": sys.argv[4],
+}, sys.stdout, indent=2, ensure_ascii=False)
+print()
+PY
 }
 
 # Each step below takes `plan` (print the action it would take) or `apply`.
@@ -3465,14 +3613,14 @@ link_step_manifest() {
     return 0
   fi
   mkdir -p "$TARGET/.anvil"
-  write_linked_manifest "$LINK_MANIFEST" "$HOST_ROOT" "$LINK_CHANNEL" "$LINK_CHANNEL_LAYOUT" "$LINK_CHANNEL_VERSION"
+  write_linked_manifest > "$LINK_MANIFEST"
   ok ".anvil/install-metadata.json written (mode: linked, channel $LINK_CHANNEL, min_version $LINK_CHANNEL_VERSION)"
 }
 
 # --dry-run plan (C4). Printed from the same LINK_ACTIONS / REMOVE arrays the
 # apply reads, so the two cannot drift.
 link_print_plan() {
-  local action rel target line
+  local action rel target line i
   echo "  [dry-run] linked install: channel '$LINK_CHANNEL' -> $LINK_CHANNEL_DIR (Anvil v$LINK_CHANNEL_VERSION, layout_version $LINK_CHANNEL_LAYOUT)"
   echo "  [dry-run] links (${#LINK_ACTIONS[@]}):"
   for line in "${LINK_ACTIONS[@]}"; do
@@ -3493,6 +3641,10 @@ link_print_plan() {
   for rel in ${LINK_REMOVE_FILES[@]+"${LINK_REMOVE_FILES[@]}"}; do
     echo "  [dry-run] remove $rel (flat copy-mode registration; the linked directory replaces it)"
   done
+  for i in "${!LINK_RETIRED_LINKS[@]}"; do
+    rel="${LINK_RETIRED_LINKS[i]}"
+    echo "  [dry-run] remove $rel -> ${LINK_RETIRED_TARGETS[i]} (retired registration: channel '$LINK_CHANNEL' does not ship it)"
+  done
   echo "  [dry-run] consumer-owned files:"
   link_step_pyproject plan
   link_step_gitignore plan
@@ -3502,7 +3654,11 @@ link_print_plan() {
 }
 
 link_apply() {
-  local action rel target path line
+  local action rel target path line i
+  # A parent may have changed while the confirmation prompt was open.
+  link_require_no_symlink ".claude/skills"
+  link_require_no_symlink ".agents/skills"
+  link_require_current_plan
   for rel in ${LINK_COPY_ONLY_FILES[@]+"${LINK_COPY_ONLY_FILES[@]}"}; do
     rm -f "$TARGET/$rel"
     note "removed $rel (copy-mode artifact)"
@@ -3515,6 +3671,15 @@ link_apply() {
   for rel in ${LINK_REMOVE_FILES[@]+"${LINK_REMOVE_FILES[@]}"}; do
     rm -f "$TARGET/$rel"
     note "removed $rel (flat copy-mode registration; the linked directory replaces it)"
+  done
+  for i in "${!LINK_RETIRED_LINKS[@]}"; do
+    rel="${LINK_RETIRED_LINKS[i]}"
+    path="$TARGET/$rel"
+    link_require_no_symlink "${rel%/*}"
+    if link_points_to "$path" "${LINK_RETIRED_TARGETS[i]}"; then
+      rm -f "$path"
+      note "removed $rel (retired registration: channel '$LINK_CHANNEL' does not ship it)"
+    fi
   done
   for line in "${LINK_ACTIONS[@]}"; do
     IFS=$'\t' read -r action rel target <<< "$line"
@@ -3561,6 +3726,7 @@ link_summary() {
 
 link_main() {
   local reply
+  command -v python3 >/dev/null 2>&1 || error "python3 is required for --link (reading and writing the linked manifest)"
   host_resolve_root
   LINK_CHANNEL_DIR="$HOST_TOOL_DIR/$LINK_CHANNEL"
   info "linked install: channel '$LINK_CHANNEL' under $HOST_ROOT -> $TARGET"
@@ -3570,6 +3736,7 @@ link_main() {
   info "consumer preflight: link targets, consumer-modified files, files Anvil did not ship"
   link_preflight_consumer
   if [[ "$DRY_RUN" == true ]]; then
+    link_require_current_plan
     link_print_plan
     warn "DRY-RUN: no files were written"
     return 0
@@ -4854,7 +5021,7 @@ do_action "write Anvil guide to .anvil/CLAUDE.md" \
 # not hand-edit it — the installer overwrites in-place).
 info "Stage 8.5: write consumer-side pyproject.toml"
 CONSUMER_PYPROJECT="$TARGET/.anvil/pyproject.toml"
-do_action "write $CONSUMER_PYPROJECT (declares pydantic + pyyaml; anvil/ package)" \
+do_action "write $CONSUMER_PYPROJECT (declares core dependencies; anvil/ package)" \
   write_consumer_pyproject "$CONSUMER_PYPROJECT" "$ANVIL_VERSION"
 
 # ----- Stage 8.6: write .anvil/.gitignore (issue #674) ----------------------
@@ -5151,7 +5318,7 @@ check_renderer_deps || DEPS_MISSING=$?
 # ----- Stage 10.5: uv sync (issue #230) -------------------------------------
 # Pull the framework's runtime Python deps into a venv rooted at
 # <target>/.anvil/. The pyproject.toml written in Stage 8.5 declares
-# pydantic + pyyaml as base deps; `uv sync --project .anvil` materializes
+# the core dependencies; `uv sync --project .anvil` materializes
 # them so `uv run --project .anvil python -c "from anvil.lib.render_gate
 # import gate"` works from the consumer root with no follow-up `uv add`.
 #
@@ -5170,18 +5337,13 @@ if [[ "$NO_SYNC" == true ]]; then
 elif [[ "$DRY_RUN" == true ]]; then
   echo "  [dry-run] uv sync --project $TARGET/.anvil"
 elif ! command -v uv >/dev/null 2>&1; then
-  warn "uv not on PATH — skipping post-install sync"
-  echo "         Install uv (https://docs.astral.sh/uv/) and run:"
-  echo "             uv sync --project $TARGET/.anvil"
-  echo "         to materialize the consumer-side venv."
+  warn "uv not on PATH — install uv (https://docs.astral.sh/uv/) and run 'uv sync --project .anvil' from the consumer root."
 else
   info "running uv sync --project $TARGET/.anvil"
   if uv sync --project "$TARGET/.anvil"; then
     ok "consumer venv synced ($TARGET/.anvil/.venv)"
   else
-    warn "uv sync exited non-zero — consumer venv may be incomplete"
-    echo "         Re-run manually to see the full error output:"
-    echo "             uv sync --project $TARGET/.anvil"
+    warn "uv sync exited non-zero — consumer venv may be incomplete. Run 'uv sync --project .anvil' from the consumer root to retry."
   fi
 fi
 

@@ -1,0 +1,106 @@
+{
+  "schema": "anvil-bench-run/1",
+  "issue": 1748,
+  "run_id": "b1-harborlite--bare--A--r1",
+  "kind": "smoke",
+  "brief": "b1-harborlite",
+  "arm": "bare",
+  "slot": "A",
+  "repeat": 1,
+  "attempt": 1,
+  "backend": "stub",
+  "requested_model": "stub-model",
+  "reported_model": "stub-model",
+  "anvil_version": null,
+  "anvil_commit": null,
+  "protocol_fingerprint": "3a6976ba0c4ca3f2431478eadfb27fdd71390c10a2cac0b9eccf0ac274ff8c16",
+  "started_at": "2026-12-23T16:58:10Z",
+  "ended_at": "2026-12-23T16:58:10Z",
+  "wall_seconds": 0.04,
+  "status": "void",
+  "outcome": "COMPLETE",
+  "void_reason": "no_model_called",
+  "failure_reason": null,
+  "error": null,
+  "calls": [
+    {
+      "step": "bare",
+      "attempt": 1,
+      "argv": [
+        "python",
+        "stub_cli.py",
+        "--step",
+        "bare",
+        "--shape",
+        "claude",
+        "--model",
+        "stub-model",
+        "--slug",
+        "b1-harborlite"
+      ],
+      "cwd": ".",
+      "started_at": "2026-12-23T16:58:10Z",
+      "wall_seconds": 0.035,
+      "exit_code": 0,
+      "timed_out": false,
+      "parse_status": "ok",
+      "usage": {
+        "input_tokens": 800,
+        "output_tokens": 300,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+        "prompt_tokens": 800
+      },
+      "reported_model": "stub-model",
+      "cost_usd": 0.0,
+      "raw_result": {
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": "Wrote memo.md (8 words)",
+        "modelUsage": {
+          "stub-model": {
+            "inputTokens": 800,
+            "outputTokens": 300,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0
+          }
+        },
+        "usage": {
+          "input_tokens": 800,
+          "output_tokens": 300,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        },
+        "total_cost_usd": 0.0,
+        "duration_ms": 1,
+        "num_turns": 1
+      },
+      "final_text": "Wrote memo.md (8 words)",
+      "stderr_tail": ""
+    }
+  ],
+  "totals": {
+    "calls": 1,
+    "input_tokens": 800,
+    "output_tokens": 300,
+    "cache_read_tokens": 0,
+    "cache_creation_tokens": 0,
+    "prompt_tokens": 800
+  },
+  "trajectory": [],
+  "lenient_verdicts": null,
+  "artifact": {
+    "source_path": "memo.md",
+    "word_count": 8,
+    "text": "# Memo\n\nRecommendation written by the bare arm.\n",
+    "companions": {}
+  },
+  "isolation": {
+    "input_hashes_unchanged": true,
+    "canary_hits": 0,
+    "bare_has_anvil_files": false
+  },
+  "canary_detail": [],
+  "archive": "b1-harborlite--bare--A--r1.tar.gz"
+}

@@ -15,8 +15,101 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #1623**: fix(install): retire dropped skill registrations when re-linking
+- **PR #1696**: fix: keep consumer-modified skills in the resync set and anvil:help
+- **Issue #1618** (closed): Remove obsolete skill registrations when re-linking a consumer to another channel
+- **Issue #1666** (closed): Keep consumer-modified skills in the set resync refreshes and anvil:help lists
+
+### 2026-12-24
+
+- **PR #1760**: fix(ip-search): require every USPTO term, report query outcomes
+- **Issue #1757** (closed): ip-search: USPTO queries match any word, so results are unrelated or wrongly reported as none
+
+### 2026-12-23
+
+- **PR #1754**: fix: gate memo READY on the advance threshold, not advance alone
+- **Issue #1752** (closed): memo: memo-revise and critics.py disagree when advance is true but the total is below threshold
+- **PR #1750**: docs(research): add memo skill vs bare agent comparison harness
+- **PR #1743**: feat: bump VERSION and collate changelog fragments after the merge, not in the PR
+- **Issue #1708** (closed): Concurrent installed-surface PRs starve: single monotonic VERSION + one-anchor CHANGELOG serialize every surface PR
+- **PR #1728**: fix(ip-search): pick the brief grammar by content, not by heading
+- **Issue #1722** (closed): ip-search reads the intake bullet inventory only under a heading containing "Key"
+
+### 2026-12-22
+
+- **PR #1741**: refactor: remove the unused shared XeLaTeX renderer
+- **Issue #1681** (closed): Remove the shared XeLaTeX render path (latex_render.py, anvil-doc.cls): no command calls it, and the BRIEF schema has no pdf_output key
+- **PR #1742**: refactor(slides): remove unused editorial override helpers
+- **PR #1740**: fix: reject malformed BRIEF YAML in project detectors
+- **PR #1739**: refactor: remove two unread ip-uspto asset templates
+- **PR #1738**: chore: remove the source-only html extra
+- **PR #1734**: fix: raise RenderError for a missing pdftoppm instead of trying pdf2image
+- **Issue #1659** (closed): Remove apply_overrides from the slides editorial-overrides helper: nothing calls it, and the vision review schema rejects its output
+- **Issue #1656** (closed): Remove the hand-rolled YAML fallback from the two project detectors: pyyaml cannot be missing, and it runs only on invalid YAML
+- **Issue #1631** (closed): Remove two unread ip-uspto asset templates: each says a command consumes it, and neither command ever has
+- **Issue #1673** (closed): Remove the html extra from pyproject.toml: no code imports weasyprint, and neither generated install declares the extra
+- **Issue #1619** (closed): Remove the pdf2image fallback from render_pdf_to_pngs: it runs only when pdftoppm is missing, and pdf2image needs pdftoppm
+- **PR #1735**: refactor: remove deck and slides marp_lint re-export shims
+- **PR #1733**: fix: stop project-book from placeholder-scanning staged chapters
+- **Issue #1620** (closed): Remove the deck and slides marp_lint.py re-export shims: no importer outside their own identity tests
+- **Issue #1613** (closed): Remove staged-chapter placeholder scan from project-book compile: contradicts its own comment and the build-does-not-block contract
+- **PR #1731**: fix: stop audit threshold stamps from setting the composite gate
+- **PR #1698**: fix: load audit siblings in the shared review loader as unscored reviews
+- **Issue #1726** (closed): Decide threshold precedence when an unscored audit and a scoring review disagree
+- **Issue #1677** (closed): Read audit siblings in the shared review loader: every example audit fails to load today
+- **PR #1724**: docs(spec): correct constant-marker placement rule in template
+- **PR #1692**: fix: read ip-uspto-intake feature bullets in ip-search briefs
+- **PR #1719**: fix: refuse anvil:diff --out inside unselected version dirs
+- **PR #1721**: fix: ignore per-dimension bars as legacy advance thresholds
+- **PR #1700**: fix(spec): constant gate ignores commented-out markers and macros
+- **Issue #1713** (closed): spec template still says "everything before the % is ignored" after the #1672 gate fix
+- **Issue #1725** (closed): Consolidate the ip-search feature-section ID/measurement heuristic into one classification
+- **Issue #1668** (closed): Read inventive features from a BRIEF written by ip-uspto-intake when ip-search derives its queries
+- **Issue #1694** (closed): anvil:diff --out can still overwrite an unselected version dir of the same thread
+- **Issue #1715** (closed): A per-dimension bar annotating the total reads as the artifact's advance threshold
+- **Issue #1672** (closed): Ignore commented-out markers and macros in the spec constant gate: the shipped template fails it
+- **PR #1653**: fix: read a prose scorecard against its stated advance threshold
+- **PR #1718**: fix(project-book): derive a chapter's state from its critic siblings
+- **Issue #1691** (closed): Legacy adapter can read a non-advance 'threshold ≥ N' as the advance cutoff
+- **Issue #1630** (closed): Use the stated advance threshold when reading a prose scorecard
+- **Issue #1680** (closed): Derive a chapter's state from its review and audit siblings in the project-book report: the audited memoir example reads DRAFTED
+- **PR #1626**: fix(memoir): resume only missing audits for a chapter version
+- **PR #1643**: fix(diff): refuse --out destinations that are inputs of the diff
+- **PR #1664**: fix(diff): prefer fixed body names over file size in versions diff
+- **Issue #1617** (closed): Resume a memoir audit from whichever audit sibling is missing
+- **Issue #1628** (closed): Protect diff inputs when exporting HTML
+- **Issue #1648** (closed): Select the artifact body before comparing deck revisions
+- **PR #1697**: refactor: remove never-read module constants
+- **PR #1712**: fix(diff): report an unreadable TeX section as unavailable, not added
+- **PR #1684**: fix: fail the render gate when a compile produces no PDF
+- **Issue #1644** (closed): Remove four never-read module constants: two list chart prefixes the report grounding critic does not accept
+- **Issue #1709** (closed): Diff reports an unreadable TeX section as added or removed
+- **Issue #1654** (closed): Require a PDF before the render gate reports a successful compile
+- **PR #1688**: perf(diff): skip predecessor scan when --from names the left revision
+- **PR #1689**: fix(diff): compare a TeX paper revision over its whole include tree
+- **PR #1685**: fix(deslop): give same-named inputs separate scratch threads
+- **PR #1695**: fix: keep report.md when migrating report threads
+- **PR #1703**: fix(deslop): emit changes.diff that applies with CRLF or no final LF
+- **PR #1687**: fix(diff): show the selected revision's review in the versions diff
+- **PR #1624**: fix: refuse --link over an edited body of a channel-retired skill
+- **PR #1702**: fix(lib): resolve thread-named .tex bodies in version-dir checks
+- **PR #1690**: fix(project-share): refuse two source files mapped to one export path
+- **Issue #1671** (closed): Skip the predecessor scan when anvil:diff receives an explicit --from revision
+- **Issue #1663** (closed): Show edits to included TeX sections when comparing paper revisions
+- **Issue #1674** (closed): Give each deslop input its own scratch thread: two files with the same name overwrite each other's output
+- **Issue #1669** (closed): Keep report.md when migrating a report thread, and stop project-scout calling adopted report projects legacy
+- **Issue #1670** (closed): Make the deslop changes.diff apply when the source or cleaned text has no final newline or uses CRLF
+- **Issue #1645** (closed): Show the selected revision’s review in the version diff
+- **Issue #1616** (closed): Protect edited skill bodies when switching a copy install to a channel that retired the skill
+- **Issue #1667** (closed): Find the thread-named TeX body when spec-review checks quoted evidence
+- **Issue #1662** (closed): Detect two reference files mapped to the same project-share destination
+
 ### 2026-12-21
 
+- **PR #1665**: fix(diff): place review notes by the file their evidence span names
+- **Issue #1651** (closed): Anchor diff review notes to the file named in the evidence span
 - **PR #1699**: fix: compare installed-surface changes from the PR merge base
 - **Issue #1649** (closed): version-bump-gate false FAIL when a PR branch is behind pull_request.base.sha
 - **PR #1655**: fix: scan included TeX sections in pending and numeric preflights
@@ -270,23 +363,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 ### 2026-10-26
 
 - **PR #1415**: chore(deps): update pydantic requirement from >=2.13.5 to >=2.14.1
-
-### 2026-10-24
-
-- **PR #1412**: fix: parse float_proximity aux entries without hyperref label group
-- **Issue #1408** (closed): float_proximity: docstring claims lof/lot parsing works without hyperref, but the regex needs hyperref's 4th group
-- **PR #1403**: feat(paper): add float-proximity pre-flight from compiled PDF/aux
-- **Issue #1398** (closed): paper: float-proximity check from compiled PDF/aux
-- **PR #1410**: fix(install): pin pydantic>=2.13.5 in consumer pyproject and derive test pins from source
-- **PR #1407**: feat(numeric_consistency): flag quoted-number variants and unbridged headline pairs
-- **PR #1406**: feat(paper): add reader_flow_lint define-before-use and roadmap-order lint
-- **PR #1404**: feat(paper-revise): numeral-multiset invariant and reworded-caveats list
-- **PR #1402**: feat(paper): add fresh-context reader-flow lens to paper-review
-- **Issue #1409** (closed): install-anvil.sh pins pydantic>=2.13.4 in consumer pyproject; Anvil itself requires >=2.13.5
-- **Issue #1401** (closed): paper: define-before-use and roadmap-order lint (reader_flow_lint)
-- **Issue #1400** (closed): paper-revise: numeral-multiset pin + reworded-caveats list
-- **Issue #1399** (closed): numeric_consistency: quoted-number variant check
-- **Issue #1397** (closed): paper-review: reader-flow lens subagent + dim 7 checks
 
 ### 2026-06-15 (epic close)
 

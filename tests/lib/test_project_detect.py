@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from anvil.lib import project_detect
+from anvil.lib import project_detect, project_discovery
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +86,15 @@ def test_shim_reexports_identical_objects() -> None:
     )
 
 
+def test_detection_and_discovery_reject_invalid_yaml(tmp_path: Path) -> None:
+    (tmp_path / "BRIEF.md").write_text(
+        "---\nproject: {oops\ndocuments:\n  - slug: alpha\n---\n",
+        encoding="utf-8",
+    )
+    assert not project_discovery.has_project_brief(tmp_path)
+    assert not project_detect.inventory_project(tmp_path).has_project_brief
+
+
 def test_classic_shape_via_canonical_path() -> None:
     with TemporaryDirectory() as td:
         project = Path(td) / "acme-memo"
@@ -114,3 +123,36 @@ def test_bare_substate_via_canonical_path() -> None:
             project_detect.Shape.PRE_283_CLASSIC
         )
         assert inv.is_bare
+
+
+def test_report_md_is_a_retained_body_via_canonical_path() -> None:
+    """Issue #1669: ``report.md`` is the anvil:report skill's fixed body
+    filename (the #382 retained-name carve-out, like ``deck.md``), so a
+    nested, BRIEF-bearing report thread is fully migrated — never
+    pre-#295 evidence."""
+    assert "report.md" not in project_detect._SKILL_FIXED_BODY_FILENAMES
+    assert "report.md" in project_detect._RETAINED_BODY_FILENAMES
+
+    with TemporaryDirectory() as td:
+        project = Path(td) / "acme-q2"
+        project.mkdir(parents=True)
+        (project / "BRIEF.md").write_text(
+            "---\n"
+            "project: acme-q2\n"
+            "documents:\n"
+            "  - slug: reports\n"
+            "    artifact_type: report\n"
+            "---\n",
+            encoding="utf-8",
+        )
+        for n in (1, 2):
+            vd = project / "reports" / f"reports.{n}"
+            vd.mkdir(parents=True)
+            (vd / "report.md").write_text(
+                f"# Quarterly report v{n}\n", encoding="utf-8"
+            )
+        inv = project_detect.inventory_project(project)
+        assert inv.threads[0].retained_body_filenames == ["report.md"]
+        assert project_detect._classify(inv) is (
+            project_detect.Shape.FULLY_MIGRATED
+        )
