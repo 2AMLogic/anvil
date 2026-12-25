@@ -51,15 +51,17 @@ that coexists with Loom in the same consumer repo.
 4. Read source skill manifest from `anvil/skills/*/SKILL.md`; filter by `--skills=`; validate fast.
 5. Copy `anvil/lib/` -> `.anvil/anvil/lib/` (always-overwrite framework code).
 6. Copy `anvil/roles/` -> `.anvil/roles/` (always-overwrite framework code).
-7. For each selected skill: byte-diff against source; skip if consumer-modified (unless `--force`);
-   otherwise install canonical body at `.anvil/skills/<name>/` and regenerate the thin Claude
+7. For each selected skill: byte-diff against source; skip if a file Anvil shipped was consumer-modified
+   (unless `--force`); otherwise install canonical body at `.anvil/skills/<name>/` — over the body that
+   is there, leaving a file the consumer added in place — and regenerate the thin Claude
    registration shim at `.claude/skills/anvil-<name>/SKILL.md` (depth 1 — required by Claude
    Code's skill-discovery contract).
 8. CLAUDE.md additive merge using `<!-- BEGIN ANVIL --> / <!-- END ANVIL -->` markers (mirrors
    Loom's `<!-- BEGIN LOOM ORCHESTRATION -->` pattern so the two installers coexist); also ships
    `.anvil/scripts/resync-installed.sh` (issue #894 — the consumer-side resync entry point).
 9. Write `.anvil/install-metadata.json` (TRACKED: `anvil_version`, `commit`, `layout_version`,
-   installed skills, skipped overrides, per-skill `skill_hashes` baseline for next re-install) and
+   installed skills, skipped overrides, per-skill `skill_hashes` baseline and `skill_files` list for
+   next re-install) and
    `.anvil/.install-local.json` (gitignored sidecar: `anvil_source` absolute path, `install_date` —
    machine-local fields moved out of the tracked manifest in issue #894).
 11. Print summary (installer Stage 11; Stage 10 is the renderer dependency check, 10.5 the `uv sync`). When any skill landed in `skipped_overrides`, the summary states plainly that the
@@ -98,8 +100,9 @@ Anvil-shipped skills land at `.anvil/skills/<name>/` (canonical bodies) with thi
 at `.claude/skills/anvil-<name>/SKILL.md` (depth 1, namespace flattened into the directory
 name — Claude Code only discovers `SKILL.md` at `.claude/skills/<name>/SKILL.md`). This mirrors
 Loom's `.loom/` separation between framework code and Claude registration, and preserves
-consumer-override semantics: edits to `.anvil/skills/<name>/` are detected on re-install and
-preserved by default.
+consumer-override semantics: edits to a shipped file under `.anvil/skills/<name>/` are detected
+on re-install and preserved by default, and a file you add there is yours to keep — see
+"Override semantics" below.
 
 ### CLAUDE.md merge semantics
 
@@ -114,23 +117,39 @@ Running the installer twice produces a byte-identical `CLAUDE.md`.
 ### Override semantics
 
 For each selected skill, a copy install compares the current `.anvil/skills/<name>/`
-against a per-skill content hash recorded **at the time of the previous install** in
-`install-metadata.json` under `skill_hashes`. The hash (SHA-256 over the directory contents,
-shelled out to `shasum -a 256`) pins the "as-installed" snapshot, so re-installs can tell
-apart two cases that look identical to a naive source-vs-destination diff:
+against what the previous install recorded **at the time it ran** in
+`install-metadata.json`: the body files it wrote, under `skill_files`, and under
+`skill_hashes` a hash of exactly those files (SHA-256, shelled out to `shasum -a 256`).
+Only the files Anvil wrote take part. A file the consumer added under the skill —
+`voice.md`, `rubric.overrides.md`, a venue rubric, a theme — is the consumer's: it is
+not hashed, it does not freeze the skill, and no install path removes it, `--force`
+included. The hash pins the "as-installed" snapshot of the shipped files, so re-installs
+can tell apart two cases that look identical to a naive source-vs-destination diff:
 
 | Re-install case | Detection | Default behavior |
 |---|---|---|
-| Destination missing | n/a | Fresh install; record hash. |
-| Destination byte-identical to source | byte-diff against source | Recopy idempotently; record hash. |
-| Destination differs from source, **matches recorded hash** | dest hash vs. `skill_hashes[<name>]` | Auto-upgrade (consumer didn't modify); record new hash. |
-| Destination differs from source, differs from recorded hash | dest hash vs. `skill_hashes[<name>]` | Skip with warning; record skill in `skipped_overrides`; carry the existing recorded hash forward. |
-| Destination differs from source, **no recorded hash** (legacy install) | manifest predates this feature, or manifest absent | Skip with warning. Re-run with `--force` once to overwrite; the subsequent install records a hash and never hits this branch again. |
-| `--force` passed | n/a | Overwrite unconditionally; record new hash. |
+| Destination missing | n/a | Fresh install; record hash and file list. |
+| Destination byte-identical to source | byte-diff against source | Recopy idempotently; record hash and file list. |
+| Shipped files match the recorded hash, source moved forward | hash of the recorded files vs. `skill_hashes[<name>]` | Auto-upgrade (consumer didn't modify): write the files the source ships, remove the ones the previous install shipped and the source retired, leave everything else; record hash and file list. |
+| A shipped file was edited or deleted | same comparison | Skip with warning; record skill in `skipped_overrides`; carry the recorded hash, version and file list forward. |
+| The source now ships a path the consumer already filled | recorded file list vs. source file list | Skip with the same warning, naming the path. `--force` overwrites it. |
+| No recorded hash (legacy install) | manifest predates this feature, or manifest absent | Skip with warning. Re-run with `--force` once to overwrite; the subsequent install records a hash and never hits this branch again. |
+| Recorded hash, no file list (installed before #1637) | whole-directory hash vs. `skill_hashes[<name>]`; failing that, the destination's files at the source's paths, hashed alone | If either matches, auto-upgrade and record the list. Otherwise skip with warning; `--force` then overwrites the paths the source ships and keeps every other path. |
+| `--force` passed | n/a | Overwrite the paths the source ships and remove the retired shipped files; record hash and file list. A file Anvil did not write stays unless the source ships its path. |
+
+A consumer file at a shipped path counts even when its bytes equal the release's: the
+installer takes ownership only under `--force` (a tree with no recorded hash that is
+identical to the source is still adopted). A consumer symlink is never written through;
+`--force` replaces one at a shipped file path and leaves its target alone. A directory
+symlink or file where the release ships a directory, or a directory holding consumer
+content where it ships a file, skips the skill even under `--force`: move it and re-run.
+A failed body copy exits non-zero without updating the manifest.
 
 The `--dry-run` action line carries a per-skill verdict suffix
 (`[install fresh]`, `[recopy (identical to source)]`, `[auto-upgrade (unmodified-since-install)]`,
-`[overwrite (--force)]`) so the operator can tell which branch each skill would take.
+`[overwrite (--force)]`), plus `; keeps N consumer-added file(s)` when the directory holds
+consumer files the install leaves alone, so the operator can tell which branch each skill
+would take.
 
 When a copy install would remove a previously installed skill, either because the selection
 narrowed or the new release retired it, the installer first checks the skill body against
@@ -147,6 +166,11 @@ existing skill destination as consumer-modified (the conservative fallback) and 
 `--force` to advance — even if the consumer never touched the skill. After that single
 `--force` (or after a fresh install of any new skill), the manifest carries `skill_hashes`
 and subsequent installs auto-distinguish modified from unmodified.
+
+Manifests written before #1637 carry `skill_hashes` but no `skill_files`. No `--force` is
+needed there: when the recorded hash still matches the whole directory, or matches the
+destination's files at the source's paths hashed alone, the skill upgrades and the list is
+recorded from then on.
 
 Claude resolves `anvil-<name>` via the registration shim at `.claude/skills/anvil-<name>/`,
 which points at the canonical `.anvil/skills/<name>/` path. The single location is both the
@@ -281,7 +305,8 @@ byte-identical. It refuses, naming every offender, when:
   recorded hash, which has nothing to be compared with);
 - a directory the layout replaces holds a file Anvil did not ship (consumer-authored files
   under `.anvil/roles/`, extra files inside a registration shim directory, a foreign
-  `.anvil/skills/<name>/`).
+  `.anvil/skills/<name>/`, a file the consumer added inside a copied `.anvil/skills/<name>/`
+  — copy mode leaves such a file alone, but a linked directory has no place for it).
 
 `--dry-run` (C4) runs the same checks, prints every link, removal and write it would make,
 and exits `0` having written nothing — for `--link` and for `--copy`.
