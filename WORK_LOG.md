@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 - **PR #1623**: fix(install): retire dropped skill registrations when re-linking
 - **PR #1696**: fix: keep consumer-modified skills in the resync set and anvil:help
+- **PR #1706**: fix: hash and replace only the files Anvil wrote in a skill body
+- **Issue #1637** (closed): install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
 - **Issue #1618** (closed): Remove obsolete skill registrations when re-linking a consumer to another channel
 - **Issue #1666** (closed): Keep consumer-modified skills in the set resync refreshes and anvil:help lists
 - **Issue #1747** (closed): Pilot the short Loom role prompts (promptProfile "auto")
