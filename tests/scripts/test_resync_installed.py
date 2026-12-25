@@ -47,6 +47,7 @@ from anvil.lib.testing import assert_ok as _assert_ok
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = REPO_ROOT / "scripts" / "install-anvil.sh"
 RESYNC = REPO_ROOT / "scripts" / "resync-installed.sh"
+STALENESS = REPO_ROOT / "scripts" / "check-install-staleness.sh"
 CHANNEL = "stable"
 CHANNEL_VERSION = "0.11.61"
 
@@ -161,6 +162,160 @@ def test_resync_never_uninstalls(tmp_path: Path) -> None:
         assert (target / ".claude" / "skills" / f"anvil-{skill}").is_dir(), (
             f"resync removed .claude/skills/anvil-{skill}/"
         )
+
+
+# ---------------------------------------------------------------------------
+# Consumer-modified skills stay in the set (issue #1666)
+#
+# The manifest keeps two disjoint lists: `installed_skills` (bodies this
+# source last copied) and `skipped_overrides` (consumer-modified bodies the
+# installer preserved instead). Both are on disk, so both go back to the
+# installer. Reading `installed_skills` alone dropped a frozen skill from
+# the manifest for good -- and, on the narrowed install that followed, let
+# Stage 7.5's agent prune delete its `anvil-<skill>-*.md` registrations.
+# ---------------------------------------------------------------------------
+
+
+def _freeze(target: Path, *skills: str) -> dict:
+    """Edit each skill's SKILL.md, re-install, and return the manifest.
+
+    The installer then records every named skill under `skipped_overrides`.
+    """
+
+    for skill in skills:
+        skill_md = target / ".anvil" / "skills" / skill / "SKILL.md"
+        skill_md.write_text(skill_md.read_text() + f"\n<!-- house note: {skill} -->\n")
+    _assert_ok(_install(target, skills="memo,essay,help"))
+    return json.loads((target / ".anvil" / "install-metadata.json").read_text())
+
+
+def _staleness(target: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(STALENESS), str(target)],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+    )
+
+
+def test_resync_keeps_a_consumer_modified_skill_in_the_manifest(tmp_path: Path) -> None:
+    """A skill under ``skipped_overrides`` is still on disk: a resync keeps
+    offering it to the installer, which skips it again and carries its hash
+    and version forward, so the staleness check keeps naming it."""
+
+    target = tmp_path / "consumer-modified"
+    target.mkdir()
+    _assert_ok(_install(target, skills="memo,essay,help"))
+    before = _freeze(target, "essay")
+    assert before["installed_skills"] == ["memo", "help"]
+    assert before["skipped_overrides"] == ["essay"]
+
+    result = _resync(target)
+    assert result.returncode == 0, (
+        f"resync failed:\n--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
+    )
+
+    after = json.loads((target / ".anvil" / "install-metadata.json").read_text())
+    assert after["skipped_overrides"] == ["essay"], (
+        f"resync dropped the consumer-modified skill from the manifest: {after}"
+    )
+    assert after["installed_skills"] == ["memo", "help"]
+    assert after["skill_hashes"]["essay"] == before["skill_hashes"]["essay"]
+    assert after["skill_versions"]["essay"] == before["skill_versions"]["essay"]
+
+    # The consumer's edit is untouched, and so are the skill's registrations.
+    assert "<!-- house note: essay -->" in (
+        target / ".anvil" / "skills" / "essay" / "SKILL.md"
+    ).read_text()
+    agents = sorted(p.name for p in (target / ".claude" / "agents").glob("anvil-essay-*.md"))
+    assert agents, "resync pruned the consumer-modified skill's agent registrations"
+    assert (target / ".claude" / "skills" / "anvil-essay").is_dir()
+    assert (target / ".agents" / "skills" / "anvil-essay").is_dir()
+
+    staleness = _staleness(target)
+    assert staleness.returncode == 1, staleness.stdout
+    assert "essay" in staleness.stdout
+
+
+def test_resync_runs_when_every_selected_skill_is_consumer_modified(tmp_path: Path) -> None:
+    """With every skill frozen the manifest's ``installed_skills`` is empty.
+    Resync runs from the two lists together and reports the frozen skills
+    instead of refusing with "nothing to resync"."""
+
+    target = tmp_path / "all-consumer-modified"
+    target.mkdir()
+    _assert_ok(_install(target, skills="memo,essay,help"))
+    before = _freeze(target, "memo", "essay", "help")
+    assert before["installed_skills"] == []
+    assert set(before["skipped_overrides"]) == {"memo", "essay", "help"}
+
+    result = _resync(target)
+    assert result.returncode == 0, (
+        f"resync failed:\n--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
+    )
+    assert "nothing to resync" not in (result.stdout + result.stderr)
+    assert "skipped overrides:" in result.stdout, result.stdout
+
+    after = json.loads((target / ".anvil" / "install-metadata.json").read_text())
+    assert set(after["skipped_overrides"]) == {"memo", "essay", "help"}
+    assert after["skill_hashes"] == before["skill_hashes"]
+    assert after["skill_versions"] == before["skill_versions"]
+
+    staleness = _staleness(target)
+    assert staleness.returncode == 1, staleness.stdout
+    for skill in ("memo", "essay", "help"):
+        assert skill in staleness.stdout
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "non-array"])
+def test_resync_refuses_incomplete_skill_selection(tmp_path: Path, missing: bool) -> None:
+    """An override alone cannot establish the selection from an incomplete manifest."""
+    target = tmp_path / "incomplete-skill-selection"
+    target.mkdir()
+    _assert_ok(_install(target, skills="memo,essay,help"))
+    manifest = _freeze(target, "essay")
+    assert manifest["installed_skills"] == ["memo", "help"]
+    assert manifest["skipped_overrides"] == ["essay"]
+    if missing:
+        del manifest["installed_skills"]
+    else:
+        manifest["installed_skills"] = None
+
+    manifest_path = target / ".anvil" / "install-metadata.json"
+    manifest_path.write_text(json.dumps(manifest))
+    before_manifest = manifest_path.read_bytes()
+    before_mtime = manifest_path.stat().st_mtime_ns
+    agents_dir = target / ".claude" / "agents"
+    before_agents = {path.name: path.read_bytes() for path in agents_dir.glob("anvil-memo-*.md")}
+    assert before_agents, "test needs memo agent registrations to preserve"
+
+    result = _resync(target)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "has no installed_skills array" in result.stderr
+    assert "running:" not in result.stdout
+    assert manifest_path.read_bytes() == before_manifest
+    assert manifest_path.stat().st_mtime_ns == before_mtime
+    assert {path.name: path.read_bytes() for path in agents_dir.glob("anvil-memo-*.md")} == before_agents
+
+
+def test_resync_refuses_when_both_manifest_lists_are_empty(tmp_path: Path) -> None:
+    """The "nothing to resync" refusal stays for a manifest that names no
+    skill in either list."""
+
+    target = tmp_path / "nothing-to-resync"
+    target.mkdir()
+    _assert_ok(_install(target))
+    manifest_path = target / ".anvil" / "install-metadata.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["installed_skills"] = []
+    manifest["skipped_overrides"] = []
+    manifest_path.write_text(json.dumps(manifest))
+
+    result = _resync(target)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "nothing to resync" in (result.stdout + result.stderr)
 
 
 # ---------------------------------------------------------------------------
