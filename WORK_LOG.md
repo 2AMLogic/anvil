@@ -15,6 +15,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #1623**: fix(install): retire dropped skill registrations when re-linking
+- **PR #1696**: fix: keep consumer-modified skills in the resync set and anvil:help
+- **Issue #1618** (closed): Remove obsolete skill registrations when re-linking a consumer to another channel
+- **Issue #1666** (closed): Keep consumer-modified skills in the set resync refreshes and anvil:help lists
+
 ### 2026-12-24
 
 - **PR #1760**: fix(ip-search): require every USPTO term, report query outcomes

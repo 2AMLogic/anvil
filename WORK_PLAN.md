@@ -5,13 +5,12 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T01:18:59Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T05:15:40Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#1623**: fix(install): retire dropped skill registrations when re-linking *(held: champion merge-risk hold)*
-- **#1696**: fix: keep consumer-modified skills in the resync set and anvil:help *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -30,7 +29,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#1763**: Run the renderer and optional-extra tests on a weekly schedule: no workflow runs them today
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -42,9 +41,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#1618**: Remove obsolete skill registrations when re-linking a consumer to another channel
 - **#1637**: install-anvil.sh: a file a consumer adds under .anvil/skills/<skill>/ freezes that skill, and --force deletes the file
-- **#1666**: Keep consumer-modified skills in the set resync refreshes and anvil:help lists
 
 ## PRs Awaiting Review
 
@@ -56,8 +53,7 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#1623**: fix(install): retire dropped skill registrations when re-linking — closes #1618 *(held: champion merge-risk hold)*
-- **#1696**: fix: keep consumer-modified skills in the resync set and anvil:help — closes #1666 *(held: champion merge-risk hold)*
+_None._
 
 ## Proposed
 
@@ -81,14 +77,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 3 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 2 |
+| Approved PRs awaiting merge | 0 |
 | Curated | 5 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
