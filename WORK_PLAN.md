@@ -5,7 +5,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-24T14:31:12Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T01:18:59Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -67,6 +67,7 @@ Issues carrying `loom:curated`.
 - **#1441**: paper-review reader-flow lens: clause-2 recurrence not clearly below noise floor (antenna, transmon, motor) *(curated)* *(held)*
 - **#1748**: Compare an anvil skill with a bare agent on the same briefs *(curated)* *(held)*
 - **#1759**: ip-search: confirm the USPTO query syntax, 404 body and search coverage with a live key *(curated)* *(held)*
+- **#1763**: Run the renderer and optional-extra tests on a weekly schedule: no workflow runs them today *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -88,7 +89,7 @@ _None._
 | Held, no other bucket | 3 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 4 |
+| Curated | 5 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
