@@ -1,0 +1,1 @@
+- **`anvil:memo` renders untitled drafts and works without Helvetica (#1763).** The default HTML renderer now supplies the template’s page title fallback to Pandoc. The XeLaTeX template selects Latin Modern Sans when Helvetica is unavailable.

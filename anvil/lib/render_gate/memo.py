@@ -454,6 +454,11 @@ def _render_memo_source(
             html_template = _resolve(MEMO_ASSET_TEMPLATE_HTML)
             if html_template.exists():
                 cmd.extend(["--template", str(html_template)])
+                if html_template == memo_lib / MEMO_ASSET_TEMPLATE_HTML:
+                    # Pandoc warns about a missing pagetitle before the shipped
+                    # template can apply its own $title$ fallback. Supply the
+                    # same fallback without changing $title$ or the title block.
+                    cmd.extend(["--variable", "pagetitle=Untitled Memo"])
                 _record_template(
                     _default_template_provenance(
                         html_template, MEMO_ASSET_TEMPLATE_HTML

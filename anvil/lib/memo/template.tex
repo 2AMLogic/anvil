@@ -28,15 +28,17 @@
 % --- Geometry: 0.75in margins, matching styles.css ----------------------
 \usepackage[margin=0.75in]{geometry}
 
-% --- Fonts: fontspec lets us request system Helvetica/Arial via xelatex --
-% TeX Live's default Computer Modern is acceptable when fontspec is
-% absent; consumers who want a specific font override the template.
+% Prefer system Helvetica, with the same TeX Live fallback as datasheets.
 \usepackage{fontspec}
-\setmainfont{Helvetica}[
-  ItalicFont = Helvetica,
-  BoldFont = Helvetica Bold,
-  BoldItalicFont = Helvetica Bold,
-]
+\IfFontExistsTF{Helvetica}{%
+  \setmainfont{Helvetica}[
+    ItalicFont = Helvetica,
+    BoldFont = Helvetica Bold,
+    BoldItalicFont = Helvetica Bold,
+  ]%
+}{%
+  \setmainfont{Latin Modern Sans}%
+}
 
 % --- Math support ----------------------------------------------------------
 % pandoc emits amsmath-only commands when converting markdown math, most
@@ -57,8 +59,8 @@
 % (→ ↑ ↓ ←), Greek/SI letters (μ), math-adjacent signs (≥ ≤ ± × ÷).
 % Without a fallback these glyphs render as spaces in the PDF (no compile
 % error, silent drop). ``newunicodechar`` ships in texlive-latex-extra
-% (Debian) and MacTeX. DejaVu Sans ships in texlive-fonts-recommended
-% and MacTeX full install. ``Scale=MatchLowercase`` blends the fallback
+% (Debian) and MacTeX. On Ubuntu, fonts-dejavu-core supplies DejaVu Sans.
+% ``Scale=MatchLowercase`` blends the fallback
 % glyph size with Helvetica body text. See issue #309 for the canary
 % reproducer. Consumers who override template.tex SHOULD preserve this
 % block or supply an equivalent font fallback for their chosen main font.
