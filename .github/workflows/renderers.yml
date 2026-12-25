@@ -1,0 +1,95 @@
+# Exercise dependencies deliberately omitted from the pull request pytest job.
+name: Renderer tests
+
+on:
+  # Temporary branch trigger for pre-merge verification.
+  push:
+    branches: [feature/issue-1763]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  renderers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install document renderers and PDF tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            texlive-xetex texlive-latex-base texlive-latex-extra \
+            texlive-fonts-recommended lmodern fonts-urw-base35 \
+            pandoc poppler-utils libpangoft2-1.0-0 libharfbuzz-subset0
+
+      - name: Install Python extras and WeasyPrint
+        run: |
+          python -m pip install -e ".[dev,auto_shrink,image_lint,deck_imagegen]" \
+            matplotlib jsonschema jinja2 weasyprint uv
+
+      - name: Use the runner's Chrome for Marp and Mermaid
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: |
+          chrome=$(command -v google-chrome)
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+          echo "PUPPETEER_EXECUTABLE_PATH=$chrome" >> "$GITHUB_ENV"
+          npm install --global @marp-team/marp-cli@4.5.1 @mermaid-js/mermaid-cli@12.2.0
+
+      - name: Show tool versions
+        run: |
+          python --version
+          python -m pip list
+          node --version
+          for tool in uv xelatex pdflatex bibtex pandoc weasyprint google-chrome marp mmdc; do
+            "$tool" --version
+          done
+          for tool in pdfinfo pdftoppm pdftotext; do
+            "$tool" -v
+          done
+
+      - name: Run both test trees and reject missing dependencies
+        # Explicit bash enables pipefail so a pytest failure also fails this step.
+        shell: bash
+        run: |
+          python -m pytest tests/ anvil/ -rfEs --color=no | python -u scripts/check-renderer-skips.py
+
+  report-failure:
+    needs: renderers
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    concurrency: renderer-failure-issue
+    steps:
+      - name: Record the run on a single open issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY/issues"
+          issues=$(gh api --paginate "$repo?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '.[] | select(.pull_request == null and ((.body // "") | startswith("<!-- renderer-failure -->"))) | .number')
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          message="Weekly renderer tests failed on $GITHUB_SHA. [View run]($run)."
+          if [[ -n "$issues" ]]; then
+            gh api "$repo/${issues%%$'\n'*}/comments" -f body="$message"
+          else
+            gh api "$repo" -f title="Weekly renderer tests failed" \
+              -f body="<!-- renderer-failure -->"$'\n'"$message"
+          fi

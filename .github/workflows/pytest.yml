@@ -22,6 +22,7 @@
 # Network tests stay env-gated (pytest.mark.network) and are not enabled here.
 # Environment-dependent tests (xelatex / marp / pandoc, optional extras) rely on
 # the suite's existing skip conventions rather than being installed on the runner.
+# renderers.yml runs those tests weekly and on demand with the tools installed.
 # uv is the exception (#1635): the tests that prove a fresh install runs
 # `uv run --project .anvil ...` skip without it, and 145 of them skipped green
 # on every run. `-rfEs` lists each skip that remains with its reason, on top of
