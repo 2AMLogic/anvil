@@ -21,6 +21,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #1696**: fix: keep consumer-modified skills in the resync set and anvil:help
 - **Issue #1618** (closed): Remove obsolete skill registrations when re-linking a consumer to another channel
 - **Issue #1666** (closed): Keep consumer-modified skills in the set resync refreshes and anvil:help lists
+- **Issue #1747** (closed): Pilot the short Loom role prompts (promptProfile "auto")
 
 ### 2026-12-24
 
