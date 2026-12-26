@@ -2,9 +2,6 @@
 name: Renderer tests
 
 on:
-  # Temporary branch trigger for pre-merge verification.
-  push:
-    branches: [feature/issue-1763]
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
@@ -12,12 +9,6 @@ on:
 permissions: {}
 
 jobs:
-  # Temporary stock comparison on the same pre-merge commit.
-  stock:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/pytest.yml
-
   renderers:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

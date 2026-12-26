@@ -66,8 +66,8 @@ SKIPPED [2] tests/marp/test_example.py:9: symlinks not supported
 def test_renderer_job_runs_both_trees_and_propagates_failures():
     doc = yaml.safe_load(WORKFLOW.read_text())
     triggers = doc[True]  # YAML 1.1 treats the plain key "on" as True.
-    assert "schedule" in triggers and "workflow_dispatch" in triggers
-    assert "pull_request" not in triggers and "merge_group" not in triggers
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert "stock" not in doc["jobs"]
     job = doc["jobs"]["renderers"]
     assert job["permissions"] == {"contents": "read"}
     step = next(s for s in job["steps"] if "pytest tests/" in s.get("run", ""))
