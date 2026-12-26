@@ -2,6 +2,10 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-26
+
+- **PR #1415**: chore(deps): update pydantic requirement from >=2.13.5 to >=2.14.1
+
 ### 2026-10-24
 
 - **PR #1412**: fix: parse float_proximity aux entries without hyperref label group
