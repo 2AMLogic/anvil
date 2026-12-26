@@ -19,6 +19,8 @@ the existing ``test_marp_smoke.py`` discipline).
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -30,10 +32,17 @@ import pytest
 from anvil.lib import render
 from anvil.lib.render import (
     DEFAULT_MARP_CONFIG,
+    MMDC_FAILURE_ARGUMENT,
+    MMDC_FAILURE_CHROMIUM_LAUNCH,
+    MMDC_FAILURE_OTHER,
+    MMDC_VERIFIED_VERSIONS,
     RenderError,
     check_weasyprint_available,
+    classify_mmdc_failure,
+    mmdc_sizing_args,
     render_marp_to_pdf,
     render_matplotlib_figures,
+    render_mermaid_to_png,
     render_pandoc_to_pdf,
     render_pdf_to_pngs,
 )
@@ -404,6 +413,84 @@ def test_check_xelatex_available_true(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _fresh_mmdc_version_cache():
+    """The ``mmdc --version`` probe is cached per binary; keep tests isolated."""
+    render._mmdc_major_version.cache_clear()
+    yield
+    render._mmdc_major_version.cache_clear()
+
+
+def _fake_mmdc_run(
+    captured: dict,
+    *,
+    version: str = "11.17.1",
+    returncode: int = 0,
+    stdout: str = "",
+    stderr: str = "",
+):
+    """Return a ``subprocess.run`` stand-in for an ``mmdc`` of ``version``.
+
+    It answers the ``--version`` probe and records the render argv (and its
+    keyword arguments) in ``captured``.
+    """
+
+    def fake_run(cmd, **kw):
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout=f"{version}\n", stderr=""
+            )
+        captured["cmd"] = list(cmd)
+        captured["kw"] = kw
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=returncode, stdout=stdout, stderr=stderr
+        )
+
+    return fake_run
+
+
+def _write_fake_mmdc(
+    tmp_path: Path, monkeypatch, *, version: str, reject: str = ""
+) -> Path:
+    """Put a real, Chromium-free ``mmdc`` executable on ``PATH``.
+
+    The script models one Mermaid CLI's *argument parsing*: it prints
+    ``version`` for ``--version``, rejects the comma-separated long flags in
+    ``reject`` with commander's own diagnostic, and otherwise exits 0. Every
+    invocation appends its argv to the returned log file.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "mmdc-argv.log"
+    script = bin_dir / "mmdc"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "args = sys.argv[1:]\n"
+        "with open(os.environ['FAKE_MMDC_ARGV_LOG'], 'a') as fh:\n"
+        "    fh.write(json.dumps(args) + '\\n')\n"
+        "if '--version' in args:\n"
+        "    print(os.environ['FAKE_MMDC_VERSION'])\n"
+        "    sys.exit(0)\n"
+        "for flag in filter(None, os.environ['FAKE_MMDC_REJECT'].split(',')):\n"
+        "    if flag in args:\n"
+        "        sys.stderr.write(f\"error: unknown option '{flag}'\\n\")\n"
+        "        sys.exit(1)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("FAKE_MMDC_VERSION", version)
+    monkeypatch.setenv("FAKE_MMDC_REJECT", reject)
+    monkeypatch.setenv("FAKE_MMDC_ARGV_LOG", str(argv_log))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return argv_log
+
+
+def _logged_argv(argv_log: Path) -> List[List[str]]:
+    return [json.loads(line) for line in argv_log.read_text().splitlines()]
+
+
 def test_render_mermaid_to_png_is_exported() -> None:
     """The wrapper is part of the public API and listed in ``__all__``."""
     from anvil.lib.render import render_mermaid_to_png
@@ -462,14 +549,11 @@ def test_render_mermaid_to_png_missing_binary_raises_render_error(
 
 
 def test_render_mermaid_to_png_invokes_canonical_flag_set(tmp_path, monkeypatch):
-    """AC: subprocess argv includes the canonical issue-#545 flag set
-    (``--scale 2`` plus the pre-existing flags). Mock pattern mirrors
-    ``test_deck_mmdc_preflight.py``: stub ``shutil.which`` + capture the
-    ``subprocess.run`` argv."""
-    from anvil.lib.render import (
-        DEFAULT_MERMAID_THEME,
-        render_mermaid_to_png,
-    )
+    """AC: on Mermaid CLI 11.x the subprocess argv includes the canonical
+    issue-#545 flag set (``--scale 2`` plus the 1600x900 viewport flags).
+    Mock pattern mirrors ``test_deck_mmdc_preflight.py``: stub ``shutil.which``
+    + capture the ``subprocess.run`` argv."""
+    from anvil.lib.render import DEFAULT_MERMAID_THEME
 
     src = tmp_path / "flow.mmd"
     src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
@@ -478,20 +562,15 @@ def test_render_mermaid_to_png_invokes_canonical_flag_set(tmp_path, monkeypatch)
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/mmdc")
 
     captured: dict = {}
-
-    def fake_run(cmd, **kw):
-        captured["cmd"] = cmd
-        return subprocess.CompletedProcess(
-            args=cmd, returncode=0, stdout="", stderr=""
-        )
-
-    monkeypatch.setattr("anvil.lib.render.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run", _fake_mmdc_run(captured)
+    )
     result = render_mermaid_to_png(src, out)
     assert result == out
 
     cmd = captured["cmd"]
-    # Binary name first.
-    assert cmd[0] == "mmdc"
+    # The resolved binary (the one the --version probe ran), first.
+    assert cmd[0] == "/usr/local/bin/mmdc"
     # Canonical flag set — each flag/value pair must be adjacent.
     for flag, value in (
         ("--input", str(src)),
@@ -510,9 +589,44 @@ def test_render_mermaid_to_png_invokes_canonical_flag_set(tmp_path, monkeypatch)
         )
 
 
+def test_render_mermaid_to_png_12_x_drops_removed_viewport_flags(
+    tmp_path, monkeypatch
+):
+    """AC (issue #1769): Mermaid CLI 12.x rejects ``--width`` / ``--height``
+    with ``error: unknown option``. With the defaults the wrapper passes no
+    sizing flag at all, and every version-independent override is kept."""
+    from anvil.lib.render import DEFAULT_MERMAID_THEME
+
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+    out = tmp_path / "flow.png"
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/mmdc")
+    captured: dict = {}
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        _fake_mmdc_run(captured, version="12.2.0"),
+    )
+
+    assert render_mermaid_to_png(src, out) == out
+
+    cmd = captured["cmd"]
+    for removed in ("--width", "--height", "--size"):
+        assert removed not in cmd, f"12.x rejects {removed}; cmd={cmd!r}"
+    for flag, value in (
+        ("--input", str(src)),
+        ("--output", str(out)),
+        ("--scale", "2"),
+        ("--backgroundColor", "white"),
+        ("-c", str(DEFAULT_MERMAID_THEME)),
+    ):
+        idx = cmd.index(flag)
+        assert cmd[idx + 1] == value
+
+
 def test_render_mermaid_to_png_honors_explicit_overrides(tmp_path, monkeypatch):
     """Explicit ``width`` / ``height`` / ``scale`` / ``background_color`` /
-    ``config`` kwargs override the defaults."""
+    ``config`` kwargs override the defaults (11.x viewport form)."""
     from anvil.lib.render import render_mermaid_to_png
 
     src = tmp_path / "flow.mmd"
@@ -523,14 +637,9 @@ def test_render_mermaid_to_png_honors_explicit_overrides(tmp_path, monkeypatch):
 
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/mmdc")
     captured: dict = {}
-
-    def fake_run(cmd, **kw):
-        captured["cmd"] = cmd
-        return subprocess.CompletedProcess(
-            args=cmd, returncode=0, stdout="", stderr=""
-        )
-
-    monkeypatch.setattr("anvil.lib.render.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run", _fake_mmdc_run(captured)
+    )
     render_mermaid_to_png(
         src,
         out,
@@ -553,6 +662,315 @@ def test_render_mermaid_to_png_honors_explicit_overrides(tmp_path, monkeypatch):
         assert cmd[idx + 1] == value
 
 
+def test_render_mermaid_to_png_12_x_explicit_size_maps_to_size_flag(
+    tmp_path, monkeypatch
+):
+    """On 12.x an explicit sizing request collapses to one ``--size`` equal to
+    the larger requested dimension; the other overrides are unchanged."""
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart TB\n  A --> B\n", encoding="utf-8")
+    out = tmp_path / "flow.png"
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/mmdc")
+    captured: dict = {}
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        _fake_mmdc_run(captured, version="12.2.0"),
+    )
+    render_mermaid_to_png(
+        src, out, width=2400, height=1350, scale=3, background_color="transparent"
+    )
+
+    cmd = captured["cmd"]
+    assert "--width" not in cmd and "--height" not in cmd
+    idx = cmd.index("--size")
+    assert cmd[idx + 1] == "2400"
+    for flag, value in (
+        ("--scale", "3"),
+        ("--backgroundColor", "transparent"),
+    ):
+        assert cmd[cmd.index(flag) + 1] == value
+
+
+def test_render_mermaid_to_png_unknown_version_keeps_legacy_viewport_flags(
+    tmp_path, monkeypatch
+):
+    """When the ``--version`` probe cannot be parsed the wrapper assumes the
+    long-standing 11.x contract rather than inventing a flag set."""
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/mmdc")
+    captured: dict = {}
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        _fake_mmdc_run(captured, version="not-a-version"),
+    )
+    render_mermaid_to_png(src, tmp_path / "flow.png")
+
+    cmd = captured["cmd"]
+    assert cmd[cmd.index("--width") + 1] == "1600"
+    assert cmd[cmd.index("--height") + 1] == "900"
+    assert "--size" not in cmd
+
+
+def test_render_mermaid_to_png_probe_runs_once_per_binary(tmp_path, monkeypatch):
+    """The ``mmdc --version`` probe is cached per resolved binary, so a batch
+    of diagram renders pays for one Node start-up, not one per diagram."""
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/mmdc")
+    calls: List[list] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="12.2.0\n", stderr=""
+            )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("anvil.lib.render.subprocess.run", fake_run)
+    for name in ("a.png", "b.png", "c.png"):
+        render_mermaid_to_png(src, tmp_path / name)
+
+    assert sum("--version" in cmd for cmd in calls) == 1
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            args=cmd, returncode=1, stdout="", stderr="boom"
+        ),
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout="", stderr=""
+        ),
+        lambda cmd, **kw: (_ for _ in ()).throw(OSError("exec format error")),
+        lambda cmd, **kw: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired(cmd, 30)
+        ),
+    ],
+    ids=["nonzero", "unparseable", "oserror", "timeout"],
+)
+def test_mmdc_major_version_probe_failures_return_none(monkeypatch, probe):
+    """A failed or unparseable ``--version`` probe degrades to ``None`` (and
+    the caller falls back to the legacy flag set) instead of raising."""
+    monkeypatch.setattr("anvil.lib.render.subprocess.run", probe)
+    assert render._mmdc_major_version("/usr/local/bin/mmdc") is None
+
+
+def test_mmdc_major_version_parses_published_output(monkeypatch):
+    """``mmdc --version`` prints a bare semver on both verified releases."""
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout="12.2.0\n", stderr=""
+        ),
+    )
+    assert render._mmdc_major_version("/usr/local/bin/mmdc") == 12
+
+
+@pytest.mark.parametrize(
+    "major, width, height, expected",
+    [
+        (11, None, None, ["--width", "1600", "--height", "900"]),
+        (10, None, None, ["--width", "1600", "--height", "900"]),
+        (None, None, None, ["--width", "1600", "--height", "900"]),
+        (11, 2000, None, ["--width", "2000", "--height", "900"]),
+        (12, None, None, []),
+        (13, None, None, []),
+        (12, 2400, 1350, ["--size", "2400"]),
+        (12, 900, 1600, ["--size", "1600"]),
+        (12, None, 1200, ["--size", "1200"]),
+        (None, 2400, 1350, ["--width", "2400", "--height", "1350"]),
+    ],
+)
+def test_mmdc_sizing_args_per_major(major, width, height, expected):
+    """The flag builder is the single source of the per-major sizing flags:
+    11.x (and an unknown CLI) get the viewport, 12.x gets ``--size`` only
+    when a size was requested."""
+    assert mmdc_sizing_args(major, width, height) == expected
+
+
+def test_mmdc_verified_versions_name_both_flag_sets():
+    """One verified release per supported flag set, oldest first."""
+    assert MMDC_VERIFIED_VERSIONS == ("11.17.1", "12.2.0")
+
+
+# --- end to end against Chromium-free fake ``mmdc`` executables ------------
+
+
+def test_render_mermaid_to_png_against_11_x_cli_argv(tmp_path, monkeypatch):
+    """With a real (fake) 11.x-style ``mmdc`` on PATH and no ``subprocess``
+    mocking, the render succeeds and the argv carries the viewport flags."""
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+    argv_log = _write_fake_mmdc(tmp_path, monkeypatch, version="11.17.1")
+
+    out = tmp_path / "flow.png"
+    assert render_mermaid_to_png(src, out) == out
+
+    probe, render_argv = _logged_argv(argv_log)
+    assert probe == ["--version"]
+    assert "--width" in render_argv and render_argv[render_argv.index("--width") + 1] == "1600"
+    assert "--height" in render_argv and render_argv[render_argv.index("--height") + 1] == "900"
+    assert "--scale" in render_argv and render_argv[render_argv.index("--scale") + 1] == "2"
+    assert "--size" not in render_argv
+
+
+def test_render_mermaid_to_png_against_12_x_cli_argv(tmp_path, monkeypatch):
+    """Issue #1769: a 12.x-style ``mmdc`` that rejects ``--width`` and
+    ``--height`` exactly like the published 12.2.0 renders successfully,
+    because the wrapper sends it no removed flag."""
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+    argv_log = _write_fake_mmdc(
+        tmp_path, monkeypatch, version="12.2.0", reject="--width,--height"
+    )
+
+    out = tmp_path / "flow.png"
+    assert render_mermaid_to_png(src, out) == out
+
+    probe, render_argv = _logged_argv(argv_log)
+    assert probe == ["--version"]
+    assert not {"--width", "--height"} & set(render_argv)
+    assert "--size" not in render_argv
+    assert render_argv[render_argv.index("--scale") + 1] == "2"
+    # The background, theme and Puppeteer overrides ride along unchanged.
+    assert render_argv[render_argv.index("--backgroundColor") + 1] == "white"
+    assert render_argv[render_argv.index("-c") + 1].endswith(
+        "figures/mermaid-theme.json"
+    )
+
+
+def test_render_mermaid_to_png_12_x_cli_explicit_size_is_sent(
+    tmp_path, monkeypatch
+):
+    """An explicit sizing request reaches a 12.x CLI as ``--size``."""
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+    argv_log = _write_fake_mmdc(
+        tmp_path, monkeypatch, version="12.2.0", reject="--width,--height"
+    )
+
+    render_mermaid_to_png(src, tmp_path / "flow.png", width=800, height=600)
+
+    _, render_argv = _logged_argv(argv_log)
+    assert render_argv[render_argv.index("--size") + 1] == "800"
+
+
+def test_render_mermaid_to_png_argument_error_is_classified_and_raised(
+    tmp_path, monkeypatch
+):
+    """When the CLI rejects a flag the wrapper sends, the render raises
+    ``RenderError`` carrying the CLI diagnostic, classified as an argument
+    error — never a launch/environment failure."""
+    src = tmp_path / "flow.mmd"
+    src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+    _write_fake_mmdc(tmp_path, monkeypatch, version="12.2.0", reject="--scale")
+
+    with pytest.raises(RenderError) as excinfo:
+        render_mermaid_to_png(src, tmp_path / "flow.png")
+
+    message = str(excinfo.value)
+    assert "mmdc failed (exit 1)" in message
+    assert "error: unknown option '--scale'" in message
+    assert classify_mmdc_failure(message) == MMDC_FAILURE_ARGUMENT
+    # The verified releases are named so the operator can compare.
+    for version in MMDC_VERIFIED_VERSIONS:
+        assert version in message
+    assert not (tmp_path / "flow.png").exists()
+
+
+# --- classify_mmdc_failure ---------------------------------------------------
+
+
+# commander's diagnostics for a rejected command line (captured from the
+# published 12.2.0 CLI). None of these start Chromium.
+_ARGUMENT_ERROR_STDERNS = [
+    "error: unknown option '--width'\n",
+    "error: unknown option '--height'\n",
+    "error: option '-s, --scale <scale>' argument 'abc' is invalid. Not a positive number.\n",
+    "error: option '-s, --scale <scale>' argument missing\n",
+    "error: option '-o, --output <output>' argument 'x.exe' is invalid. Output file must be either md, svg, png, or pdf.\n",
+    "Generating single mermaid chart\nerror: unknown option '--bogus'\n",
+]
+
+# Puppeteer 25.19.0's diagnostics when the browser cannot start, captured
+# from the published 11.17.1 and 12.2.0 CLIs on a host without Chromium's
+# sandbox: browser not downloaded, system library missing, sandbox unusable.
+_CHROMIUM_LAUNCH_STDERNS = [
+    "Generating single mermaid chart\n\nError: Could not find chrome-headless-shell "
+    "(ver. 158.0.8127.88). This can occur if either\n 1. you did not perform an "
+    "installation before running the script (e.g. `npx puppeteer browsers install "
+    "chrome-headless-shell`) or\n 2. your cache path is incorrectly configured "
+    "(which is: /home/u/.cache/puppeteer).\n",
+    "\nError: Could not find Chrome (ver. 121.0.6167.85). This can occur if either\n",
+    "\nError: Failed to launch the browser process:  Code: 127\n\nstderr:\n"
+    "/home/u/.cache/puppeteer/chrome-headless-shell/linux-158.0.8127.88/"
+    "chrome-headless-shell-linux64/chrome-headless-shell: error while loading shared "
+    "libraries: libasound.so.2: cannot open shared object file: No such file or "
+    "directory\n\nTROUBLESHOOTING: https://pptr.dev/troubleshooting\n",
+    "\nError: Failed to launch the browser process:  Code: null\n\nstderr:\n"
+    "[1226/000039.291215:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:"
+    "144] No usable sandbox! If you are running on Ubuntu 23.10+ or another Linux "
+    "distro that has disabled unprivileged user namespaces with AppArmor, see "
+    "https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-"
+    "userns-restrictions.md. If you want to live dangerously and need an immediate "
+    "workaround, you can try using --no-sandbox.\n",
+    "Error: Failed to launch the browser process: Running as root without "
+    "--no-sandbox is not supported. See https://crbug.com/638180.\n",
+]
+
+
+@pytest.mark.parametrize("stderr", _ARGUMENT_ERROR_STDERNS)
+def test_classify_mmdc_failure_argument_error(stderr):
+    assert classify_mmdc_failure(stderr) == MMDC_FAILURE_ARGUMENT
+
+
+@pytest.mark.parametrize("stderr", _CHROMIUM_LAUNCH_STDERNS)
+def test_classify_mmdc_failure_chromium_launch(stderr):
+    assert classify_mmdc_failure(stderr) == MMDC_FAILURE_CHROMIUM_LAUNCH
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "",
+        "\nInput file \"flow.mmd\" doesn't exist\n\n",
+        "\nOutput directory \"figures/\" doesn't exist\n\n",
+        "Error: Parse error on line 2\n    ... flowchart LR A -->\n",
+        "something else went wrong\n",
+    ],
+)
+def test_classify_mmdc_failure_other(stderr):
+    """Anything that is neither a rejected command line nor a confirmed
+    browser-setup failure is reported as ``other`` so callers fail rather
+    than skip on it."""
+    assert classify_mmdc_failure(stderr) == MMDC_FAILURE_OTHER
+
+
+def test_classify_mmdc_failure_argument_error_wins_over_chromium():
+    """A rejected flag is the caller's defect even if browser text follows."""
+    stderr = "error: unknown option '--width'\nFailed to launch the browser process"
+    assert classify_mmdc_failure(stderr) == MMDC_FAILURE_ARGUMENT
+
+
+def test_mmdc_failure_kinds_are_exported():
+    for name in (
+        "classify_mmdc_failure",
+        "mmdc_sizing_args",
+        "MMDC_VERIFIED_VERSIONS",
+        "MMDC_FAILURE_ARGUMENT",
+        "MMDC_FAILURE_CHROMIUM_LAUNCH",
+        "MMDC_FAILURE_OTHER",
+    ):
+        assert name in render.__all__
+
+
 def test_render_mermaid_to_png_nonzero_exit_raises_render_error(
     tmp_path, monkeypatch
 ):
@@ -564,11 +982,9 @@ def test_render_mermaid_to_png_nonzero_exit_raises_render_error(
     src.write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
 
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/mmdc")
-    fake_completed = subprocess.CompletedProcess(
-        args=["mmdc"], returncode=1, stdout="", stderr="boom: chromium crashed"
-    )
     monkeypatch.setattr(
-        "anvil.lib.render.subprocess.run", lambda *a, **kw: fake_completed
+        "anvil.lib.render.subprocess.run",
+        _fake_mmdc_run(captured={}, stderr="boom: chromium crashed", returncode=1),
     )
     with pytest.raises(RenderError, match="mmdc failed.*boom"):
         render_mermaid_to_png(src, tmp_path / "out.png")
@@ -788,6 +1204,10 @@ def test_render_mermaid_injects_no_sandbox_puppeteer_config(tmp_path, monkeypatc
     captured: dict = {}
 
     def fake_run(cmd, **kw):
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="11.17.1\n", stderr=""
+            )
         captured["cmd"] = list(cmd)
         idx = cmd.index("-p")
         captured["puppeteer_json"] = json.loads(
@@ -812,12 +1232,9 @@ def test_render_mermaid_preserves_explicit_puppeteer_config(tmp_path, monkeypatc
     monkeypatch.setenv("ANTIGRAVITY_AGENT", "1")
 
     captured: dict = {}
-
-    def fake_run(cmd, **kw):
-        captured["cmd"] = list(cmd)
-        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr("anvil.lib.render.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "anvil.lib.render.subprocess.run", _fake_mmdc_run(captured)
+    )
     render_mermaid_to_png(src, tmp_path / "flow.png", puppeteer_config=custom_p)
     assert captured["cmd"].count("-p") == 1
     assert captured["cmd"][captured["cmd"].index("-p") + 1] == str(custom_p)

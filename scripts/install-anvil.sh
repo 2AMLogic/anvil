@@ -715,10 +715,24 @@ check_renderer_deps() {
     missing=$((missing + 1))
   fi
 
+  # Mermaid CLI releases the shared renderer's sizing flags were verified
+  # against (#1769): CLI 12 replaced `--width` / `--height` with `--size`,
+  # and the renderer picks the flag set from `mmdc --version`. Keep this
+  # list in sync with MMDC_VERIFIED_VERSIONS in anvil/lib/render.py.
+  local mmdc_verified="11.17.1 12.2.0"
   if command -v mmdc >/dev/null 2>&1; then
-    ok "mmdc present ($(command -v mmdc))"
+    local mmdc_path mmdc_version
+    mmdc_path="$(command -v mmdc)"
+    mmdc_version="$(mmdc --version 2>/dev/null | head -n1)"
+    if [[ -z "$mmdc_version" ]]; then
+      ok "mmdc present ($mmdc_path; --version printed nothing)"
+    elif [[ " $mmdc_verified " == *" $mmdc_version "* ]]; then
+      ok "mmdc present ($mmdc_path, v$mmdc_version — verified release)"
+    else
+      warn "mmdc present ($mmdc_path, v$mmdc_version — not a verified release; verified: 11.17.1, 12.2.0). The renderer supports the 11.x and 12.x flag sets; report problems with other releases"
+    fi
   else
-    warn "mmdc MISSING (REQUIRED for any deck with a diagram — inline mermaid does NOT render in the PDF). Install: npm install -g @mermaid-js/mermaid-cli"
+    warn "mmdc MISSING (REQUIRED for any deck with a diagram — inline mermaid does NOT render in the PDF). Install: npm install -g @mermaid-js/mermaid-cli (verified releases: 11.17.1 and 12.2.0)"
     note "mmdc pulls Puppeteer + a ~300MB+ headless Chromium; in CI/containers pass --puppeteerConfigFile with {\"args\":[\"--no-sandbox\"]}."
     missing=$((missing + 1))
   fi
