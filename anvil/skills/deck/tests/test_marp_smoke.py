@@ -1,6 +1,6 @@
 """Smoke tests for the canonical Marp renderer pin (issue #32).
 
-This module asserts three properties of the smoke fixture at
+This module asserts four properties of the smoke fixture at
 ``tests/fixtures/marp-smoke/deck.md``:
 
 1. The fixture parses as valid YAML frontmatter with ``math: mathjax`` and
@@ -12,6 +12,11 @@ This module asserts three properties of the smoke fixture at
    -o /tmp/...pdf`` exits zero and produces a non-empty PDF. When ``marp``
    is not installed the test is **skipped**, matching the existing
    skill-test discipline (no hard dependency on Node tooling at CI time).
+4. **Conditional** — when ``marp`` and ``mmdc`` are on ``PATH``, a diagram
+   rendered through the shared ``anvil.lib.render.render_mermaid_to_png``
+   wrapper lands in the PDF as an image, not raw Mermaid grammar (issue
+   #65). A failed render is skipped only for a confirmed Chromium launch
+   failure; a CLI argument error fails the test (issue #1769).
 
 Runs under either ``python -m unittest discover anvil/skills/deck/tests/``
 or ``pytest anvil/skills/deck/tests/``.
@@ -24,8 +29,15 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from anvil.lib.marp_lint import lint_deck
+from anvil.lib.render import (
+    MMDC_FAILURE_CHROMIUM_LAUNCH,
+    RenderError,
+    classify_mmdc_failure,
+    render_mermaid_to_png,
+)
 
 _HERE = Path(__file__).resolve().parent
 _FIXTURE = _HERE / "fixtures" / "marp-smoke" / "deck.md"
@@ -183,6 +195,38 @@ def _render_marp_pdf(source: Path, out_pdf: Path) -> subprocess.CompletedProcess
     )
 
 
+def _render_diagram(mmd: Path, png: Path) -> None:
+    """Render ``mmd`` → ``png`` through the shared wrapper, or fail / skip.
+
+    The wrapper is the path the deck and slides figurers use, so its flag
+    set is what this smoke test exercises (issue #1769: Mermaid CLI 12
+    rejects the ``--width`` / ``--height`` flags this test used to pass by
+    hand).
+
+    - A confirmed Chromium launch failure raises ``SkipTest``: the test
+      asserts render correctness, not browser setup.
+    - Anything else — a CLI argument error such as ``error: unknown option
+      '--width'`` included — fails with the CLI diagnostic. Skipping every
+      non-zero exit as a "likely Chromium launch failure" is how the 12.x
+      regression read as a clean skip.
+    """
+    try:
+        render_mermaid_to_png(mmd, png)
+    except RenderError as exc:
+        if classify_mmdc_failure(str(exc)) == MMDC_FAILURE_CHROMIUM_LAUNCH:
+            raise unittest.SkipTest(
+                "mmdc is on PATH but its Chromium could not launch — this "
+                "test asserts render correctness, not browser setup (see "
+                f"anvil.lib.render.MMDC_LAUNCH_REMEDIATION): {exc}"
+            ) from exc
+        raise AssertionError(
+            "mmdc failed to render the diagram through "
+            f"anvil.lib.render.render_mermaid_to_png: {exc}"
+        ) from exc
+    if not png.is_file() or png.stat().st_size == 0:
+        raise AssertionError(f"mmdc exited 0 but produced no PNG at {png}")
+
+
 @unittest.skipUnless(
     shutil.which("marp") is not None,
     "marp CLI not on PATH; skipping render smoke test (matches skill-test discipline)",
@@ -247,39 +291,15 @@ class TestMermaidDiagramDoesNotLeakAsRawCode(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 2. Render the diagram to PNG via the working mmdc path.
-            # ``--scale 2`` is the issue-#545 fix — mmdc crops to the
-            # diagram's intrinsic bbox, so sparse flowchart grammars need
-            # the 2x density to remain legible at the theme cap.
+            # 2. Render the diagram to PNG through the shared wrapper — the
+            # version-aware ``mmdc`` path the deck and slides figurers use,
+            # with the issue-#545 ``--scale 2`` density baked in.
             png = figures / "flow.png"
-            mmdc_proc = subprocess.run(
-                [
-                    "mmdc",
-                    "--input",
-                    str(mmd),
-                    "--output",
-                    str(png),
-                    "--width",
-                    "1600",
-                    "--height",
-                    "900",
-                    "--scale",
-                    "2",
-                    "--backgroundColor",
-                    "white",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            _render_diagram(mmd, png)
+            self.assertTrue(
+                png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
+                f"mmdc did not write a PNG at {png}",
             )
-            if mmdc_proc.returncode != 0:
-                # mmdc present but Chromium failed to launch (common in
-                # sandboxed CI without --no-sandbox). Skip rather than fail —
-                # this test asserts render correctness, not Chromium setup.
-                raise unittest.SkipTest(
-                    "mmdc could not render (likely Chromium launch failure); "
-                    f"stderr={mmdc_proc.stderr!r}"
-                )
 
             # 3. A deck that references the rendered PNG (NOT an inline fence).
             deck = workdir / "deck.md"
@@ -317,6 +337,65 @@ class TestMermaidDiagramDoesNotLeakAsRawCode(unittest.TestCase):
                     f"PDF — the diagram rendered as code, not an image "
                     f"(issue #65). PDF text was:\n{text}",
                 )
+
+
+class TestMmdcFailureHandling(unittest.TestCase):
+    """Issue #1769: a failed ``mmdc`` render is skipped only for a confirmed
+    Chromium launch failure.
+
+    Needs neither ``mmdc`` nor Chromium: the wrapper is replaced with one
+    that raises, and the handling around it is what is under test.
+    """
+
+    def _render_with_failure(self, message: str) -> None:
+        with mock.patch(
+            f"{__name__}.render_mermaid_to_png",
+            side_effect=RenderError(message),
+        ):
+            _render_diagram(Path("flow.mmd"), Path("flow.png"))
+
+    def test_argument_error_fails_the_test_with_the_cli_diagnostic(self) -> None:
+        """``error: unknown option '--width'`` is a defect in the flag set,
+        not a browser problem — it must surface as a failure."""
+        with self.assertRaises(AssertionError) as ctx:
+            self._render_with_failure(
+                "mmdc failed (exit 1): error: unknown option '--width'"
+            )
+        self.assertIn("unknown option '--width'", str(ctx.exception))
+
+    def test_chromium_launch_failure_skips_with_an_accurate_reason(self) -> None:
+        with self.assertRaises(unittest.SkipTest) as ctx:
+            self._render_with_failure(
+                "mmdc failed (exit 1): Error: Failed to launch the browser "
+                "process: No usable sandbox!"
+            )
+        self.assertIn("Chromium", str(ctx.exception))
+        self.assertIn("Failed to launch the browser process", str(ctx.exception))
+
+    def test_missing_browser_skips(self) -> None:
+        with self.assertRaises(unittest.SkipTest):
+            self._render_with_failure(
+                "mmdc failed (exit 1): Error: Could not find chrome-headless-shell "
+                "(ver. 158.0.8127.88)."
+            )
+
+    def test_any_other_failure_fails_the_test(self) -> None:
+        """An unexplained non-zero exit is not proof of a browser problem."""
+        with self.assertRaises(AssertionError) as ctx:
+            self._render_with_failure(
+                'mmdc failed (exit 1): Input file "flow.mmd" doesn\'t exist'
+            )
+        self.assertIn("doesn't exist", str(ctx.exception))
+
+    def test_zero_exit_without_a_png_fails_the_test(self) -> None:
+        with mock.patch(
+            f"{__name__}.render_mermaid_to_png", return_value=Path("flow.png")
+        ) as render:
+            with tempfile.TemporaryDirectory() as td:
+                with self.assertRaises(AssertionError) as ctx:
+                    _render_diagram(Path(td) / "flow.mmd", Path(td) / "flow.png")
+            render.assert_called_once()
+        self.assertIn("produced no PNG", str(ctx.exception))
 
 
 if __name__ == "__main__":  # pragma: no cover

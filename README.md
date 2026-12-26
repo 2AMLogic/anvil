@@ -147,13 +147,15 @@ The skills shell out to language-appropriate renderers. None are required by the
 | Tool | Used by | Install |
 |---|---|---|
 | `marp` (Marp CLI) | `deck`, `slides` | `npm install -g @marp-team/marp-cli` |
-| `mmdc` (Mermaid CLI) | `deck`, `slides` (for diagrams) | `npm install -g @mermaid-js/mermaid-cli` |
+| `mmdc` (Mermaid CLI) | `deck`, `slides` (for diagrams) | `npm install -g @mermaid-js/mermaid-cli` (verified with 11.17.1 and 12.2.0) |
 | `pdfjam` (TeX Live) | `slides --4-up` / `--2-up` handouts only | `apt install texlive-extra-utils` (Linux) / `brew install --cask mactex-no-gui` (macOS) |
 | `pdftoppm` (poppler) | Rendered-artifact critics | `apt install poppler-utils` / `brew install poppler` |
 | `xelatex` / `pdflatex` | `paper`, `ip-uspto`, `ip-uspto-provisional`, `installation`, `proposal` | TeX Live / MacTeX |
 | `pandoc` | `report` | `apt install pandoc` / `brew install pandoc` |
 
 Run `./scripts/install-anvil.sh --check-deps` to see which are present on your system with remediation hints.
+
+`mmdc` is the one renderer whose command line changed incompatibly: Mermaid CLI 12 removed the `--width` / `--height` flags in favour of `--size`. Anvil's shared renderer (`anvil.lib.render.render_mermaid_to_png`) checks `mmdc --version` and sends the sizing flags the installed major accepts, so the unversioned install above works on both verified releases. Diagrams you render by hand need the command for your version — see the version-labelled commands in `anvil/skills/deck/commands/deck-figures.md`.
 
 ## Design principles
 

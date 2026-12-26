@@ -85,7 +85,9 @@ Nested under the thread root `<thread>/`:
    check and is unit-tested). If `mmdc` is NOT on PATH:
 
    - Emit a `[blocker]` with the full remediation:
-     - Install: `npm install -g @mermaid-js/mermaid-cli` (provides `mmdc`).
+     - Install: `npm install -g @mermaid-js/mermaid-cli` (provides `mmdc`;
+       verified releases 11.17.1 and 12.2.0 — the shared renderer adapts
+       its sizing flags to either major).
      - Note the **~300MB+ headless Chromium download** Puppeteer pulls on
        first install — the single largest and most failure-prone dependency
        in this skill (network / disk / sandbox issues are all common).
@@ -130,8 +132,15 @@ Nested under the thread root `<thread>/`:
      (and the probe costs a real Chromium cold start, so it is never run
      speculatively).
 
-   When `mmdc` is present, render each diagram with:
+   When `mmdc` is present, render each diagram with the shared Python
+   wrapper `anvil.lib.render.render_mermaid_to_png(src_mmd, out_png)`
+   (issue #545). It pins the flag set below **and sends the sizing flags
+   the installed Mermaid CLI accepts** (issue #1769), so it is the
+   preferred call path. A shell-driven figurer runs the matching command
+   for its CLI major — check `mmdc --version` first:
+
    ```bash
+   # Mermaid CLI 11.x (verified with 11.17.1)
    mmdc \
      --input figures/src/<name>.mmd \
      --output figures/<name>.png \
@@ -141,20 +150,40 @@ Nested under the thread root `<thread>/`:
      --backgroundColor white \
      -c anvil/lib/figures/mermaid-theme.json
    ```
+
+   ```bash
+   # Mermaid CLI 12.x (verified with 12.2.0) — same, without --width / --height
+   mmdc \
+     --input figures/src/<name>.mmd \
+     --output figures/<name>.png \
+     --scale 2 \
+     --backgroundColor white \
+     -c anvil/lib/figures/mermaid-theme.json
+   ```
    (`mmdc` from `@mermaid-js/mermaid-cli`; install via `npm install -g @mermaid-js/mermaid-cli`.)
 
-   Equivalently, the figurer may call the shared Python wrapper
-   `anvil.lib.render.render_mermaid_to_png(src_mmd, out_png)` which pins the
-   same flag set (issue #545). The wrapper is the preferred call path when
-   the figurer is implemented as Python; direct `mmdc` invocation is fine
-   for shell-driven figurers.
-
-   - `--scale 2` is **load-bearing** (issue #545). `mmdc`'s `--width` /
-     `--height` set the **viewport** the diagram renders into, **NOT** the
-     output canvas — mmdc then crops the PNG to the diagram's intrinsic
-     bounding box. For a sparse `flowchart LR` (3–4 nodes, no branches),
-     the intrinsic bbox is wide-and-thin, so the documented invocation
-     without `--scale` produces ~Nx80–110px thin strips that are
+   - **Sizing flags depend on the CLI version (issue #1769).** CLI 12
+     removed `--width` / `--height` and rejects them with `error: unknown
+     option '--width'` before Chromium starts, so the 11.x command fails
+     outright on 12.x. The flags also do not mean the same thing. On 11.x
+     they are the **viewport** the diagram renders into: the PNG is still
+     cropped to the diagram's own bounding box, only a diagram wider than
+     the viewport is scaled down (to about 1584px at `--width 1600`), and
+     `--height` never changes the PNG. On 12.x the replacement `--size N`
+     sets the diagram's **longest side to exactly N CSS pixels**, enlarging
+     small diagrams as well as shrinking large ones — it is not a viewport.
+     Leave `--size` off for deck figures. With no `--size` the CLI crops to
+     the diagram's own size (scaling down only what is wider than ~784px),
+     which is what both commands above rely on and what the
+     figure-legibility gate assumes when it reads a mermaid PNG as the
+     natural-size diagram at 18px × `--scale` per glyph. A caller who wants
+     a fixed output size passes `width=` / `height=` to the wrapper, which
+     sends `--size max(width, height)` on 12.x and the viewport on 11.x.
+   - `--scale 2` is **load-bearing** (issue #545). The sizing flags do
+     **not** set the output canvas — mmdc crops the PNG to the diagram's
+     intrinsic bounding box. For a sparse `flowchart LR` (3–4 nodes, no
+     branches), the intrinsic bbox is wide-and-thin, so the documented
+     invocation without `--scale` produces ~Nx80–110px thin strips that are
      unreadable on the deck theme. `--scale 2` doubles the rendered SVG
      dimensions before PNG conversion (so a 784×102 strip becomes
      1568×204), which is the legibility knob for the default theme's
@@ -304,7 +333,7 @@ This matches the SKILL.md hybrid asset policy.
 ## Render dependencies
 
 - **Marp** (Node) — **required**: `npm install -g @marp-team/marp-cli` or `npx @marp-team/marp-cli`. The render call assumes `marp` on PATH.
-- **Mermaid CLI / `mmdc`** (Node) — **required for any deck containing a diagram** (NOT optional, NOT a fallback): `npm install -g @mermaid-js/mermaid-cli` (provides `mmdc`). Inline ```mermaid fences do **not** render in the canonical `--pdf` output (verified — see step 4); `mmdc → PNG` is the only working diagram path, so `mmdc` is a hard dependency whenever the deck has a diagram.
+- **Mermaid CLI / `mmdc`** (Node) — **required for any deck containing a diagram** (NOT optional, NOT a fallback): `npm install -g @mermaid-js/mermaid-cli` (provides `mmdc`; verified releases 11.17.1 and 12.2.0 — the shared renderer picks the sizing flags the installed major accepts, see step 4). Inline ```mermaid fences do **not** render in the canonical `--pdf` output (verified — see step 4); `mmdc → PNG` is the only working diagram path, so `mmdc` is a hard dependency whenever the deck has a diagram.
   - **Heaviest dependency in the skill.** `mmdc` pulls **Puppeteer + a ~300MB+ headless Chromium** on first install (network / disk / sandbox failures are all common). It is the single most failure-prone dependency here, which is exactly why the figurer preflights it (step 4) instead of failing opaquely at render time.
   - **CI / container note.** Chromium typically cannot launch without `--no-sandbox` in headless/sandboxed environments. Pass a Puppeteer config via `mmdc --puppeteerConfigFile <file>` whose contents are `{"args":["--no-sandbox"]}`.
 - **Python + matplotlib + pandas** — required for data charts: `python3 -m pip install matplotlib pandas`.

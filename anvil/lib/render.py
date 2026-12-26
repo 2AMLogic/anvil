@@ -44,9 +44,11 @@ If ``pdftoppm`` is not on PATH, ``render_pdf_to_pngs`` raises
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -205,7 +207,9 @@ def render_marp_to_pdf(
 # ``mmdc → PNG`` is the only working diagram path for the PDF.
 MMDC_REMEDIATION = (
     "mmdc (mermaid-cli) not found on PATH — required to render mermaid "
-    "diagrams to PNG. Install with `npm install -g @mermaid-js/mermaid-cli`. "
+    "diagrams to PNG. Install with `npm install -g @mermaid-js/mermaid-cli` "
+    "(verified releases: 11.17.1 and 12.2.0; the renderer adapts its sizing "
+    "flags to the installed major). "
     "Note: mmdc pulls Puppeteer + a ~300MB+ headless Chromium on first "
     "install. In CI/containers Chromium typically needs --no-sandbox: pass "
     "`mmdc --puppeteerConfigFile <file>` where <file> contains "
@@ -329,6 +333,175 @@ def check_mmdc_launchable(*, timeout: float = 30.0) -> bool:
         return result.returncode == 0 and probe_png.exists()
 
 
+# ---------------------------------------------------------------------------
+# Mermaid CLI version compatibility (issue #1769)
+# ---------------------------------------------------------------------------
+#
+# Mermaid CLI 12.0 removed ``--width`` / ``--height`` (the Puppeteer
+# viewport) in favour of a single ``--size``. An unversioned
+# ``npm install -g @mermaid-js/mermaid-cli`` resolves to 12.x, so a wrapper
+# that hard-codes the 11.x viewport flags fails every render with
+# ``error: unknown option '--width'`` before Chromium starts. The renderer
+# probes ``mmdc --version`` (a Node-only call, no browser launch) and builds
+# the sizing flags for the installed major.
+#
+# The two flag sets are NOT interchangeable (measured against the published
+# packages with the Anvil theme):
+#
+# - 11.x ``--width W --height H`` is the viewport the diagram renders INTO.
+#   The PNG is still cropped to the diagram's intrinsic bounding box, so a
+#   diagram that fits comes out at natural size; only a diagram wider than
+#   the viewport is scaled down (to ``W - 16``). ``H`` never changes PNG
+#   output.
+# - 12.x ``--size N`` sets the diagram's longest side to exactly ``N`` CSS
+#   px, scaling small diagrams UP as well as down (the SVG is
+#   ``width="100%"`` under an ``N px`` ``max-width``). It is a fixed output
+#   size, not a viewport. With no ``--size`` the CLI lays out in an 800x600
+#   fallback viewport and crops to the intrinsic bounding box.
+#
+# Because every ``--size`` render rescales the diagram, it also breaks the
+# deck figure-legibility gate's constant-glyph assumption
+# (``anvil/skills/deck/lib/figure_legibility.py`` reads a mermaid PNG as the
+# natural-size diagram rasterized at ``18px * scale`` per glyph) and would
+# raise false errors. The wrapper keeps the natural-size default on both
+# majors and maps ``width`` / ``height`` to ``--size`` only when a caller
+# asks for a size explicitly.
+
+# Releases of ``@mermaid-js/mermaid-cli`` the sizing flags below were verified
+# against. Keep in sync with ``check_renderer_deps`` in
+# ``scripts/install-anvil.sh`` and the renderer table in ``README.md``.
+MMDC_VERIFIED_VERSIONS = ("11.17.1", "12.2.0")
+
+# First major that replaced the ``--width`` / ``--height`` viewport with
+# ``--size``.
+MMDC_SIZE_FLAG_MAJOR = 12
+
+# 11.x viewport requested when the caller gives no size.
+MMDC_DEFAULT_WIDTH = 1600
+MMDC_DEFAULT_HEIGHT = 900
+
+# Seconds allowed for the ``mmdc --version`` probe. It only starts Node.
+_MMDC_VERSION_TIMEOUT_S = 30.0
+
+_MMDC_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+@functools.lru_cache(maxsize=None)
+def _mmdc_major_version(binary: str) -> Optional[int]:
+    """Return the major version of the ``mmdc`` binary at ``binary``.
+
+    Runs ``<binary> --version`` once per binary per process (the result is
+    cached): the flag prints the version and exits without launching
+    Chromium. Returns ``None`` when the binary cannot be run, times out, or
+    does not print a ``major.minor.patch`` version, so the caller falls back
+    to the legacy viewport flags.
+    """
+    try:
+        result = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=_MMDC_VERSION_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    match = _MMDC_VERSION_RE.search(result.stdout)
+    if match is None:
+        match = _MMDC_VERSION_RE.search(result.stderr)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def mmdc_sizing_args(
+    major: Optional[int],
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> List[str]:
+    """Build the sizing flags ``mmdc`` of ``major`` accepts (issue #1769).
+
+    - ``major < 12`` (or unknown): ``--width W --height H``, the viewport.
+      An unspecified dimension falls back to ``1600x900``.
+    - ``major >= 12``: no sizing flag unless ``width`` or ``height`` was
+      given, then ``--size max(width, height)`` — the diagram's longest side
+      in CSS px, before ``--scale``.
+
+    Exported so the figurer docs and the tests pin the same flag set the
+    renderer builds.
+    """
+    if major is not None and major >= MMDC_SIZE_FLAG_MAJOR:
+        requested = [value for value in (width, height) if value is not None]
+        if not requested:
+            return []
+        return ["--size", str(max(requested))]
+    return [
+        "--width",
+        str(MMDC_DEFAULT_WIDTH if width is None else width),
+        "--height",
+        str(MMDC_DEFAULT_HEIGHT if height is None else height),
+    ]
+
+
+# Why an ``mmdc`` run failed, derived from what it printed on stderr.
+MMDC_FAILURE_ARGUMENT = "argument_error"
+MMDC_FAILURE_CHROMIUM_LAUNCH = "chromium_launch"
+MMDC_FAILURE_OTHER = "other"
+
+# commander reports a rejected command line as ``error: <reason>`` — ``error:
+# unknown option '--width'``, ``error: option '--scale <scale>' argument 'x'
+# is invalid`` — and exits before Chromium starts.
+_MMDC_ARGUMENT_ERROR_RE = re.compile(
+    r"error: (?:unknown option|unknown command|too many arguments|option |required option)"
+)
+# Puppeteer's diagnostics when the browser itself cannot start: not
+# downloaded to its cache, exits during launch (e.g. a missing system
+# library), or the sandbox cannot be set up.
+_MMDC_CHROMIUM_LAUNCH_RE = re.compile(
+    r"Could not find (?:chrome|Chrome|chromium)"
+    r"|Failed to launch the browser process"
+    r"|error while loading shared libraries"
+    r"|No usable sandbox"
+    r"|without --no-sandbox"
+)
+
+
+def classify_mmdc_failure(stderr: str) -> str:
+    """Classify why an ``mmdc`` render failed from its captured stderr.
+
+    Returns :data:`MMDC_FAILURE_ARGUMENT` when the CLI rejected the command
+    line (a defect in the caller's flag set — the browser was never
+    started), :data:`MMDC_FAILURE_CHROMIUM_LAUNCH` for a confirmed browser
+    setup failure, and :data:`MMDC_FAILURE_OTHER` for everything else.
+
+    A caller that skips on environment problems must skip only on
+    ``chromium_launch``. The 12.x regression went unnoticed precisely because
+    the deck smoke test skipped every non-zero ``mmdc`` exit as a "likely
+    Chromium launch failure".
+    """
+    if _MMDC_ARGUMENT_ERROR_RE.search(stderr):
+        return MMDC_FAILURE_ARGUMENT
+    if _MMDC_CHROMIUM_LAUNCH_RE.search(stderr):
+        return MMDC_FAILURE_CHROMIUM_LAUNCH
+    return MMDC_FAILURE_OTHER
+
+
+def _mmdc_failure_message(returncode: int, stderr: str, stdout: str) -> str:
+    """Format the :class:`RenderError` text for a non-zero ``mmdc`` exit."""
+    message = (
+        f"mmdc failed (exit {returncode}): {stderr.strip() or stdout.strip()}"
+    )
+    if classify_mmdc_failure(stderr) == MMDC_FAILURE_ARGUMENT:
+        message += (
+            " — the installed Mermaid CLI rejected the command line. Anvil "
+            f"verified {', '.join(MMDC_VERIFIED_VERSIONS)}; check `mmdc --version`."
+        )
+    return message
+
+
 # Default path to the shared Anvil mermaid theme (navy nodes, muted-grey
 # edges, Helvetica). Resolved relative to THIS module file (not the process
 # cwd), so it points at the theme shipped beside the module — in a consumer
@@ -341,8 +514,8 @@ def render_mermaid_to_png(
     src_mmd: Path,
     out_png: Path,
     *,
-    width: int = 1600,
-    height: int = 900,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
     scale: int = 2,
     background_color: str = "white",
     config: Optional[Path] = None,
@@ -360,10 +533,12 @@ def render_mermaid_to_png(
 
     The default flag set:
 
-    - ``--width 1600 --height 900`` — viewport the diagram renders INTO
-      (NOT the output canvas — mmdc crops the PNG to the diagram's intrinsic
-      bounding box after rendering, so small-node-count ``flowchart LR``
-      grammars still produce wide-thin output regardless of this value).
+    - sizing — version-dependent; see :func:`mmdc_sizing_args` and the
+      "Mermaid CLI version compatibility" note above. With the defaults the
+      PNG is the diagram's intrinsic bounding box on both supported majors:
+      11.x renders into a ``1600x900`` viewport (only a diagram wider than
+      that is scaled down), 12.x gets no sizing flag. Small-node-count
+      ``flowchart LR`` grammars therefore still produce wide-thin output.
     - ``--scale 2`` — multiplies the rendered SVG dimensions by 2 before PNG
       conversion. This is the load-bearing knob for legibility on the
       default deck theme: it doubles pixel density so a 784×102 thin strip
@@ -392,9 +567,13 @@ def render_mermaid_to_png(
         Output PNG path. Parent directory must exist (the figurer typically
         creates ``figures/`` ahead of calling).
     width, height:
-        Viewport dimensions in pixels. Defaults to ``1600x900``. Note: this
-        is the render viewport, not the output canvas — see the ``--scale``
-        note above for the legibility knob.
+        Optional sizing request in CSS pixels. ``None`` (the default) keeps
+        the diagram at natural size. On 11.x they are the viewport (an
+        unspecified one falls back to ``1600`` / ``900``); on 12.x they
+        collapse to ``--size max(width, height)``, which stretches the
+        diagram's longest side to exactly that many px. Prefer the default
+        for deck and slides figures: the deck figure-legibility gate assumes
+        a natural-size render.
     scale:
         Multiplier applied to the rendered SVG before PNG conversion. The
         default ``2`` is the issue-#545 fix: it doubles pixel density so
@@ -424,21 +603,19 @@ def render_mermaid_to_png(
     if not src_mmd.exists():
         raise FileNotFoundError(f"mermaid source not found: {src_mmd}")
 
-    if not check_mmdc_available():
+    binary = shutil.which("mmdc")
+    if binary is None:
         raise RenderError(MMDC_REMEDIATION)
 
     config_path = config if config is not None else DEFAULT_MERMAID_THEME
 
     cmd = [
-        "mmdc",
+        binary,
         "--input",
         str(src_mmd),
         "--output",
         str(out_png),
-        "--width",
-        str(width),
-        "--height",
-        str(height),
+        *mmdc_sizing_args(_mmdc_major_version(binary), width, height),
         "--scale",
         str(scale),
         "--backgroundColor",
@@ -480,8 +657,7 @@ def render_mermaid_to_png(
 
     if result.returncode != 0:
         raise RenderError(
-            f"mmdc failed (exit {result.returncode}): "
-            f"{result.stderr.strip() or result.stdout.strip()}"
+            _mmdc_failure_message(result.returncode, result.stderr, result.stdout)
         )
     return out_png
 
@@ -1029,6 +1205,10 @@ __all__ = [
     "MEMO_RENDERER_REMEDIATION",
     "MMDC_LAUNCH_REMEDIATION",
     "MMDC_REMEDIATION",
+    "MMDC_VERIFIED_VERSIONS",
+    "MMDC_FAILURE_ARGUMENT",
+    "MMDC_FAILURE_CHROMIUM_LAUNCH",
+    "MMDC_FAILURE_OTHER",
     "PDFJAM_REMEDIATION",
     "XELATEX_REMEDIATION",
     "RenderError",
@@ -1041,6 +1221,8 @@ __all__ = [
     "check_weasyprint_available",
     "check_wkhtmltopdf_available",
     "check_xelatex_available",
+    "classify_mmdc_failure",
+    "mmdc_sizing_args",
     "require_pdfjam",
     "render_marp_to_pdf",
     "render_mermaid_to_png",
