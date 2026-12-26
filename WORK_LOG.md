@@ -15,6 +15,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #1771**: fix: send Mermaid CLI 12 the sizing flags it accepts
+- **Issue #1769** (closed): Mermaid CLI 12 rejects the width and height options used to render diagrams
+
 ### 2026-12-25
 
 - **PR #1623**: fix(install): retire dropped skill registrations when re-linking
@@ -362,10 +367,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #1421**: fix(float_proximity): use .aux section order and skip in-float and wrapped mentions
 - **Issue #1417** (closed): float_proximity: tune section-of-float, in-float mentions and line-initial mentions (live-run misfires from #1405)
 - **Issue #1405** (closed): Run float_proximity on a real compiled paper thread (live verification follow-up to #1403)
-
-### 2026-10-26
-
-- **PR #1415**: chore(deps): update pydantic requirement from >=2.13.5 to >=2.14.1
 
 ### 2026-06-15 (epic close)
 
