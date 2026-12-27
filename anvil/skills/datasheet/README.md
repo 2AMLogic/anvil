@@ -9,19 +9,20 @@ Customer-facing IC / component datasheets — the spec-bearing document a custom
 | `SKILL.md` | Frontmatter + artifact contract + state machine (incl. `REVIEWED+AUDITED`) + the six canary failure modes. Read this first. |
 | `rubric.md` | 9-dimension /44 scorecard (`anvil-datasheet-v1`). **≥39 advances** (customer-facing tier). Five critical-flag conditions (four audit-owned). |
 | `commands/datasheet.md` | Portfolio orchestrator. Run from a project root to see per-thread/per-SKU state. |
-| `commands/datasheet-draft.md` | Drafter. Brief + `refs/` spec bundle → `datasheet.tex` (XeLaTeX), emitting pin-map + bus-width integrity markers. |
-| `commands/datasheet-review.md` | Reviewer. Deterministic pre-flight (render gate + pin-map + bus-width) then scores the 9 dims → `.review/` sibling. |
+| `commands/datasheet-draft.md` | Drafter. Brief + `refs/` spec bundle → `datasheet.tex` (XeLaTeX), emitting pin-map + bus-width integrity markers and following the layout rules (no forced page breaks; `tabular`/`tabularx` for one-page tables; figures kept with their captions). |
+| `commands/datasheet-review.md` | Reviewer. Deterministic pre-flight (render gate + pin-map + bus-width + page layout) then scores the 9 dims → `.review/` sibling. |
 | `commands/datasheet-audit.md` | Auditor (REQUIRED by default). Spec source-of-truth cross-check (`VERIFIED`/`UNVERIFIED`/`CONTRADICTED`/`NOT-IN-REFS`) + mechanical checks + revision-history READY-gate + shared-die SKU coherence → `.audit/` sibling. |
 | `commands/datasheet-revise.md` | Reviser. Aggregates `.review/` + `.audit/` → next version + `changelog.md`, bumping rev + revision-history row when specs changed. |
 | `commands/datasheet-figures.md` | Figurer. Renders deterministic TikZ/data figures; stub-by-default for author artwork (package drawings, characterization plots). |
-| `templates/anvil-datasheet.cls` | LaTeX class (XeLaTeX): navy `#1F4E7A` accent, part-vendor title block, consistent rev/footer, `featurecolumns` two-column first page, `\est{}`/`\simval{}`/`\meas{}` provenance macros, `\preliminarynotice`. |
+| `templates/anvil-datasheet.cls` | LaTeX class (XeLaTeX): navy `#1F4E7A` accent, part-vendor title block, consistent rev/footer, `featurecolumns` two-column first page, exact `\Needspace` heading guards, the unbreakable `figureblock`, `\est{}`/`\simval{}`/`\meas{}` provenance macros, `\preliminarynotice`. |
 | `templates/datasheet.tex.j2` | Section skeleton (Key Features \| Applications → Ordering → Specs → Performance → Pinout → Application → Package → Revision History → Legal) with the integrity markers pre-wired. |
 | `templates/BRIEF.md.example` | Reference brief shape (frontmatter + prose). |
 | `lib/pinmap_check.py` | Mechanical pin-map integrity checker (`% anvil-pinmap-begin/end` markers; every pin assigned exactly once). |
 | `lib/buswidth_check.py` | Mechanical bus-width sanity checker (`% anvil-bus:` markers; `2^W` must cover the claimed set). |
+| `lib/layout_check.py` | Mechanical page-layout checker on the compiled PDF (`pdftotext -bbox-layout` + the `.tex` source): stranded figure captions, stranded headings / table titles (errors) and under-filled pages (advisory). |
 | `examples/ax101-family/` | Vendored worked example: the dual-SKU **AX101** edge-AI family (object-detection `ax101-objdet` thread realized in-tree, `ax101-ocr` sibling declared) with a real stamped `.review/` + `.audit/` critic sidecar. |
 | `examples/expected-thread.1/README.md` | Structural-properties reference for a drafted thread (NOT a golden file). |
-| `tests/` | Structural skeleton test + checker unit tests + template/class compile smoke test (skips without `xelatex`) + the example-BRIEF strict-parse guard. |
+| `tests/` | Structural skeleton test + checker unit tests (pin-map, bus-width, page-layout) + template/class compile smoke test (skips without `xelatex`) + the example-BRIEF strict-parse guard. |
 
 ## Reference skills
 
@@ -33,6 +34,7 @@ Customer-facing IC / component datasheets — the spec-bearing document a custom
 
 1. **Spec source-of-truth cross-check** — `refs/` holds the *spec bundle* (model/quant/RTL exports, foundry quotes, package drawings); the audit resolves every numeric claim against it. The spec bundle **outranks the brief** for numbers — the inverse of proposal's brief-is-the-contract rule, because a datasheet's numbers ARE the design's numbers.
 2. **Mechanical integrity checkers** — `lib/pinmap_check.py` + `lib/buswidth_check.py`, driven by machine-readable marker comments the drafter is required to emit. Run in both review (pre-flight, `_gate.json`) and audit (findings). Violations are critical flag 2.
+6. **Page-layout pre-flight** (issue #1775) — `lib/layout_check.py` reads the compiled PDF through `pdftotext -bbox-layout` and the `.tex` source: a figure caption stranded at the top of a page, a heading or table title stranded at the bottom (errors that block), and a half-empty page (advisory) that no compile log reports. The class ships the fixes: exact `\Needspace` heading guards on `\section` and `\subsection`, the unbreakable `figureblock` environment, and a template with no pre-wired `\clearpage`.
 3. **Revision-history READY-gate** — spec-bearing changes vs the prior version without a rev bump + history row are critical flag 3; the audit diffs `N-1` vs `N`.
 4. **Measured-vs-projected provenance** — `\est{}`/`\simval{}`/`\meas{}` macros + the `status` knob; bare pre-silicon values presented as final are critical flag 4.
 5. **Shared-die SKU coherence** — the audit reads sibling SKU threads' latest sheets in the same project and compares the shared-die spec blocks; divergence is critical flag 5.
@@ -45,8 +47,8 @@ recognition) that share one fabrication, die, QFN48 package, absolute-maximum ta
 and DC characteristics block, differing only in the configured network and the
 performance it delivers. The object-detection SKU is fully realized in-tree at
 `examples/ax101-family/ax101-objdet/ax101-objdet.1/datasheet.tex` (XeLaTeX,
-`\documentclass{anvil-datasheet}`, two-column first page, fresh-page Performance +
-Pin Configuration, a complete QFN48 pin-map between the `% anvil-pinmap-begin/end`
+`\documentclass{anvil-datasheet}`, two-column first page, sections flowing with no
+forced page breaks, a complete QFN48 pin-map between the `% anvil-pinmap-begin/end`
 markers, and an `% anvil-bus:` marker for the 7-bit ROI index — both mechanical
 checkers pass) with `anvil-datasheet.cls` copied alongside so the version dir
 compiles standalone. It ships **real stamped critic siblings** —

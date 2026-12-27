@@ -53,8 +53,10 @@ class TestFilesExist(unittest.TestCase):
         "lib/__init__.py",
         "lib/pinmap_check.py",
         "lib/buswidth_check.py",
+        "lib/layout_check.py",
         "tests/__init__.py",
         "tests/test_datasheet_skeleton.py",
+        "tests/test_datasheet_layout_check.py",
     ]
 
     def test_manifest_present(self):
@@ -144,6 +146,28 @@ class TestCommandFrontmatter(unittest.TestCase):
         self.assertIn("compile_and_gate", text)
         self.assertIn("check_pinmap", text)
         self.assertIn("check_buswidths", text)
+        self.assertIn("check_page_layout", text)
+
+    def test_review_page_layout_check_writes_gate_json_and_only_errors_block(self):
+        # Issue #1775: the page-layout result lands in _gate.json under a
+        # "layout" key and only its error findings fail the gate.
+        text = _read("commands/datasheet-review.md")
+        self.assertIn('"layout"', text)
+        self.assertIn("Only errors fail the gate", text)
+
+    def test_draft_carries_the_layout_rules(self):
+        # Issue #1775: one-page tables stay tabular/tabularx; no forced page
+        # breaks before sections; a figure is kept with its caption.
+        text = _read("commands/datasheet-draft.md")
+        for needle in (
+            "Layout rules",
+            "tabular` / `tabularx",
+            "longtable",
+            "Do not force a page break",
+            "figureblock",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
 
     def test_audit_covers_the_canary_failure_modes(self):
         text = _read("commands/datasheet-audit.md")
@@ -285,6 +309,30 @@ class TestClass(unittest.TestCase):
         self.assertIn(r"\fancyfoot", self.text)
         self.assertIn(r"Rev \anvil@rev", self.text)
 
+    def test_heading_guards_use_exact_needspace(self):
+        # Issue #1775: \needspace adds stretch and a negative penalty, so TeX
+        # may break early and leave a large gap. The exact \Needspace guards
+        # both heading levels; \subsection is as stranded as \section. (The
+        # explanatory comment may name \needspace; no call may survive.)
+        self.assertNotIn(r"\needspace{", self.text)
+        self.assertRegex(
+            self.text,
+            r"\\titleformat\{\\section\}\s*\n\s*\{\\Needspace\{\d+\\baselineskip\}",
+        )
+        self.assertRegex(
+            self.text,
+            r"\\titleformat\{\\subsection\}\s*\n\s*\{\\Needspace\{\d+\\baselineskip\}",
+        )
+
+    def test_figureblock_keeps_figure_and_caption_unbreakable(self):
+        # Issue #1775: the class provides an environment that sets a figure
+        # and its caption in one minipage, with \caption enabled.
+        self.assertIn(r"\newenvironment{figureblock}", self.text)
+        block = self.text[self.text.index(r"\newenvironment{figureblock}") :]
+        block = block[: block.index(r"\def\@captype{figure}") + 40]
+        self.assertIn(r"\begin{minipage}{\textwidth}", block)
+        self.assertIn(r"\def\@captype{figure}", block)
+
 
 class TestTemplate(unittest.TestCase):
     """datasheet.tex.j2 carries the layout conventions, the sections, the
@@ -317,14 +365,38 @@ class TestTemplate(unittest.TestCase):
             with self.subTest(section=marker):
                 self.assertIn(marker, self.text, f"section marker absent: {marker}")
 
-    def test_fresh_page_major_sections(self):
-        # Performance Characteristics and Pin Configuration start on a fresh
-        # page (canary layout convention 3).
-        self.assertGreaterEqual(
-            self.text.count(r"\clearpage"),
-            2,
-            "expected at least two pre-wired \\clearpage fresh-page breaks",
+    def test_no_forced_page_breaks_before_sections(self):
+        # Issue #1775 reversed the #418 fresh-page convention: a forced
+        # \clearpage before a section leaves the previous page half empty.
+        # The template pre-wires none (the class's \Needspace guards keep a
+        # heading off a page foot instead) and says so in its header.
+        self.assertIsNone(
+            re.search(r"^[ \t]*\\clearpage", self.text, re.MULTILINE),
+            "template must not pre-wire \\clearpage before a section",
         )
+        self.assertIn("NO forced page breaks", self.text)
+        self.assertIn("figureblock", self.text)
+        self.assertIn("longtable", self.text)
+
+    def test_fresh_page_convention_is_gone_from_the_skill_docs(self):
+        # The convention reversal must be consistent: no doc still tells the
+        # drafter or reviewer that major sections start on a fresh page.
+        for rel in (
+            "SKILL.md",
+            "rubric.md",
+            "README.md",
+            "commands/datasheet-draft.md",
+            "commands/datasheet-review.md",
+            "examples/ax101-family/ax101-objdet/BRIEF.md",
+            "examples/ax101-family/ax101-objdet/ax101-objdet.1.review/scoring.md",
+            "examples/expected-thread.1/README.md",
+        ):
+            with self.subTest(path=rel):
+                text = _read(rel).lower()
+                self.assertNotIn("fresh page", text)
+                self.assertNotIn("fresh-page", text)
+        example = _read("examples/ax101-family/ax101-objdet/ax101-objdet.1/datasheet.tex")
+        self.assertNotIn(r"\clearpage", example)
 
     def test_integrity_markers_pre_wired(self):
         self.assertIn("anvil-pinmap-begin", self.text)

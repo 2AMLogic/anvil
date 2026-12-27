@@ -112,6 +112,29 @@ class TestCompileStandalone(unittest.TestCase):
             self.assertTrue(pdf.exists(), "no PDF produced")
             self.assertGreater(pdf.stat().st_size, 1000)
 
+    def test_figureblock_and_heading_guards_compile(self):
+        """Issue #1775: the class's exact ``\\Needspace`` guards and the
+        unbreakable ``figureblock`` environment compile, with ``\\caption``
+        enabled inside the block (the ``\\@captype`` trick)."""
+        doc = _MINIMAL_DOC.replace(
+            "\\section{Specifications}\n",
+            "\\section{Specifications}\n"
+            "\\begin{figureblock}\n"
+            "\\fbox{\\parbox[c][40pt][c]{200pt}{figure placeholder}}\n"
+            "\\caption{Block diagram.}\\label{fig:block}\n"
+            "\\end{figureblock}\n"
+            "See Figure~\\ref{fig:block}.\n"
+            "\\subsection{Detail}\n",
+        )
+        self.assertIn("figureblock", doc)
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            proc = _compile(doc, workdir)
+            self.assertEqual(
+                proc.returncode, 0, f"xelatex failed:\n{proc.stdout[-3000:]}"
+            )
+            self.assertTrue((workdir / "datasheet.pdf").exists())
+
     def test_template_defaults_compile(self):
         """The Jinja template rendered with pure defaults compiles standalone
         from a version-dir-shaped directory (class copied alongside)."""
@@ -147,7 +170,9 @@ class TestTemplateRenderShape(unittest.TestCase):
         self.assertIn("anvil-pinmap-begin", rendered)
         self.assertIn("anvil-pinmap-end", rendered)
         self.assertIn(r"\begin{featurecolumns}", rendered)
-        self.assertIn(r"\clearpage", rendered)
+        # Issue #1775: no pre-wired forced page break before a section (the
+        # header comment may still name \clearpage in its guidance).
+        self.assertIsNone(re.search(r"^[ \t]*\\clearpage", rendered, re.MULTILINE))
         # status defaults to preliminary → banner + standing notice.
         self.assertIn("PRELIMINARY", rendered)
         self.assertIn(r"\preliminarynotice", rendered)

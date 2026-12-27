@@ -16,7 +16,7 @@ It runs the canonical anvil lifecycle with a **mandatory audit pass**: `draft �
 
 1. **Wrong numbers that read fine in isolation** — die area, ISP resize, inference input size, bus index ranges that contradict the design model / RTL / quant config. → spec source-of-truth cross-check, audit-owned (`datasheet-audit` steps 5–6).
 2. **Pin-map violations** — pins double-assigned (power AND a MIPI differential pair) while others sit unassigned; N-bit fields that cannot represent their claimed range (a 5-bit field claiming a 0–79 index). → deterministic pre-flight via `lib/pinmap_check.py` + `lib/buswidth_check.py`, run in BOTH `datasheet-review` and `datasheet-audit`.
-3. **Layout drift** — datasheets that don't "look right" to a customer (no two-column first page, major sections splitting mid-page, inconsistent rev/footer). → baked into `templates/anvil-datasheet.cls` + `datasheet.tex.j2`, gated by the render-gate pre-flight.
+3. **Layout drift** — datasheets that don't "look right" to a customer (no two-column first page, a caption or heading stranded across a page break, half-empty pages from forced breaks, inconsistent rev/footer). → baked into `templates/anvil-datasheet.cls` + `datasheet.tex.j2` (exact `\Needspace` heading guards, the unbreakable `figureblock`, no pre-wired `\clearpage`), gated by the render-gate pre-flight + the page-layout check `datasheet-review` runs (issue #1775).
 4. **Silent spec changes** — a corrected number with no revision-history row. → READY-gate: spec-touching changes without a new revision-history entry block `advance: true` (see §"Revision-history discipline").
 5. **Pre-silicon numbers presented as final** — simulated/estimated values with no "est." / "from system-model simulation" / "characterization pending" labeling. → rubric dim 4 + critical flag 4.
 6. **Shared-die SKU drift** — sibling SKUs sharing one base die whose shared specs diverge across sheets. → rubric dim 5 + documented audit step reading the sibling thread (see §"Shared-die / family SKU coherence").
@@ -44,7 +44,7 @@ A **datasheet thread** is a single datasheet for one part / SKU, authored across
       verdict.md             Top-level decision (advance / block) + total /44
       scoring.md             Per-dimension scores against the datasheet rubric
       comments.md            Line-level comments keyed to datasheet.tex
-      _gate.json             Render-gate + pin-map/bus-width pre-flight results
+      _gate.json             Render-gate + pin-map/bus-width + page-layout pre-flight results
       _meta.json             { critic, scorecard_kind: "human-verdict", rubric_id, ... }
       _progress.json         Phase state for the reviewer
     <thread>.1.audit/        Auditor output for version 1 (read-only, REQUIRED by default)
@@ -134,6 +134,15 @@ The "deterministic pre-flight before judgment" pattern, instantiated for datashe
 - Both checkers **degrade gracefully**: absent markers mean the mechanical check is inactive (`found=False`, passing) and the human critic reviews the pinout/bus claims manually. The drafter is REQUIRED to emit the markers (`datasheet-draft` step 6) so the checks are active on skill-authored sheets.
 - The checkers run in **both** `datasheet-review` (pre-flight, before scoring — results recorded in `_gate.json`) and `datasheet-audit` (findings entries). A violation is **critical flag 2 (pin-map / bus-width violation)** in either sibling.
 
+## Page-layout pre-flight
+
+The same pattern, applied to the **compiled PDF** (issue #1775): a datasheet can compile with no warnings and still lay out badly — a figure's caption alone at the top of the next page, a heading or `Table N` title alone at the bottom of a page, several pages half empty because a page break was forced before each section. `lib/layout_check.py::check_page_layout(pdf_path, source_path)` reads the PDF through `pdftotext -bbox-layout` (per-line bounding boxes) and the `.tex` source (heading titles; caption order), and reports:
+
+- **errors** (fail the review gate): a `Figure N` caption opening a page with nothing above it — its figure is on the previous page; a section / subsection heading, or a `Table N` title, as a page's lowest body line (the contents page included). A float's caption, a caption written above its graphic or below its table, a contents entry, and body prose that merely begins with `Table N` are not reported.
+- **advisory** (never blocks): a page other than the last that is under 60% full, with the running footer excluded from the calculation and figure pages exempt.
+
+The check fails open: with no PDF or no `pdftotext` it records `skipped_reason` and the review proceeds. The class and template carry the fixes: exact `\Needspace` guards on `\section` and `\subsection` (not `\needspace`, whose stretch lets TeX break early and leave a large gap), the unbreakable `figureblock` environment, no pre-wired `\clearpage`, and the `tabular`/`tabularx`-for-one-page-tables rule (`datasheet-draft` step 5).
+
 ## Command dispatch
 
 | Command | Role | Reads | Writes |
@@ -152,10 +161,10 @@ The "deterministic pre-flight before judgment" pattern, instantiated for datashe
 LaTeX via the shipped `templates/anvil-datasheet.cls` class, compiled with **XeLaTeX** (`xelatex datasheet.tex`) — the class uses `fontspec` (Helvetica Neue with a documented Latin Modern Sans fallback so it compiles on a stock TeX Live install). The accent is **navy** (`#1F4E7A` — `ANVIL_NAVY` from the shared figure palette, `anvil/lib/figures/palette.py`), overridable per-brief via `signature_color`. Customer-facing layout conventions are baked into the class + template:
 
 - **Two-column first page**: Key Features | Applications side-by-side (via `multicol`), followed by General Description — the layout a customer expects from a part-vendor datasheet.
-- **Fresh-page major sections**: Performance Characteristics and Pin Configuration start on a new page (`\clearpage` pre-wired in the template).
+- **No forced page breaks**: sections flow. The class guards `\section` (6 `\baselineskip`s) and `\subsection` (4) with exact `\Needspace`, so a heading moves to the next page instead of sitting alone at the foot of one, and `figureblock` keeps a figure with its caption in one unbreakable block. The template pre-wires no `\clearpage`: issue #1775 reversed the #418 convention of starting major sections on a new page after forced breaks left pages half empty.
 - **Consistent rev/footer**: every page footer carries part number · rev · date · page X/Y; the title block carries the PRELIMINARY/PRODUCTION status line.
 
-`datasheet-review` runs the render-gate pre-flight via `anvil/lib/render_gate/compile_and_gate.py::compile_and_gate(...)` (compile success, overfull boxes >5.0pt, placeholder scan; `page_cap=None` — datasheet length is part-complexity-dependent). On engine-unavailable, the gate degrades gracefully and the review proceeds.
+`datasheet-review` runs the render-gate pre-flight via `anvil/lib/render_gate/compile_and_gate.py::compile_and_gate(...)` (compile success, overfull boxes >5.0pt, placeholder scan; `page_cap=None` — datasheet length is part-complexity-dependent). On engine-unavailable, the gate degrades gracefully and the review proceeds. It then runs the page-layout check (§"Page-layout pre-flight") over the compiled PDF; only its error findings fail the gate.
 
 ## Knobs (thread-level BRIEF frontmatter)
 

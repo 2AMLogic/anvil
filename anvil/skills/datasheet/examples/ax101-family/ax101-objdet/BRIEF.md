@@ -18,8 +18,8 @@ Produce the customer-facing datasheet (`datasheet.tex`) for the AX101-OD
 object-detection SKU: a single-chip edge inference processor that takes a MIPI
 CSI-2 camera input and runs a quantized single-shot object detector entirely on
 die. Compile under XeLaTeX against `anvil-datasheet.cls`, follow the shipped
-layout conventions (two-column first page, fresh-page major sections, consistent
-rev/footer), score ≥39/44 (customer-facing tier), and pass the mandatory audit.
+layout conventions (two-column first page, no forced page breaks before sections,
+consistent rev/footer), score ≥39/44 (customer-facing tier), and pass the mandatory audit.
 
 ## Part identity
 
