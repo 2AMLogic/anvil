@@ -6,9 +6,13 @@
 %% by the drafter from the BRIEF.md frontmatter + the refs/ spec bundle. The
 %% section skeletons are starting points; the drafter elaborates each into
 %% tables and tight reference prose. Layout conventions baked in (issue #418
-%% canary recommendation 3): two-column first page (Key Features | Applications),
-%% major sections starting on a fresh page (\clearpage pre-wired), consistent
-%% rev/footer block (the class's fancy footer).
+%% canary recommendation 3, revised by #1775): two-column first page (Key
+%% Features | Applications), NO forced page breaks — sections flow, and the
+%% class's exact \Needspace guards keep a heading off the foot of a page —
+%% and the consistent rev/footer block (the class's fancy footer). A
+%% \clearpage before each section leaves the previous page half empty; add
+%% one only where a customer expects the sheet to restart (e.g. before the
+%% pinout's package drawing) and accept the page-layout advisory it earns.
 %%
 %% Frontmatter placeholders (all optional, defaults shown):
 %%   part_number      — the part / SKU designator (headline + footer)
@@ -72,6 +76,11 @@
 %% The SKU table. For multi-SKU families sharing a base die, every sibling SKU
 %% appears with its differentiator — anchors rubric dim 5 (family/SKU coherence);
 %% the auditor cross-reads sibling threads' sheets against this table.
+%% Tables that fit on one page stay tabular / tabularx (as here): the table
+%% stays whole with its title inside the specbox. Reach for longtable
+%% (\usepackage{longtable} in the preamble) only for a table that genuinely
+%% runs past a page — one that barely overflows breaks just after its header
+%% or spills a single row (issue #1775).
 \section{Device Family \& Ordering Information}
 
 \begin{specbox}
@@ -91,6 +100,10 @@
 
 {{ functional_intro | default("The part's architecture, one paragraph per major block, keyed to the block diagram.") }}
 
+%% A figure float is unbreakable: it keeps its graphic and its \caption on one
+%% page. For a captioned figure that must stay exactly here (no float drift),
+%% use the class's figureblock environment instead — \begin{figureblock}
+%% \includegraphics[...] \caption{...} \end{figureblock} (issue #1775).
 \begin{figure}[h]\centering
 \includegraphics[width=0.85\textwidth]{ {{- block_diagram | default("figures/block-diagram.pdf") -}} }
 \end{figure}
@@ -140,8 +153,9 @@
 \end{specbox}
 
 %% ── 5. Performance Characteristics ──────────────────────────────────────────
-%% Fresh page (canary layout convention: major sections start clean).
-\clearpage
+%% No \clearpage before this section: a forced break leaves the previous page
+%% half empty (issue #1775). The class's \Needspace guard keeps the heading
+%% off the foot of a page on its own.
 \section{Performance Characteristics}
 
 {{ performance_intro | default("The performance basis: which network/configuration, which input size, which operating point. Every number traces to the quant/model export in refs/ — the canary's resize and input-size errors lived exactly here.") }}
@@ -161,10 +175,10 @@
 %% % anvil-bus: name=roi_index width=7 max=79
 
 %% ── 6. Pin Configuration and Functions ──────────────────────────────────────
-%% Fresh page. The pinout table rows are wrapped in the pin-map markers so
+%% The pinout table rows are wrapped in the pin-map markers so
 %% lib/pinmap_check.py can assert every pin is assigned exactly once — anchors
-%% rubric dim 2 and critical flag 2.
-\clearpage
+%% rubric dim 2 and critical flag 2. A pinout longer than a page is the one
+%% datasheet table that earns longtable; keep the heading with it.
 \section{Pin Configuration and Functions}
 
 {{ pinout_intro | default("Pin numbering convention and the package top view reference.") }}

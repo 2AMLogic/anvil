@@ -34,8 +34,9 @@ ax101-family/
 
     ax101-objdet.1/
       datasheet.tex         XeLaTeX datasheet; \documentclass{anvil-datasheet};
-                            two-column first page; \clearpage before Performance
-                            and Pin Configuration; pin-map markers wrapping a
+                            two-column first page; no forced page breaks (the
+                            class's \Needspace guards keep headings off page feet);
+                            pin-map markers wrapping a
                             complete QFN48 ballout; one anvil-bus marker
       anvil-datasheet.cls   Copied alongside so the version dir compiles
                             standalone with `xelatex datasheet.tex`
@@ -54,7 +55,7 @@ in parallel — both REQUIRED to leave DRAFTED):
                        dimension summary; top-3 priorities
       scoring.md       9-row dimension table (# | Dimension | Weight | Score | Justification)
       comments.md      Line-level comments keyed to datasheet.tex sections, by severity
-      _gate.json       Render-gate + pin-map + bus-width pre-flight results
+      _gate.json       Render-gate + pin-map + bus-width + page-layout pre-flight results
       _meta.json       { scorecard_kind: "human-verdict",
                          rubric_id: "anvil-datasheet-v1",
                          rubric_total: 44, advance_threshold: 39 }
@@ -100,7 +101,7 @@ tex = (v1 / "datasheet.tex").read_text()
 # document scaffold
 assert "\\documentclass{anvil-datasheet}" in tex
 assert "\\begin{featurecolumns}" in tex          # two-column first page
-assert tex.count("\\clearpage") >= 2             # Performance + Pin Configuration fresh-page
+assert "\\clearpage" not in tex                 # no forced page breaks (issue #1775)
 
 # the ten sections present
 for heading in [

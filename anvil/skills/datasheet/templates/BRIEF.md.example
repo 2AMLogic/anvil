@@ -23,8 +23,8 @@ package_pins: 48             # pin count for the pin-map marker (pins=N)
 
 A short statement of what the drafter should produce: a customer-facing
 datasheet (`datasheet.tex`) compiling under XeLaTeX, following the shipped
-template's layout conventions (two-column first page, fresh-page major
-sections, consistent rev/footer), scoring against the 9-dimension /44 rubric
+template's layout conventions (two-column first page, no forced page
+breaks before sections, consistent rev/footer), scoring against the 9-dimension /44 rubric
 (advance ≥39 — customer-facing tier), and passing the mandatory audit (spec
 source-of-truth cross-check + pin-map/bus-width integrity + revision-history
 gate + family coherence).

@@ -16,7 +16,7 @@ A datasheet is the document a customer designs against: a wrong number costs a b
 | 4 | **Measured-vs-projected provenance** | 5 | Silicon-measured values are cleanly separated from simulated / estimated / pre-silicon values ("est.", "from system-model simulation", "characterization pending"). Explicit labeling scores high; bare numbers presented as final on a pre-silicon part score low and are flag-eligible (flag 4). |
 | 5 | **Family / SKU coherence** | 5 | When sibling SKUs share a base die, shared specs (process, die, package, abs-max, DC) are identical across the family's sheets and per-SKU specs are clearly differentiated; the family/ordering table is internally coherent. Single-SKU projects score on the ordering table's internal coherence alone — no deduction for having no siblings. |
 | 6 | **Usability / application guidance** | 5 | A customer can design the part in from this sheet alone: typical-application circuit / system diagram, interface descriptions concrete enough to integrate against, boot/configuration guidance where applicable. |
-| 7 | **Customer-facing layout & typography** | 4 | The sheet "looks right": two-column first page (Key Features \| Applications), major sections starting on a fresh page, balanced columns, consistent rev/footer block, professional table typography (booktabs). The render-gate pre-flight catches the mechanical half (compile, overfull boxes); this dim scores the judgment half. |
+| 7 | **Customer-facing layout & typography** | 4 | The sheet "looks right": two-column first page (Key Features \| Applications), no half-empty pages from forced page breaks, balanced columns, consistent rev/footer block, professional table typography (booktabs). The render-gate pre-flight catches the mechanical half (compile, overfull boxes) and the page-layout check the pagination half (stranded captions / headings / table titles are errors; an under-filled page is an advisory); this dim scores the judgment half. |
 | 8 | **Provenance & legal** | 4 | Preliminary/production status notices present and correct for the declared `status`; disclaimers, IP/license, and trademark hygiene appropriate for external distribution; revision-history table present and current. |
 | 9 | **Rhetorical economy** | 4 | Does every paragraph carry weight the datasheet needs? Datasheets are reference documents — descriptive prose that restates a table, hedging that isn't a provenance label, marketing filler in the General Description: all penalized. A busy customer extracts the part's identity from page 1 in 90 seconds. |
 | | **Total** | **44** | Advance threshold: ≥39 |
@@ -80,7 +80,7 @@ The reviewer and auditor should each raise a flag for any other issue that meets
 1. **Total score**: `XX / 44`.
 2. **Decision**: `advance: true` or `advance: false`. (`advance: true` requires `total ≥ 39` AND no unresolved critical flag.)
 3. **Critical flags** (if any): bullet list, each with one-paragraph justification.
-4. **Pre-flight summary**: render-gate + pin-map + bus-width results (full detail in `_gate.json`).
+4. **Pre-flight summary**: render-gate + pin-map + bus-width + page-layout results (full detail in `_gate.json`).
 5. **Dimension summary**: markdown table of per-dimension scores (full detail in `scoring.md`).
 6. **Top 3 revision priorities** (if `advance: false`).
 
@@ -110,7 +110,7 @@ If either sibling blocks, the thread stays in `REVIEWED+AUDITED` and the operato
   verdict.md       Top-level decision (see above)
   scoring.md       Per-dimension score + justification
   comments.md      Line-level comments keyed to datasheet.tex
-  _gate.json       Render-gate + pin-map/bus-width pre-flight payload
+  _gate.json       Render-gate + pin-map/bus-width/page-layout pre-flight payload
   _meta.json       { critic, scorecard_kind: "human-verdict", rubric_id: "anvil-datasheet-v1",
                      rubric_total: 44, advance_threshold: 39, ... }
   _progress.json   { phases.review.state == done, for_version: N }

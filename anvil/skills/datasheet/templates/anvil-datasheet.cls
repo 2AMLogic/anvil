@@ -30,6 +30,7 @@
 %%   \preliminarynotice  — standing "specifications subject to change" notice
 %%   callout (tcolorbox) — left accent border; used for notes / warnings
 %%   specbox (tcolorbox) — borderless bg fill; used for spec tables
+%%   figureblock (env)  — an unbreakable figure + caption unit (see below)
 %%   colors: ink, accent, muted, bg, rule
 %%
 %% ── Footer convention ───────────────────────────────────────────────────────
@@ -93,15 +94,22 @@
 \RequirePackage{titlesec}
 \RequirePackage{needspace}
 
+% Heading guards use the exact \Needspace, not \needspace: \needspace adds
+% stretch and a negative penalty, so TeX may break early and leave a large
+% gap at the bottom of the page. \Needspace only acts when less than the
+% stated space remains, moving the heading (and the table title under it)
+% to the next page instead of leaving it alone at the bottom. Subsection is
+% guarded too: a subsection is as stranded at a page foot as a section
+% (issue #1775).
 \titleformat{\section}
-  {\needspace{6\baselineskip}\large\bfseries\color{accent}}
+  {\Needspace{6\baselineskip}\large\bfseries\color{accent}}
   {}
   {0em}
   {}
   [\vspace{-0.4em}{\color{rule}\rule{\textwidth}{1.0pt}}\vspace{0.1em}]
 
 \titleformat{\subsection}
-  {\normalsize\bfseries\color{ink}}
+  {\Needspace{4\baselineskip}\normalsize\bfseries\color{ink}}
   {}
   {0em}
   {}
@@ -110,6 +118,11 @@
 \titlespacing*{\subsection}{0pt}{0.6em}{0.15em}
 
 %% ─── Tables ──────────────────────────────────────────────────────────────────
+%% tabular / tabularx for any table that fits on one page: it stays whole,
+%% with its title, inside the specbox. longtable (load it in the body
+%% preamble) only for a table that genuinely runs past a page — one that
+%% barely overflows breaks just after its header or spills a single row
+%% (issue #1775).
 \RequirePackage{booktabs}
 \RequirePackage{tabularx}
 \RequirePackage{array}
@@ -218,6 +231,32 @@
   \begin{multicols}{2}\raggedcolumns
 }{%
   \end{multicols}%
+}
+
+%% ─── Unbreakable figure + caption ────────────────────────────────────────────
+%% figureblock — a figure and its caption set as one unbreakable unit. A bare
+%% \includegraphics followed by a caption (a \captionof{figure} inside a
+%% breakable box, a hand-set caption line) can split across a page break and
+%% leave the caption alone at the top of the next page. Inside figureblock the
+%% graphic and its \caption share one minipage, so they move to the next page
+%% together or stay together:
+%%
+%%   \begin{figureblock}
+%%     \includegraphics[width=0.8\textwidth]{figures/block-diagram.pdf}
+%%     \caption{Block diagram.}
+%%   \end{figureblock}
+%%
+%% \caption works here because the environment sets \@captype: the figure
+%% counter advances and \label / the list of figures behave as inside a
+%% figure float. Use it where a figure must stay exactly in place; use a
+%% figure float when it may drift (issue #1775).
+\newenvironment{figureblock}[1][]{%
+  \par\medskip\noindent
+  \begin{minipage}{\textwidth}\centering
+  \def\@captype{figure}%
+  #1%
+}{%
+  \end{minipage}\par\medskip
 }
 
 %% ─── Measured-vs-projected provenance macros ─────────────────────────────────
