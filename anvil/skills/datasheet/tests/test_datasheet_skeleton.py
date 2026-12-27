@@ -385,6 +385,7 @@ class TestTemplate(unittest.TestCase):
             "SKILL.md",
             "rubric.md",
             "README.md",
+            "templates/BRIEF.md.example",
             "commands/datasheet-draft.md",
             "commands/datasheet-review.md",
             "examples/ax101-family/ax101-objdet/BRIEF.md",

@@ -136,12 +136,12 @@ The "deterministic pre-flight before judgment" pattern, instantiated for datashe
 
 ## Page-layout pre-flight
 
-The same pattern, applied to the **compiled PDF** (issue #1775): a datasheet can compile with no warnings and still lay out badly — a figure's caption alone at the top of the next page, a heading or `Table N` title alone at the bottom of a page, several pages half empty because a page break was forced before each section. `lib/layout_check.py::check_page_layout(pdf_path, source_path)` reads the PDF through `pdftotext -bbox-layout` (per-line bounding boxes) and the `.tex` source (heading titles; caption order), and reports:
+The same pattern, applied to the **compiled PDF** (issue #1775): a datasheet can compile with no warnings and still lay out badly — a figure's caption alone at the top of the next page, a heading or `Table N` title alone at the bottom of a page, several pages half empty because a page break was forced before each section. `lib/layout_check.py::check_page_layout(pdf_path, source_path)` reads the PDF through `pdftotext -bbox-layout` (per-line bounding boxes), a `pdftoppm` rendering (where the graphics are) and the `.tex` source (heading titles; caption order), and reports:
 
 - **errors** (fail the review gate): a `Figure N` caption opening a page with nothing above it — its figure is on the previous page; a section / subsection heading, or a `Table N` title, as a page's lowest body line (the contents page included). A float's caption, a caption written above its graphic or below its table, a contents entry, and body prose that merely begins with `Table N` are not reported.
-- **advisory** (never blocks): a page other than the last that is under 60% full, with the running footer excluded from the calculation and figure pages exempt.
+- **advisory** (never blocks): a page other than the last that is under 60% full, with the running footer excluded from the calculation and visible artwork counted as content.
 
-The check fails open: with no PDF or no `pdftotext` it records `skipped_reason` and the review proceeds. The class and template carry the fixes: exact `\Needspace` guards on `\section` and `\subsection` (not `\needspace`, whose stretch lets TeX break early and leave a large gap), the unbreakable `figureblock` environment, no pre-wired `\clearpage`, and the `tabular`/`tabularx`-for-one-page-tables rule (`datasheet-draft` step 5).
+The check fails open: with no PDF or no `pdftotext` it records `skipped_reason` and the review proceeds. With no `pdftoppm` the stranded-caption error and the fill advisory are skipped with a note. The class and template carry the fixes: exact `\Needspace` guards on `\section` and `\subsection` (not `\needspace`, whose stretch lets TeX break early and leave a large gap), the unbreakable `figureblock` environment, no pre-wired `\clearpage`, and the `tabular`/`tabularx`-for-one-page-tables rule (`datasheet-draft` step 5).
 
 ## Command dispatch
 

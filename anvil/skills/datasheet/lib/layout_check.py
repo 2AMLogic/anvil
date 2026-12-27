@@ -45,37 +45,46 @@ heading, and is skipped.
 Heuristic and its limits
 ------------------------
 
-``pdftotext`` does not see graphics. A page with a figure at the top and its
-caption below it has the caption as its first text line, which is the correct
-layout, so "caption opens the page" alone is not an error. The caption is
-reported only when nothing can be above it on that page:
+``pdftotext`` does not see graphics, so each page is also rendered with
+``pdftoppm`` (grayscale, one pixel per point). A pixel row holding dark
+pixels outside every text box is **artwork**: raster images, vector
+diagrams and table rules alike. Pale box fills and thin vertical accent
+bars do not count.
 
-- the source shows the caption inside a ``figure`` float or a ``figureblock``
-  (both unbreakable boxes: the figure is on the same page by construction);
-- the source shows the caption written *above* its graphic
-  (``\\captionof{figure}{...}`` before ``\\includegraphics``); or
-- the caption sits more than about three line heights below the top of the
-  text area, leaving room for the figure.
+A ``Figure N`` caption that is a page's first text line is reported only
+when all of the following hold:
 
-A caption that cannot be matched to the source (fewer figure captions than
-the PDF shows) is not reported; a note records it. The same reasoning applies
-to table titles: a float cannot split, and a caption written below its
-``tabular`` legitimately ends a page, so only a non-float caption that
-precedes its table is reported. Body prose that merely begins with
-``Table N`` / ``Figure N`` has no label punctuation after the number and is
-never reported.
+- its source site is not inside a ``figure`` float or a ``figureblock``
+  (unbreakable boxes: the figure is on the same page by construction);
+- it is not written *above* its graphic; and
+- there is no artwork above it on that page.
+
+Each caption is paired with its own graphic (or ``tabular``) in document
+order, so a neighbouring figure or table does not decide its position.
+Identifiers may be plain (``3``) or section-numbered (``1.2``). A caption
+that cannot be matched to the source is not reported; a note records it.
+A float table cannot split, and a caption written below its ``tabular``
+legitimately ends a page, so only a non-float caption that precedes its
+table is reported. A title wrapped onto two lines is recognized only when
+the two lines read as a leading part of the source caption, which keeps a
+caption followed by its data row from matching. Body prose that merely
+begins with ``Table N`` / ``Figure N`` has no label punctuation after the
+identifier and is never reported.
+
+The bottom of a page is judged as a whole row (every line box level with the
+lowest one). A row with dot leaders, or ending in a separate bare number, is
+a contents entry. Consequently a heading stranded in one column beside text
+on the same baseline in the other column is not seen.
 
 Page fill is the fraction of the text area between the top of the body text
-and the page's lowest body line, with the running footer excluded (the line
-that is lowest, at one constant ``y``, on at least two pages and at least
-half of them, and more than one and a half line heights below the body; a
-one-page document has no repeated line, so nothing is excluded there). The
-text area's bottom is the lower of the fullest page observed and a symmetric
-``height - top`` estimate. A page holding a ``Figure N`` caption line or a
-raster image (``pdfimages -list``; vector graphics are invisible to it) is
-taken to be filled by the figure and is not reported, nor is the last page,
-nor a page with no text at all. Running headers are not excluded (the class
-sets none); the contents page is judged like any other.
+and the lowest text line or artwork row, with the running footer excluded
+(the line that is lowest, at one constant ``y``, on at least two pages and
+at least half of them, and more than one and a half line heights below the
+body; a one-page document has no repeated line, so nothing is excluded
+there). The text area's bottom is the lower of the fullest page observed and
+a symmetric ``height - top`` estimate. The last page is not reported, nor is
+a page with neither text nor artwork. Running headers are not excluded (the
+class sets none); the contents page is judged like any other.
 
 Posture: errors block, advisories do not; fail-open
 ----------------------------------------------------
@@ -85,7 +94,9 @@ Posture: errors block, advisories do not; fail-open
 is written to ``_gate.json`` for the reviewer and never blocks. With no PDF,
 no ``pdftotext`` or unparseable output the result carries ``skipped_reason``
 and no findings. With no source, the heading and caption checks are skipped
-(a note says so) and the fill advisory still runs.
+(a note says so) and the fill advisory still runs. With no ``pdftoppm`` (no
+artwork evidence) the stranded-caption error and the fill advisory are
+skipped with a note: neither is issued on text positions alone.
 
 Skill-local per the lib-promotion rule. Pure stdlib — no third-party deps.
 """
@@ -98,6 +109,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -118,18 +130,20 @@ __all__ = [
     "SourceInfo",
     "analyze",
     "check_page_layout",
+    "extract_artwork",
     "extract_bbox_layout",
     "main",
     "mark_footers",
     "parse_bbox_layout",
     "parse_source",
-    "raster_pages",
 ]
 
 CHECK_NAME = "page_layout"
 FILL_MIN = 0.60  # a non-last page under this fraction of the text area is advisory
-TOP_BAND_LINES = 3.0  # "nothing above it": caption within N line heights of the top
-MIN_TOP_BAND_PT = 18.0
+INK_MAX_GRAY = 234  # darker than this is ink; the class's box fill (F5F7FA) is not
+INK_MIN_ROW_PIXELS = 5  # a thinner row is a box's accent bar or side rule
+MIN_ARTWORK_ROWS = 6  # this many artwork rows above a caption are its figure
+TEXT_PAD_PT = 1.5  # glyph overshoot around a text box
 FOOTER_TOLERANCE_PT = 1.0
 FOOTER_MIN_SHARE = 0.5  # the footer is the lowest line on at least this share of pages
 FOOTER_GAP_LINES = 1.5  # ... and more than this many line heights below the body
@@ -147,6 +161,9 @@ REASON_NO_PDFTOTEXT = "pdftotext unavailable or failed on the PDF"
 REASON_NO_PAGES = "pdftotext produced no pages"
 REASON_NO_BODY = "no body text on any page: nothing to judge"
 NOTE_NO_SOURCE = "no LaTeX source: heading and caption checks skipped"
+NOTE_NO_ARTWORK = (
+    "pdftoppm unavailable or failed: stranded-caption and page-fill checks skipped"
+)
 
 
 #
@@ -196,13 +213,17 @@ class CaptionSite:
     ``above``: a figure caption written before its graphic. ``below``: a
     table caption written after its ``tabular``. ``atomic``: the caption sits
     inside a ``figure`` / ``figureblock`` / ``table`` environment, which
-    LaTeX sets as one unbreakable box.
+    LaTeX sets as one unbreakable box. ``dotted`` is the section-numbered
+    form of the identifier (``"2.1"``); ``title`` is the normalized caption
+    text.
     """
 
     number: int
     above: bool = False
     below: bool = False
     atomic: bool = False
+    dotted: str = ""
+    title: str = ""
 
 
 @dataclass(frozen=True)
@@ -296,34 +317,78 @@ def extract_bbox_layout(
     return proc.stdout
 
 
-def raster_pages(pdf_path: Path, *, pdfimages_path: Optional[str] = None) -> set[int]:
-    """Pages (1-based) that carry a raster image, per ``pdfimages -list``.
+def _read_pgm(data: bytes) -> tuple[int, int, bytes]:
+    """Parse a binary (``P5``) PGM into ``(width, height, pixels)``."""
+    m = re.match(rb"P5\s+(\d+)\s+(\d+)\s+(\d+)\s", data)
+    if not m:
+        raise ValueError("not a binary PGM")
+    width, height = int(m.group(1)), int(m.group(2))
+    pixels = data[m.end() :]
+    if len(pixels) < width * height:
+        raise ValueError("truncated PGM")
+    return width, height, pixels
 
-    Empty when ``pdfimages`` is unavailable or fails. Vector graphics are
-    not listed by ``pdfimages``, so an empty set proves nothing.
+
+_INK_TABLE = bytes(0 if v <= INK_MAX_GRAY else 255 for v in range(256))
+
+
+def _artwork_rows(data: bytes, page: LayoutPage) -> list[int]:
+    """Rows (points from the top) of one rendered page holding non-text ink."""
+    width, height, pixels = _read_pgm(data)
+    ink = bytearray(pixels[: width * height].translate(_INK_TABLE))
+    for line in page.lines:
+        x0 = max(int(line.x_min - TEXT_PAD_PT), 0)
+        x1 = min(int(line.x_max + TEXT_PAD_PT) + 1, width)
+        if x1 <= x0:
+            continue
+        top = max(int(line.y_min - TEXT_PAD_PT), 0)
+        bottom = min(int(line.y_max + TEXT_PAD_PT) + 1, height)
+        for row in range(top, bottom):
+            ink[row * width + x0 : row * width + x1] = b"\xff" * (x1 - x0)
+    return [
+        row
+        for row in range(height)
+        if ink.count(0, row * width, (row + 1) * width) >= INK_MIN_ROW_PIXELS
+    ]
+
+
+def extract_artwork(
+    pdf_path: Path,
+    pages: Sequence[LayoutPage],
+    *,
+    pdftoppm_path: Optional[str] = None,
+) -> Optional[dict[int, list[int]]]:
+    """Render the PDF and return ``{page number: artwork rows}``, or ``None``.
+
+    Text boxes are blanked first, so what remains is graphics and rules.
+    ``None`` (not raise) when ``pdftoppm`` is unavailable or fails, or its
+    output does not cover every page.
     """
-    exe = pdfimages_path or shutil.which("pdfimages")
+    exe = pdftoppm_path or shutil.which("pdftoppm")
     pdf_path = Path(pdf_path)
     if exe is None or not pdf_path.is_file():
-        return set()
+        return None
     try:
-        proc = subprocess.run(
-            [exe, "-list", str(pdf_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    if proc.returncode != 0:
-        return set()
-    pages: set[int] = set()
-    for raw in proc.stdout.splitlines():
-        first = raw.strip().split(None, 1)[:1]
-        if first and first[0].isdigit():
-            pages.add(int(first[0]))
-    return pages
+        with tempfile.TemporaryDirectory() as tmp:
+            # 72 dpi: one pixel per point, matching the bbox coordinates.
+            proc = subprocess.run(
+                [exe, "-gray", "-r", "72", str(pdf_path), str(Path(tmp) / "page")],
+                capture_output=True,
+                check=False,
+                timeout=300,
+            )
+            if proc.returncode != 0:
+                return None
+            # pdftoppm zero-pads the page number to the page-count width.
+            rendered = {
+                int(f.stem.rsplit("-", 1)[1]): f for f in Path(tmp).glob("page-*.pgm")
+            }
+            return {
+                page.number: _artwork_rows(rendered[page.number].read_bytes(), page)
+                for page in pages
+            }
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
 
 
 def _local(tag: str) -> str:
@@ -441,11 +506,14 @@ _TABULAR_END_RE = re.compile(
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
 
 _CAPTION_PUNCT = r"[:.|—–]"
+# The whole identifier, then the delimiter: the lookahead stops "1.2 gives"
+# from backtracking to "1" followed by a "." delimiter.
+_IDENTIFIER = r"(\d+(?:\.\d+)*)(?!\.?\d)"
 _FIG_CAPTION_RE = re.compile(
-    rf"^\s*(?:Figure|Fig\.?)\s+(\d+(?:\.\d+)*)\s*{_CAPTION_PUNCT}", re.IGNORECASE
+    rf"^\s*(?:Figure|Fig\.?)\s+{_IDENTIFIER}\s*{_CAPTION_PUNCT}", re.IGNORECASE
 )
 _TABLE_CAPTION_RE = re.compile(
-    rf"^\s*Table\s+(\d+(?:\.\d+)*)\s*{_CAPTION_PUNCT}", re.IGNORECASE
+    rf"^\s*Table\s+{_IDENTIFIER}\s*{_CAPTION_PUNCT}", re.IGNORECASE
 )
 _TOC_ENTRY_RE = re.compile(r"(?:\.\s*){3,}\s*\d+\s*$")
 _HEADING_PREFIX_RE = r"(?:(?:\d+(?:\.\d+)*|[a-z])\s+)?"
@@ -454,6 +522,15 @@ _LABEL_RE = re.compile(r"\\label\{[^{}]*\}")
 _DASH_RE = re.compile(r"—|–")
 _DASH_RUN_RE = re.compile(r"-{2,}")
 _COMMAND_RE = re.compile(r"\\[A-Za-z]+\*?")
+_COMMAND_WITH_ARG_RE = re.compile(r"\\[A-Za-z]+\*?(?=\{)")
+# Commands whose first argument is not printed.
+_HIDDEN_ARG_RE = re.compile(r"\\(?:textcolor|colorbox|href)\s*\{[^{}]*\}")
+# Only layout may separate a graphic / tabular from the caption it belongs to.
+_LAYOUT_ONLY_RE = re.compile(
+    r"(?:\s|\\\\|[{}]|\[[^\]]*\]"
+    r"|\\(?:par|centering|smallskip|medskip|bigskip|hfill|quad|qquad)(?![A-Za-z])"
+    r"|\\vspace\*?\{[^{}]*\})*"
+)
 _QUOTES_RE = re.compile(r"[\"'`‘’“”]")
 _ESCAPES = {
     r"\&": "&",
@@ -483,9 +560,12 @@ def _norm(text: str) -> str:
         text = text.replace(src, dst)
     text = _DASH_RE.sub("-", text)
     text = _DASH_RUN_RE.sub("-", text)
+    text = _HIDDEN_ARG_RE.sub("", text)
+    # Commands go before braces, so ``\textbf{Timing}`` keeps "Timing".
+    text = _COMMAND_WITH_ARG_RE.sub("", text)
+    text = _COMMAND_RE.sub(" ", text)
     text = text.replace("{", "").replace("}", "")
     text = text.replace("$", "").replace("_", "")
-    text = _COMMAND_RE.sub(" ", text)
     text = text.replace("\\", "")
     text = _QUOTES_RE.sub("", text)
     text = text.casefold()
@@ -499,6 +579,8 @@ class _Event:
     pos: int
     pos_end: int
     payload: str = ""
+    title: str = ""
+    numbered: bool = False  # an unstarred \section
 
 
 def _mask_comments(text: str) -> str:
@@ -517,10 +599,12 @@ def _read_group(text: str, i: int) -> tuple[Optional[str], str, int]:
     Handles nested groups and ``\\{`` / ``\\}`` escapes.
     """
     n = len(text)
+    start = i
     while i < n and text[i].isspace():
         i += 1
     if i >= n or text[i] not in "{[":
-        return None, "", i
+        # Leave the whitespace: a paragraph break there is meaningful.
+        return None, "", start
     opener = text[i]
     closer = "}" if opener == "{" else "]"
     depth = 0
@@ -571,15 +655,36 @@ def _scan_events(masked: str) -> list[_Event]:
         starred, groups, end = _read_groups(masked, m.end(), optional_bracket=True)
         pos = m.start()
         if cmd in ("section", "subsection") and groups:
-            events.append(_Event("heading", pos, end, _norm(groups[0])))
+            events.append(
+                _Event(
+                    "heading",
+                    pos,
+                    end,
+                    _norm(groups[0]),
+                    numbered=cmd == "section" and not starred,
+                )
+            )
         elif cmd == "captionof" and groups:
             kind = groups[0].strip()
+            title = groups[1] if len(groups) > 1 else ""
+            if not title:
+                # ``\captionof{type}[short]{long}``
+                opener, _, after = _read_group(masked, end)
+                if opener == "[":
+                    _, title, end = _read_group(masked, after)
             events.append(
-                _Event("caption", pos, end, kind if kind in ("figure", "table") else "")
+                _Event(
+                    "caption",
+                    pos,
+                    end,
+                    kind if kind in ("figure", "table") else "",
+                    title=_norm(title),
+                )
             )
         elif cmd == "caption" and not starred:
             # ``\caption*`` is unnumbered: it takes no number and no site.
-            events.append(_Event("caption", pos, end))
+            title = _norm(groups[0]) if groups else ""
+            events.append(_Event("caption", pos, end, title=title))
         elif cmd == "includegraphics":
             events.append(_Event("graphic", pos, end))
         elif cmd == "begin" and groups:
@@ -597,88 +702,132 @@ def _scan_events(masked: str) -> list[_Event]:
     return events
 
 
-def _caption_above_graphic(events: Sequence[_Event], idx: int) -> bool:
-    """Does a graphic follow the caption at ``idx`` before the next caption, heading or
-    container end?"""
-    for ev in events[idx + 1 :]:
-        if ev.kind == "graphic":
-            return True
-        if ev.kind in ("caption", "heading", "begin", "end"):
-            return False
-    return False
+def _immediately(masked: str, start: int, end: int) -> bool:
+    """Is there nothing but layout, in one paragraph, between two positions?"""
+    gap = masked[start:end]
+    return (
+        not _PARAGRAPH_BREAK_RE.search(gap)
+        and _LAYOUT_ONLY_RE.fullmatch(gap) is not None
+    )
 
 
-def _caption_below_table(
-    events: Sequence[_Event], idx: int, masked: str, *, atomic: bool
-) -> bool:
-    """Does a ``tabular`` end between the caption at ``idx`` and the boundary before it?
+class _Pairing:
+    """Pair each caption with its own graphic / tabular, in document order.
 
-    Boundaries are the previous caption, heading, or container begin / end.
-    Outside a container a paragraph break is a boundary too: a caption that
-    opens a new paragraph after an earlier table is above its own table.
+    A caption takes the unclaimed object before it (it is written below);
+    failing that it waits for the next one (it is written above). Containers
+    and headings separate the pairs.
     """
-    prev_end = events[idx].pos
-    for ev in reversed(events[:idx]):
-        if ev.kind == "tabular_end":
-            return True
-        if ev.kind in ("caption", "heading", "begin", "end"):
-            return False
-        if not atomic and _PARAGRAPH_BREAK_RE.search(masked[ev.pos_end : prev_end]):
-            return False
-        prev_end = ev.pos
-    return False
+
+    def __init__(self, masked: str, kind: str) -> None:
+        self.masked = masked
+        self.kind = kind
+        self.below: set[int] = set()  # caption event indices
+        self.above: set[int] = set()
+        self.reset()
+
+    def reset(self) -> None:
+        self.pending: Optional[_Event] = None  # object not yet captioned
+        self.waiting: Optional[int] = None  # caption not yet given an object
+        self.claimed: Optional[_Event] = None  # last object given to a caption
+
+    def object(self, ev: _Event) -> None:
+        if self.waiting is not None:
+            self.above.add(self.waiting)
+            self.waiting = None
+            self.claimed = ev
+        elif self.claimed and _immediately(self.masked, self.claimed.pos_end, ev.pos):
+            self.claimed = ev  # a second panel of the same caption
+        else:
+            self.pending = ev
+
+    def caption(
+        self, idx: int, events: Sequence[_Event], *, atomic: bool
+    ) -> None:
+        ev = events[idx]
+        pending, self.pending, self.claimed = self.pending, None, None
+        if pending is not None:
+            expired = bool(
+                _PARAGRAPH_BREAK_RE.search(self.masked[pending.pos_end : ev.pos])
+            )
+            if self.kind == "figure":
+                # Only a graphic hard against the caption outranks the one
+                # already waiting before it.
+                expired = expired and any(
+                    later.kind == "graphic"
+                    and _immediately(self.masked, ev.pos_end, later.pos)
+                    for later in events[idx + 1 : idx + 2]
+                )
+            else:
+                expired = expired and not atomic
+            if not expired:
+                self.below.add(idx)
+                self.claimed = pending
+                return
+        self.waiting = idx
 
 
 def parse_source(tex_source: str) -> SourceInfo:
     """Read section / subsection titles and caption sites from ``datasheet.tex`` text.
 
     Captions are numbered per kind in document order (the figure and table
-    counters). A ``\\caption`` takes its kind from the enclosing
-    ``figure`` / ``figureblock`` / ``table`` environment; outside one it has
-    no kind and is not counted (``\\captionof{figure|table}`` carries its
-    own).
+    counters), both globally and within the numbered ``\\section``. A
+    ``\\caption`` takes its kind from the enclosing ``figure`` /
+    ``figureblock`` / ``table`` environment; outside one it has no kind and is
+    not counted (``\\captionof{figure|table}`` carries its own).
     """
     masked = _mask_comments(tex_source)
     events = _scan_events(masked)
     headings: list[str] = []
     stack: list[str] = []
-    figures: list[CaptionSite] = []
-    tables: list[CaptionSite] = []
+    pairs = {kind: _Pairing(masked, kind) for kind in ("figure", "table")}
+    captions: list[tuple[int, str, bool, int, int]] = []
+    section = 0
+    in_section = {"figure": 0, "table": 0}
     for idx, ev in enumerate(events):
+        if ev.kind in ("heading", "begin", "end"):
+            for pair in pairs.values():
+                pair.reset()
         if ev.kind == "heading":
             if ev.payload:
                 headings.append(ev.payload)
-            continue
-        if ev.kind == "begin":
+            if ev.numbered:
+                section += 1
+                in_section = {"figure": 0, "table": 0}
+        elif ev.kind == "begin":
             stack.append(_FLOAT_ENVS[ev.payload])
-            continue
-        if ev.kind == "end":
+        elif ev.kind == "end":
             kind = _FLOAT_ENVS[ev.payload]
             if kind in stack:
                 del stack[len(stack) - 1 - stack[::-1].index(kind) :]
-            continue
-        if ev.kind != "caption":
-            continue
-        kind = ev.payload or (stack[-1] if stack else "")
-        atomic = bool(stack)
-        if kind == "figure":
-            figures.append(
-                CaptionSite(
-                    number=len(figures) + 1,
-                    above=_caption_above_graphic(events, idx),
-                    atomic=atomic,
-                )
+        elif ev.kind == "graphic":
+            pairs["figure"].object(ev)
+        elif ev.kind == "tabular_end":
+            pairs["table"].object(ev)
+        elif ev.kind == "caption":
+            kind = ev.payload or (stack[-1] if stack else "")
+            if kind not in pairs:
+                continue
+            atomic = bool(stack)
+            pairs[kind].caption(idx, events, atomic=atomic)
+            in_section[kind] += 1
+            captions.append((idx, kind, atomic, section, in_section[kind]))
+    sites: dict[str, list[CaptionSite]] = {"figure": [], "table": []}
+    for idx, kind, atomic, sec, nth in captions:
+        sites[kind].append(
+            CaptionSite(
+                number=len(sites[kind]) + 1,
+                above=kind == "figure" and idx in pairs[kind].above,
+                below=kind == "table" and idx in pairs[kind].below,
+                atomic=atomic,
+                dotted=f"{sec}.{nth}",
+                title=events[idx].title,
             )
-        elif kind == "table":
-            tables.append(
-                CaptionSite(
-                    number=len(tables) + 1,
-                    below=_caption_below_table(events, idx, masked, atomic=atomic),
-                    atomic=atomic,
-                )
-            )
+        )
     return SourceInfo(
-        headings=tuple(headings), figures=tuple(figures), tables=tuple(tables)
+        headings=tuple(headings),
+        figures=tuple(sites["figure"]),
+        tables=tuple(sites["table"]),
     )
 
 
@@ -695,7 +844,11 @@ def _match_heading(text: str, titles: Sequence[str]) -> Optional[str]:
     return None
 
 
-def _site(sites: Sequence[CaptionSite], number: int) -> Optional[CaptionSite]:
+def _site(sites: Sequence[CaptionSite], identifier: str) -> Optional[CaptionSite]:
+    """Find the site for a printed identifier, plain or section-numbered."""
+    if "." in identifier:
+        return next((s for s in sites if s.dotted == identifier), None)
+    number = int(identifier)
     if 1 <= number <= len(sites):
         return sites[number - 1]
     return None
@@ -703,6 +856,25 @@ def _site(sites: Sequence[CaptionSite], number: int) -> Optional[CaptionSite]:
 
 def _lowest_line(body: Sequence[LayoutLine]) -> LayoutLine:
     return max(body, key=lambda line: (line.y_max, line.y_min))
+
+
+def _bottom_row(body: Sequence[LayoutLine]) -> list[LayoutLine]:
+    """Every line level with the lowest one, left to right."""
+    lowest = _lowest_line(body)
+    return sorted(
+        (
+            line
+            for line in body
+            if min(line.y_max, lowest.y_max) - max(line.y_min, lowest.y_min)
+            > 0.5 * min(line.height, lowest.height)
+        ),
+        key=lambda line: line.x_min,
+    )
+
+
+def _compact(text: str) -> str:
+    """Drop spaces and hyphens, so a line wrap does not defeat a comparison."""
+    return text.replace("-", "").replace(" ", "")
 
 
 def _first_line(body: Sequence[LayoutLine]) -> LayoutLine:
@@ -716,44 +888,49 @@ def _check_lowest(
     findings: list[LayoutFinding],
     notes: list[str],
 ) -> None:
-    lowest = _lowest_line(body)
-    candidates = [lowest.text]
-    if len(body) >= 2:
-        above = [line for line in body if line.y_max <= lowest.y_min]
-        if above:
-            prev = max(above, key=lambda line: line.y_max)
-            if lowest.y_min - prev.y_max < 0.6 * max(lowest.height, 1.0):
-                candidates.append(f"{prev.text} {lowest.text}")
-    for at, raw in enumerate(candidates):
-        if at == 0 and _TOC_ENTRY_RE.search(raw):
-            return  # a contents entry (dot leaders + page number), not a heading
-        text = _norm(raw)
-        if not text:
-            continue
+    row = _bottom_row(body)
+    text = " ".join(line.text for line in row)
+    if _TOC_ENTRY_RE.search(text) or (len(row) > 1 and row[-1].text.isdigit()):
+        return  # a contents entry (title + page number), not a heading
+
+    candidates = [(text, False)]
+    top = min(line.y_min for line in row)
+    above = [line for line in body if line.y_max <= top]
+    if above:
+        prev = max(above, key=lambda line: line.y_max)
+        if top - prev.y_max < 0.6 * max(row[0].height, 1.0):
+            candidates.append((f"{prev.text} {text}", True))
+
+    for raw, wrapped in candidates:
         m = _TABLE_CAPTION_RE.match(raw)
         if m:
-            number = int(m.group(1))
-            site = _site(source.tables, number)
+            identifier = m.group(1)
+            site = _site(source.tables, identifier)
             if site is None:
                 notes.append(
-                    f"page {page.number}: Table {number} title could not be matched "
-                    "to the source; stranded-title check skipped"
+                    f"page {page.number}: Table {identifier} title could not be "
+                    "matched to the source; stranded-title check skipped"
                 )
-            elif not site.below and not site.atomic:
+                return
+            if wrapped:
+                # A second line of the title, not the table's only data row.
+                rest = _compact(_norm(raw[m.end() :]))
+                if len(row) > 1 or not _compact(site.title).startswith(rest):
+                    return
+            if not site.below and not site.atomic:
                 findings.append(
                     LayoutFinding(
                         severity=SEV_ERROR,
                         kind=KIND_STRANDED_TABLE_TITLE,
                         page=page.number,
                         message=(
-                            f"Table {number} title is the lowest line of page "
+                            f"Table {identifier} title is the lowest line of page "
                             f"{page.number}: the table starts on the next page"
                         ),
                     )
                 )
             return
-        title = _match_heading(text, source.headings)
-        if title is not None:
+        if _match_heading(_norm(raw), source.headings) is not None:
             findings.append(
                 LayoutFinding(
                     severity=SEV_ERROR,
@@ -772,7 +949,7 @@ def _check_first(
     page: LayoutPage,
     body: Sequence[LayoutLine],
     source: SourceInfo,
-    body_top: float,
+    artwork: Sequence[int],
     findings: list[LayoutFinding],
     notes: list[str],
 ) -> None:
@@ -780,42 +957,43 @@ def _check_first(
     m = _FIG_CAPTION_RE.match(first.text)
     if not m:
         return
-    number = int(m.group(1))
-    site = _site(source.figures, number)
+    identifier = m.group(1)
+    site = _site(source.figures, identifier)
     if site is None:
         notes.append(
-            f"page {page.number}: Figure {number} caption could not be matched "
+            f"page {page.number}: Figure {identifier} caption could not be matched "
             "to the source; stranded-caption check skipped"
         )
         return
     if site.atomic or site.above:
         return
-    band = max(TOP_BAND_LINES * first.height, MIN_TOP_BAND_PT)
-    if first.y_min - body_top <= band:
-        findings.append(
-            LayoutFinding(
-                severity=SEV_ERROR,
-                kind=KIND_STRANDED_CAPTION,
-                page=page.number,
-                message=(
-                    f"Figure {number} caption opens page {page.number} with nothing "
-                    "above it: its figure is on the previous page (or missing)"
-                ),
-            )
+    if sum(1 for row in artwork if row < first.y_min) >= MIN_ARTWORK_ROWS:
+        return  # its figure is above it on this page
+    findings.append(
+        LayoutFinding(
+            severity=SEV_ERROR,
+            kind=KIND_STRANDED_CAPTION,
+            page=page.number,
+            message=(
+                f"Figure {identifier} caption opens page {page.number} with nothing "
+                "above it: its figure is on the previous page (or missing)"
+            ),
         )
+    )
 
 
 def analyze(
     pages: Sequence[LayoutPage],
     tex_source: Optional[str],
     *,
-    raster_pages: set[int] = frozenset(),
+    artwork: Optional[dict[int, list[int]]] = None,
     fill_min: float = FILL_MIN,
 ) -> LayoutResult:
-    """Pure core: findings for parsed pages, a LaTeX source and raster pages.
+    """Pure core: findings for parsed pages, a LaTeX source and page artwork.
 
     Call :func:`mark_footers` first. ``tex_source=None`` skips the heading
-    and caption checks. See the module docstring for the heuristics.
+    and caption checks; ``artwork=None`` (no rendering evidence) skips the
+    stranded-caption and page-fill checks. See the module docstring.
     """
     result = LayoutResult(pages=len(pages))
     for page in pages:
@@ -836,6 +1014,8 @@ def analyze(
         result.notes.append(NOTE_NO_SOURCE)
     else:
         source = parse_source(tex_source)
+    if artwork is None:
+        result.notes.append(NOTE_NO_ARTWORK)
     body_top = min(p.body[0].y_min for p in body_pages)
     fullest = [
         max(line.y_max for line in p.body) for p in body_pages if p is not pages[-1]
@@ -844,39 +1024,33 @@ def analyze(
     body_bottom = max(observed_bottom, max(p.height - body_top for p in pages))
     span = body_bottom - body_top
     last_page = pages[-1].number
-    figure_pages = {
-        p.number
-        for p in pages
-        if any(_FIG_CAPTION_RE.match(line.text) for line in p.body)
-    } | set(raster_pages)
     for page in pages:
         body = page.body
-        if not body:
-            continue
-        lowest = _lowest_line(body)
-        fill = (lowest.y_max - body_top) / span if span > 0 else 1.0
-        result.page_fill.append({"page": page.number, "fill": round(fill, 3)})
-        if (
-            page.number != last_page
-            and fill < fill_min
-            and page.number not in figure_pages
-        ):
-            result.findings.append(
-                LayoutFinding(
-                    severity=SEV_ADVISORY,
-                    kind=KIND_UNDERFILLED_PAGE,
-                    page=page.number,
-                    message=(
-                        f"Page {page.number} is {fill * 100:.1f}% full (under "
-                        f"{fill_min * 100:.0f}%): a forced page break, or a "
-                        "heading guard or an unbreakable block, pushed content "
-                        "to the next page"
-                    ),
+        rows = artwork.get(page.number, []) if artwork is not None else []
+        if artwork is not None and (body or rows):
+            bottoms = [line.y_max for line in body]
+            if rows:
+                bottoms.append(min(rows[-1] + 1, body_bottom))
+            fill = max(max(bottoms) - body_top, 0.0) / span if span > 0 else 1.0
+            result.page_fill.append({"page": page.number, "fill": round(fill, 3)})
+            if page.number != last_page and fill < fill_min:
+                result.findings.append(
+                    LayoutFinding(
+                        severity=SEV_ADVISORY,
+                        kind=KIND_UNDERFILLED_PAGE,
+                        page=page.number,
+                        message=(
+                            f"Page {page.number} is {fill * 100:.1f}% full (under "
+                            f"{fill_min * 100:.0f}%): a forced page break, or a "
+                            "heading guard or an unbreakable block, pushed content "
+                            "to the next page"
+                        ),
+                    )
                 )
-            )
-        if source is not None:
+        if body and source is not None:
             _check_lowest(page, body, source, result.findings, result.notes)
-            _check_first(page, body, source, body_top, result.findings, result.notes)
+            if artwork is not None:
+                _check_first(page, body, source, rows, result.findings, result.notes)
     return result
 
 
@@ -886,7 +1060,7 @@ def check_page_layout(
     tex_source: Optional[str] = None,
     source_path: Optional[Path] = None,
     pdftotext_path: Optional[str] = None,
-    pdfimages_path: Optional[str] = None,
+    pdftoppm_path: Optional[str] = None,
 ) -> LayoutResult:
     """Run the page-layout check against a compiled PDF; fails open.
 
@@ -917,7 +1091,7 @@ def check_page_layout(
     core = analyze(
         pages,
         tex_source,
-        raster_pages=raster_pages(pdf_path, pdfimages_path=pdfimages_path),
+        artwork=extract_artwork(pdf_path, pages, pdftoppm_path=pdftoppm_path),
     )
     result.pages = core.pages
     result.findings = core.findings

@@ -39,8 +39,10 @@ from anvil.skills.datasheet.lib.layout_check import (  # noqa: E402
     FILL_MIN,
     SEV_ADVISORY,
     SEV_ERROR,
+    _artwork_rows,
     analyze,
     check_page_layout,
+    extract_artwork,
     main,
     mark_footers,
     parse_bbox_layout,
@@ -127,6 +129,7 @@ def _with_footer(*pages):
 
 
 def _run(pages, tex, **kwargs):
+    kwargs.setdefault("artwork", {})  # rendered, and no graphics on any page
     return analyze(parse_bbox_layout(_xml(*pages)), tex, **kwargs)
 
 
@@ -217,10 +220,13 @@ class TestStrandedFigureCaption(unittest.TestCase):
 
     def test_caption_below_figure_on_same_page_is_not_reported(self):
         # pdftotext cannot see the graphic: the caption is the first TEXT
-        # line on the page, but its y position leaves room for the figure
-        # above it, and body text follows beneath it.
+        # line on the page; the rendering shows the figure above it.
         page_2 = [(300.0, "Figure 1: Block diagram.")] + _lines(312.0, 34)
-        result = _run([_full_page(), page_2], _TEX_CAPTION_BELOW_GRAPHIC)
+        result = _run(
+            [_full_page(), page_2],
+            _TEX_CAPTION_BELOW_GRAPHIC,
+            artwork={2: list(range(60, 290))},
+        )
         self.assertEqual(_kinds(result, SEV_ERROR), [])
 
     def test_float_caption_at_page_top_is_not_reported(self):
@@ -401,14 +407,12 @@ class TestUnderfilledPage(unittest.TestCase):
         # Page 2 is mostly a figure: its only text is the caption, so it
         # reads as a few percent full to pdftotext.
         pages = [_full_page(), [(_TOP, "Figure 1: Block diagram.")], _full_page()]
-        result = _run(pages, _TEX_FLOAT_CAPTION)
+        result = _run(pages, _TEX_FLOAT_CAPTION, artwork={2: list(range(79, 578))})
         self.assertNotIn("underfilled_page", _kinds(result))
 
-    def test_page_with_raster_image_is_not_reported(self):
+    def test_artwork_extent_counts_toward_fill(self):
         pages = [_full_page(), _short_page(300.0), _full_page()]
-        result = analyze(
-            parse_bbox_layout(_xml(*pages)), _TEX_SECTION, raster_pages={2}
-        )
+        result = _run(pages, _TEX_SECTION, artwork={2: list(range(320, 640))})
         self.assertNotIn("underfilled_page", _kinds(result))
 
     def test_full_pages_produce_no_findings(self):
@@ -476,7 +480,7 @@ class TestSkipAndDegradation(unittest.TestCase):
             _short_page(200.0),
             _full_page(),
         ]
-        result = analyze(parse_bbox_layout(_xml(*pages)), None)
+        result = _run(pages, None)
         self.assertEqual([f.kind for f in result.findings], ["underfilled_page"])
         self.assertTrue(any("source" in n for n in result.notes), result.notes)
 
@@ -485,6 +489,145 @@ class TestSkipAndDegradation(unittest.TestCase):
         result = analyze(parse_bbox_layout(_xml(*pages)), _TEX_SECTION)
         self.assertEqual(result.findings, [])
         self.assertTrue(any("no body" in n.lower() for n in result.notes), result.notes)
+
+
+def _pgm(width, height, *boxes, shade=0):
+    """A white page with filled ``(x0, y0, x1, y1)`` boxes, as ``pdftoppm -gray``."""
+    pixels = bytearray(b"\xff" * (width * height))
+    for x0, y0, x1, y1 in boxes:
+        for y in range(y0, y1):
+            pixels[y * width + x0 : y * width + x1] = bytes([shade]) * (x1 - x0)
+    return b"P5\n%d %d\n255\n" % (width, height) + bytes(pixels)
+
+
+class TestArtwork(unittest.TestCase):
+    def _rows(self, data):
+        page = parse_bbox_layout(_xml([(75.0, "Figure 1: Pulse.", 83.0)]))[0]
+        return _artwork_rows(data, page)
+
+    def test_graphic_counts_and_text_is_masked(self):
+        data = _pgm(612, 792, (100, 50, 117, 60), (70, 76, 190, 82))
+        self.assertEqual(self._rows(data), list(range(50, 60)))
+
+    def test_box_fill_and_accent_bar_are_not_artwork(self):
+        fill = _pgm(612, 792, (60, 54, 550, 74), shade=247)  # F5F7FA
+        self.assertEqual(self._rows(fill), [])
+        self.assertEqual(self._rows(_pgm(612, 792, (60, 54, 62, 74))), [])
+
+    def test_small_graphic_just_above_the_caption_clears_the_error(self):
+        pages = [_short_page(600.0), [(75.0, "Figure 1: Pulse.")]]
+        result = _run(
+            pages, _TEX_CAPTION_BELOW_GRAPHIC, artwork={2: list(range(50, 60))}
+        )
+        self.assertEqual(_kinds(result, SEV_ERROR), [])
+
+    def test_without_rendering_evidence_nothing_is_blocked_or_advised(self):
+        pages = [_short_page(300.0), _full_page("Figure 1: Block diagram.")]
+        result = _run(pages, _TEX_CAPTION_BELOW_GRAPHIC, artwork=None)
+        self.assertEqual(result.findings, [])
+        self.assertTrue(any("pdftoppm" in n for n in result.notes), result.notes)
+
+    def test_small_logo_does_not_fill_a_page(self):
+        pages = [[(_TOP, "Two short lines.")], _full_page()]
+        result = _run(pages, _TEX_SECTION, artwork={1: list(range(70, 78))})
+        self.assertEqual(_kinds(result), ["underfilled_page"])
+
+    @unittest.skipIf(sys.platform == "win32", "needs a POSIX shebang")
+    def test_rendered_pages_are_read_back_by_page_number(self):
+        # A stand-in pdftoppm writing zero-padded names, as poppler does.
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "datasheet.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            (Path(tmp) / "one.pgm").write_bytes(_pgm(20, 20, (0, 3, 20, 5)))
+            fake = Path(tmp) / "pdftoppm"
+            fake.write_text(
+                f"#!{sys.executable}\nimport shutil, sys\n"
+                f"shutil.copy({str(Path(tmp) / 'one.pgm')!r}, "
+                "sys.argv[-1] + '-01.pgm')\n"
+            )
+            fake.chmod(0o755)
+            pages = parse_bbox_layout(_xml([], width=20, height=20))
+            rows = extract_artwork(pdf, pages, pdftoppm_path=str(fake))
+        self.assertEqual(rows, {1: [3, 4]})
+
+    def test_missing_pdftoppm_yields_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "datasheet.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            missing = str(Path(tmp) / "no-pdftoppm")
+            self.assertIsNone(extract_artwork(pdf, [], pdftoppm_path=missing))
+
+
+class TestContentsAndBottomRow(unittest.TestCase):
+    def test_toc_page_number_in_a_separate_box_is_not_a_heading(self):
+        tex = "\\tableofcontents\\clearpage\n\\section{Timing}\nBody.\n"
+        pages = [_lines(_TOP, 4) + [(120.0, "2 Timing"), (120.0, "2")]]
+        self.assertEqual(_kinds(_run(pages, tex)), [])
+
+    def test_one_row_table_under_its_caption_is_not_stranded(self):
+        pages = [
+            _lines(_TOP, 54)
+            + [(702.0, "Table 1: Absolute maximum ratings.")]
+            + [(714.0, "Supply voltage"), (714.0, "0.7 V")]
+        ]
+        self.assertEqual(_kinds(_run(pages, _TEX_TABLE_TITLE_ABOVE)), [])
+        pages[0][-2:] = [(714.0, "Supply voltage 0.7 V")]
+        self.assertEqual(_kinds(_run(pages, _TEX_TABLE_TITLE_ABOVE)), [])
+
+    def test_wrapped_table_title_is_still_stranded(self):
+        pages = [
+            _lines(_TOP, 54)
+            + [(702.0, "Table 1: Absolute maxi-"), (714.0, "mum ratings.")]
+        ]
+        result = _run(pages, _TEX_TABLE_TITLE_ABOVE)
+        self.assertEqual(_kinds(result), ["stranded_table_title"])
+
+    def test_formatted_section_title_matches(self):
+        tex = "\\section{\\textbf{Timing}}\\newpage\n"
+        self.assertEqual(parse_source(tex).headings, ("timing",))
+        pages = [_lines(_TOP, 54) + [(702.0, "1 Timing")]]
+        self.assertEqual(_kinds(_run(pages, tex)), ["stranded_heading"])
+
+
+class TestSectionNumberedIdentifiers(unittest.TestCase):
+    def test_dotted_figure_and_table_captions(self):
+        tex = "\\section{One}\n\\includegraphics{a}\n\\captionof{figure}{Pulse.}\n"
+        pages = [_short_page(600.0), _full_page("Figure 1.1: Pulse.")]
+        self.assertEqual(_kinds(_run(pages, tex), SEV_ERROR), ["stranded_caption"])
+        tex = "\\section{One}\n\\captionof{table}{Specifications.}\n"
+        pages = [_lines(_TOP, 54) + [(702.0, "Table 1.1: Specifications.")]]
+        self.assertEqual(_kinds(_run(pages, tex)), ["stranded_table_title"])
+
+    def test_dotted_prose_is_not_a_title(self):
+        pages = [_lines(_TOP, 54) + [(702.0, "Table 1.2 gives timing limits.")]]
+        result = _run(pages, _TEX_TABLE_TITLE_ABOVE)
+        self.assertEqual(_kinds(result), [])
+        self.assertEqual([n for n in result.notes if "Table" in n], [])
+
+
+class TestCaptionPairing(unittest.TestCase):
+    def test_consecutive_figures_keep_their_own_graphic(self):
+        for gap in ("\n", "\n\n"):
+            tex = (
+                f"\\includegraphics{{a}}{gap}\\captionof{{figure}}{{A}}\n\n"
+                "Prose.\n\n"
+                f"\\includegraphics{{b}}{gap}\\captionof{{figure}}{{B}}\n"
+            )
+            self.assertEqual([s.above for s in parse_source(tex).figures], [False] * 2)
+
+    def test_consecutive_captions_above_their_figures(self):
+        tex = (
+            "\\captionof{figure}{A}\n\\includegraphics{a}\n\nProse.\n\n"
+            "\\captionof{figure}{B}\n\\includegraphics{b}\n"
+        )
+        self.assertEqual([s.above for s in parse_source(tex).figures], [True] * 2)
+
+    def test_consecutive_captions_above_their_tables(self):
+        pair = "\\captionof{table}{%s}\n\\begin{tabular}{l}x\\end{tabular}\n"
+        tex = pair % "A" + "\nProse.\n\n" + pair % "B"
+        self.assertEqual([s.below for s in parse_source(tex).tables], [False] * 2)
+        pages = [_lines(_TOP, 54) + [(702.0, "Table 2: B")]]
+        self.assertEqual(_kinds(_run(pages, tex)), ["stranded_table_title"])
 
 
 class TestSourceParsing(unittest.TestCase):
@@ -617,9 +760,7 @@ class TestResultShapeAndCli(unittest.TestCase):
         json.dumps(payload)  # JSON-serializable for _gate.json
 
     def test_passed_is_false_only_with_error_findings(self):
-        advisory_only = analyze(
-            parse_bbox_layout(_xml(_short_page(300.0), _full_page())), _TEX_SECTION
-        )
+        advisory_only = _run([_short_page(300.0), _full_page()], _TEX_SECTION)
         self.assertEqual([f.severity for f in advisory_only.findings], [SEV_ADVISORY])
         self.assertTrue(advisory_only.passed)
         with_error = analyze(
