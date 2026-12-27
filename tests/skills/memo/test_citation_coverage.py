@@ -16,6 +16,8 @@ test.
 from __future__ import annotations
 
 import json
+import signal
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -33,6 +35,26 @@ from anvil.skills.memo.lib.citation_coverage import (
     scan,
     scan_version_dir,
 )
+
+# Wall-clock bound, in seconds, for the citation-scan regression test (#1773).
+# The malformed marker there once sent the regex into exponential backtracking;
+# the bound turns that hang into a failure instead of a stuck test run.
+_HANG_BUDGET_S = 5.0
+
+
+@contextmanager
+def _fail_after(seconds: float):
+    """Fail the test if the ``with`` body is still running after ``seconds``."""
+    def _expire(signum, frame):
+        raise AssertionError(f"still running after {seconds}s")
+
+    previous = signal.signal(signal.SIGALRM, _expire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 # ---------------------------------------------------------------------------
@@ -353,6 +375,59 @@ def test_multi_key_pandoc_cite_resolves_each_key():
     body = "Per prior work [@a2024one; @b2024two].\n"
     result = scan(body, refs_keys={"a2024one", "b2024two"})
     assert not result.broken_citations
+
+
+@pytest.mark.parametrize(
+    ("marker", "keys"),
+    [
+        ("[@a]", {"a"}),
+        ("[-@a]", {"a"}),
+        ("[@a; @b]", {"a", "b"}),
+        ("[@a, -@b]", {"a", "b"}),
+        ("[-@a; @b]", {"a", "b"}),
+        ("[@a,@b]", {"a", "b"}),
+        ("[@doe:2020.1-x_y]", {"doe:2020.1-x_y"}),
+    ],
+)
+def test_pandoc_marker_shapes_match_and_split_into_keys(marker, keys):
+    """Keys separated by ``;`` or ``,``, each with an optional ``-``, match.
+
+    With no refs every extracted key is reported broken, so the set of
+    broken keys is the set of keys the marker was split into.
+    """
+    result = scan(f"See {marker} here.\n", refs_keys=set())
+    assert {b.key for b in result.broken_citations} == keys
+    assert not result.unhooked_claims
+
+
+@pytest.mark.parametrize("marker", ["[@a;]", "[@a; ]", "[@a-@b]", "[@a@b]"])
+def test_malformed_pandoc_marker_is_not_a_citation(marker):
+    """A trailing separator or two unseparated keys do not make a marker.
+
+    Before #1773 the pattern matched both shapes: the marker anchored
+    its line and its keys were checked against refs. Requiring the
+    separator leaves each key exactly one way to split, which is what
+    keeps the scan from backtracking exponentially. A non-marker is now
+    left alone, so the claim on its line fires as unhooked.
+    """
+    result = scan(f"The market is $2.3B {marker}.\n", refs_keys=set())
+    assert not result.broken_citations
+    assert result.unhooked_claims
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="SIGALRM is not available")
+def test_malformed_pandoc_marker_scan_is_bounded():
+    """Regression for #1773: ``[@`` + ``a-@`` x 40 + ``!`` must not hang.
+
+    Every ``a-@`` could be split after ``a`` or after ``a-``, so the
+    old pattern worked through every combination before giving up on
+    the ``!``.
+    """
+    body = "The market is $2.3B [@" + "a-@" * 40 + "!\n"
+    with _fail_after(_HANG_BUDGET_S):
+        result = scan(body, refs_keys={"realone2024foo"})
+    assert not result.broken_citations
+    assert result.unhooked_claims
 
 
 # ---------------------------------------------------------------------------
