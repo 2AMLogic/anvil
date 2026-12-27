@@ -15,6 +15,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-27
+
+- **PR #1776**: feat: datasheet page-layout pre-flight; drop forced section breaks
+- **PR #1774**: fix: stop rubric-block and pandoc-citation regexes from hanging
+- **Issue #1775** (closed): datasheet: check page layout for stranded captions and headings, and half-empty pages
+- **Issue #1773** (closed): Two regular expressions hang on malformed rubrics and memo citations
+
 ### 2026-12-26
 
 - **PR #1771**: fix: send Mermaid CLI 12 the sizing flags it accepts
