@@ -174,13 +174,19 @@ _CLOSEST_MATCH_CUTOFF = 0.6
 #
 # - ``\cite{key}`` — LaTeX biblatex/natbib style. The body of the brace
 #   group captures one OR more comma-separated keys (``\cite{a,b,c}``).
-# - ``[@key]`` — pandoc-markdown style. Pandoc tolerates many shapes
-#   (``[@key, p. 4]``, ``[-@key]``, ``[@key1; @key2]``); the regex
-#   below captures the canonical bare-key shape plus the ``-@`` prefix
-#   used to suppress the author name. Multi-key ``[@a; @b]`` is parsed
-#   by iterating the ``@`` matches inside the bracket.
+# - ``[@key]`` — pandoc-markdown style. The regex matches a key with
+#   the optional ``-@`` prefix that suppresses the author name, then
+#   zero or more further keys that each follow a ``;`` or ``,``
+#   separator. Multi-key ``[@a; @b]`` is parsed by iterating the ``@``
+#   matches inside the bracket. A trailing separator (``[@a;]``) or a
+#   second key with no separator (``[@a@b]``) is not a marker. Pandoc
+#   reads neither as a list of two keys: it leaves the bracket of the
+#   first as literal text and takes the second as a citation of ``a``
+#   with the rest as suffix text. Requiring the separator leaves each
+#   key exactly one way to split, which keeps the scan from
+#   backtracking exponentially (#1773).
 _CITE_LATEX_RE = re.compile(r"\\cite[a-zA-Z]*\{([^}]+)\}")
-_CITE_PANDOC_RE = re.compile(r"\[(?:-?@[\w:.\-]+(?:\s*[;,]\s*)?)+\]")
+_CITE_PANDOC_RE = re.compile(r"\[-?@[\w:.\-]+(?:\s*[;,]\s*-?@[\w:.\-]+)*\]")
 # Inside a pandoc bracket, the per-key match.
 _CITE_PANDOC_KEY_RE = re.compile(r"-?@([\w:.\-]+)")
 

@@ -137,12 +137,18 @@ def apply_stamp_progress_rows(
 
 
 # Regex that matches an existing ``rubric:`` YAML block in a
-# ``_summary.md`` frontmatter. Captures the indentation of the key and
-# the block contents (everything up to the next sibling top-level key
-# or the closing ``---``). We do NOT try to re-parse the YAML — we
-# replace the block as a single text region.
+# ``_summary.md`` frontmatter: the key line plus its continuation lines
+# (indented or whitespace only), up to the next sibling top-level key or
+# the closing ``---``. We do NOT try to re-parse the YAML — we replace
+# the block as a single text region.
+#
+# Every continuation line parses exactly one way (indented, led by
+# another whitespace character such as ``\r``, or empty) and the key
+# line takes no newline of its own, so a failed scan has no alternative
+# arrangements to backtrack through (#1773).
 _YAML_RUBRIC_BLOCK_RE = re.compile(
-    r"^(rubric:\s*\n(?:(?:[ \t]+.*|\s*)\n)*?)(?=^[A-Za-z_]|\Z|^---\s*$)",
+    r"^(rubric:[^\S\n]*\n(?:(?:[ \t][^\n]*|[^\S \t\n][^\S\n]*)?\n)*?)"
+    r"(?=^[A-Za-z_]|\Z|^---\s*$)",
     re.MULTILINE,
 )
 
