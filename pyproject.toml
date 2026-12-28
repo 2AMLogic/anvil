@@ -158,7 +158,7 @@ deck_imagegen = [
 # running the test suite locally.
 dev = [
     "pytest>=9.2.0",
-    "pyfakefs>=6.0",
+    "pyfakefs>=6.3.2",
 ]
 
 [project.urls]
