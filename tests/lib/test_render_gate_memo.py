@@ -816,8 +816,8 @@ def test_render_memo_source_missing_template_and_filter_fall_back(
 def test_render_memo_source_absent_knobs_byte_identical(
     monkeypatch, memo_version_dir
 ):
-    """AC 6 regression guard: with all three #391 knobs absent the pandoc
-    command is byte-identical to the legacy invocation shape."""
+    """Pin the default command with all three #391 knobs absent, including
+    the page title fallback for this fixture's untitled Markdown (#1763)."""
     _all_engines_available(monkeypatch)
     captured = _capture_pandoc_cmd(monkeypatch)
 
@@ -837,6 +837,8 @@ def test_render_memo_source_absent_knobs_byte_identical(
         "--pdf-engine=weasyprint",
         "--template",
         str(memo_lib / "template.html"),
+        "--variable",
+        "pagetitle=Untitled Memo",
         "--css",
         str(memo_lib / "styles.css"),
         "--standalone",
