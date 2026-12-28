@@ -2213,7 +2213,7 @@ license = { text = "MIT" }
 dependencies = [
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
-    "markdown-it-py>=4.0.0",
+    "markdown-it-py>=4.3.0",
 ]
 
 # Opt-in extras mirrored from the source repo. Each one corresponds to a
@@ -2427,7 +2427,7 @@ license = { text = "MIT" }
 dependencies = [
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
-    "markdown-it-py>=4.0.0",
+    "markdown-it-py>=4.3.0",
 ]
 
 [project.optional-dependencies]
