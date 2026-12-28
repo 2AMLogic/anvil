@@ -15,6 +15,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-28
+
+- **PR #1781**: Update markdown-it-py requirement from >=4.0.0 to >=4.3.0
+- **PR #1780**: Update pyfakefs requirement from >=6.0 to >=6.3.2
+- **PR #1770**: ci: run renderer and optional dependency tests weekly
+- **Issue #1763** (closed): Run the renderer and optional-extra tests on a weekly schedule: no workflow runs them today
+
 ### 2026-12-27
 
 - **PR #1776**: feat: datasheet page-layout pre-flight; drop forced section breaks
