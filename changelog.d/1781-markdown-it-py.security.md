@@ -1,1 +1,0 @@
-- **Anvil now requires `markdown-it-py>=4.3.0` (#1781).** This release fixes two cases where long runs of incomplete inline markup or unterminated HTML could stall parsing of critic summaries and audit verdicts.
